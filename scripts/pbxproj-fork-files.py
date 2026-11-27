@@ -61,6 +61,52 @@ SOURCES = [
 ]
 
 
+# Targets that legitimately require a newer OS than the app itself: they are
+# MarketplaceKit-based (iOS 17.4+ only) and are not used by the sideload paths.
+TARGET_MINIMUM_OVERRIDES = {
+    "AltMarketplace": "17.4",
+}
+
+
+def ensure_target_minimums(content: str) -> str:
+    """Set per-target IPHONEOS_DEPLOYMENT_TARGET overrides (idempotent)."""
+    for target, version in TARGET_MINIMUM_OVERRIDES.items():
+        match = re.search(
+            r"/\* " + re.escape(target) + r" \*/ = \{\n\t\t\tisa = PBXNativeTarget;.*?"
+            r"buildConfigurationList = ([A-F0-9]{24})",
+            content,
+            flags=re.DOTALL,
+        )
+        if not match:
+            continue
+
+        config_list = match.group(1)
+        list_block = re.search(
+            config_list + r" /\* Build configuration list for PBXNativeTarget \"" + re.escape(target) +
+            r"\" \*/ = \{.*?buildConfigurations = \((.*?)\);",
+            content,
+            flags=re.DOTALL,
+        )
+        if not list_block:
+            continue
+
+        for config_id in re.findall(r"([A-F0-9]{24})", list_block.group(1)):
+            config = re.search(
+                config_id + r" /\* (?:Debug|Release) \*/ = \{\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = \{",
+                content,
+            )
+            if not config:
+                continue
+            body_start = config.end()
+            body_end = content.index("\n\t\t\t};", body_start)
+            body = content[body_start:body_end]
+            if "IPHONEOS_DEPLOYMENT_TARGET" in body:
+                continue
+            content = (content[:body_start] + "\n\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = " + version + ";"
+                       + content[body_start:])
+    return content
+
+
 def object_id(seed: str) -> str:
     """Stable 24-hex-character Xcode object id derived from the path."""
     digest = hashlib.sha1(("altstore-fork:" + seed).encode("utf-8")).hexdigest()
@@ -170,6 +216,7 @@ def main() -> int:
             missing_build_files.append((build, name))
 
     content = rewrite_group(content, group_children)
+    content = ensure_target_minimums(content)
 
     if missing_build_files:
         phase_id = sources_phase_id(content)
@@ -207,6 +254,10 @@ def main() -> int:
             problems.append(f"{path}: not in the {TARGET_NAME} Sources build phase")
         if f"{ref} /* {name} */," not in content:
             problems.append(f"{path}: not listed in the {GROUP_NAME} group")
+
+    for target, version in TARGET_MINIMUM_OVERRIDES.items():
+        if f"IPHONEOS_DEPLOYMENT_TARGET = {version};" not in content:
+            problems.append(f"target {target}: missing IPHONEOS_DEPLOYMENT_TARGET = {version}")
 
     if "IPHONEOS_DEPLOYMENT_TARGET = 16.0;" not in content:
         problems.append("project.pbxproj: IPHONEOS_DEPLOYMENT_TARGET is not 16.0")
