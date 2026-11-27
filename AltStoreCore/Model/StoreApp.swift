@@ -26,8 +26,6 @@ public extension StoreApp
     static let altstoreAppID = "io.altstore.AltStore"
     #endif
     
-    static let publicAltStoreAppID = "io.altstore.AltStore"
-    
     #else
     
     #if ALPHA
@@ -37,6 +35,11 @@ public extension StoreApp
     #else
     static let altstoreAppID = "com.rileytestut.AltStore"
     #endif
+    
+    // Available in every build: the public AltStore listing ID is used by the
+    // marketplace installer, but also by code paths that exist without
+    // MARKETPLACE (InstallMarketplaceAppViewController compiles in both).
+    static let publicAltStoreAppID = "io.altstore.AltStore"
     
     #endif
     
