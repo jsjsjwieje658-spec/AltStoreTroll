@@ -107,6 +107,22 @@ def ensure_target_minimums(content: str) -> str:
     return content
 
 
+def ensure_no_marketplace_condition(content: str) -> str:
+    """The fork ships as a TrollStore/Classic build, so MARKETPLACE must be off.
+
+    Doing this in the project (instead of passing
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS=... on the xcodebuild command line) matters:
+    a command-line value applies to *every* target and wipes out the widget
+    extension's own "$(inherited) WIDGET_EXTENSION", which then breaks
+    RefreshAllAppsWidgetIntent.swift ("cannot find 'RefreshAllAppsIntent'").
+    """
+    content = content.replace('SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG MARKETPLACE";',
+                              'SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";')
+    content = content.replace('SWIFT_ACTIVE_COMPILATION_CONDITIONS = MARKETPLACE;',
+                              'SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited)";')
+    return content
+
+
 def object_id(seed: str) -> str:
     """Stable 24-hex-character Xcode object id derived from the path."""
     digest = hashlib.sha1(("altstore-fork:" + seed).encode("utf-8")).hexdigest()
@@ -217,6 +233,7 @@ def main() -> int:
 
     content = rewrite_group(content, group_children)
     content = ensure_target_minimums(content)
+    content = ensure_no_marketplace_condition(content)
 
     if missing_build_files:
         phase_id = sources_phase_id(content)
@@ -258,6 +275,9 @@ def main() -> int:
     for target, version in TARGET_MINIMUM_OVERRIDES.items():
         if f"IPHONEOS_DEPLOYMENT_TARGET = {version};" not in content:
             problems.append(f"target {target}: missing IPHONEOS_DEPLOYMENT_TARGET = {version}")
+
+    if "MARKETPLACE;" in content or '"DEBUG MARKETPLACE"' in content:
+        problems.append("project.pbxproj: MARKETPLACE compilation condition is still enabled")
 
     if "IPHONEOS_DEPLOYMENT_TARGET = 16.0;" not in content:
         problems.append("project.pbxproj: IPHONEOS_DEPLOYMENT_TARGET is not 16.0")

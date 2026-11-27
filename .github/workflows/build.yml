@@ -77,7 +77,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG \
             build 2>&1 | tee build.log
 
       - name: Error summary
