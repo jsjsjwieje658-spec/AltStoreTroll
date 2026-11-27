@@ -113,6 +113,12 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      - name: Repack vendored static libs
+        # The committed libcurl.a/libfragmentzip.a archives are rejected by the
+        # Xcode 26 linker as "not 8-byte aligned"; libtool -static fixes the member
+        # alignment. Never committed back, only the build tree is touched.
+        run: bash scripts/repack-static-libs.sh
+
       - name: Build for device (Release, unsigned)
         run: |
           set -o pipefail

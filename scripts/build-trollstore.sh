@@ -37,6 +37,9 @@ ENTITLEMENTS="$ROOT_DIR/AltStore/AltStore-TrollStore.entitlements"
 OUTPUT_IPA="${OUTPUT_IPA:-$BUILD_DIR/AltStore-fork-trollstore.ipa}"
 TEAM_ID="${TEAM_ID:-6XVY5G3U44}"
 
+# Xcode 26's linker rejects the committed archives with "not 8-byte aligned".
+bash "$ROOT_DIR/scripts/repack-static-libs.sh"
+
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
   echo "==> Building $SCHEME ($CONFIGURATION) for iOS 16.0+ (unsigned)"
   xcodebuild \
