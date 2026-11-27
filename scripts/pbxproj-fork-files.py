@@ -138,12 +138,15 @@ def ensure_link_flags(content: str) -> str:
     # Remove a previously generated block (identified by our own flag) so the edit
     # is idempotent and can be extended with more flags later.
     generated = re.compile(
-        r"\t\t\t\tOTHER_LDFLAGS = \(\n(?:\t\t\t\t\t[^\n]*\n)*?\t\t\t\t\);\n(?=" + marker + r")"
+        r"\t\t\t\t\"OTHER_LDFLAGS\[sdk=iphoneos\*\]\" = \(\n(?:\t\t\t\t\t[^\n]*\n)*?\t\t\t\t\);\n(?=" + marker + r")"
     )
     content = generated.sub("", content)
 
     flags = "".join(f'\t\t\t\t\t"{flag}",\n' for flag in REQUIRED_LDFLAGS)
-    block = ("\t\t\t\tOTHER_LDFLAGS = (\n"
+    # Device-only: the vendored archives are arm64 *device* slices, so linking them
+    # into an x86_64/arm64 simulator build fails. The code that needs them
+    # (PatchAppOperation) is device-only as well.
+    block = ("\t\t\t\t\"OTHER_LDFLAGS[sdk=iphoneos*]\" = (\n"
              '\t\t\t\t\t"$(inherited)",\n'
              + flags +
              "\t\t\t\t);\n")
@@ -306,7 +309,7 @@ def main() -> int:
 
     for flag in REQUIRED_LDFLAGS:
         if content.count(f'"{flag}",') < 2:
-            problems.append(f"project.pbxproj: {flag} missing from the app target's OTHER_LDFLAGS")
+            problems.append(f"project.pbxproj: {flag} missing from the app target's OTHER_LDFLAGS[sdk=iphoneos*]")
 
     if "MARKETPLACE;" in content or '"DEBUG MARKETPLACE"' in content:
         problems.append("project.pbxproj: MARKETPLACE compilation condition is still enabled")
