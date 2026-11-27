@@ -223,10 +223,10 @@ private struct AccountRow: View
                         else
                         {
                             Text("@" + account.username)
-                                .foregroundStyle(.primary)
+                                .foregroundColor(.primary)
                                 .font(.subheadline.bold()) +
                             Text("@\(host)")
-                                .foregroundStyle(.tertiary)
+                                .foregroundColor(Color.secondary.opacity(0.6))
                                 .font(.subheadline.weight(.medium))
                         }
                     }

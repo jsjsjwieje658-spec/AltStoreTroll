@@ -440,13 +440,17 @@ struct FediverseInteractions: View
             {
                 if isOpaque
                 {
-                    Circle().fill(.tint)
-                        .stroke(.white.opacity(0.4), lineWidth: 1)
+                    // `.fill(_:).stroke(_:)` chaining is iOS 17+; stroke in an
+                    // overlay so the same look works on iOS 16.
+                    Circle()
+                        .fill(Color.accentColor)
+                        .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1))
                 }
                 else
                 {
-                    Circle().fill(.white.opacity(0.8))
-                        .stroke(.tint, lineWidth: 1)
+                    Circle()
+                        .fill(Color.white.opacity(0.8))
+                        .overlay(Circle().stroke(Color.accentColor, lineWidth: 1))
                 }
             }
         }
@@ -592,6 +596,13 @@ private extension FediverseInteractions
     }
     
     var animationDuration: TimeInterval { 0.4 }
+
+    /// iOS 16 has no `withAnimation(_:completion:)`, so run the completion after the
+    /// animation duration instead. Only the rolling-avatar animation uses it.
+    func callCompletionAfterAnimation(_ completion: (() -> Void)?) {
+        guard let completion else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + self.animationDuration, execute: completion)
+    }
     var rotationFromRollDistance: Double { (rollInDistance / (avatarDiameter / 2)) * (180 / .pi) } // Calculate starting rotation so rolling avatar ends upright
     
     var rollInDistance: Double { 60 }
@@ -740,10 +751,9 @@ private extension FediverseInteractions
                 rollOffset = inPosition
                 rollRotation = 0
                 rollingAvatarOpacity = 1.0
-            } completion: {
-                completion?()
             }
-            withAnimation(.spring(duration: animationDuration, bounce: animationDuration)) {
+            self.callCompletionAfterAnimation(completion)
+            withAnimation(.spring(response: animationDuration, dampingFraction: 0.6)) {
                 avatarShiftOffset = shiftDistance
             }
             
@@ -753,10 +763,9 @@ private extension FediverseInteractions
                 rollOffset = outPosition
                 rollRotation = -rotationFromRollDistance
                 rollingAvatarOpacity = 0
-            } completion: {
-                completion?()
             }
-            withAnimation(.spring(duration: animationDuration, bounce: animationDuration)) {
+            self.callCompletionAfterAnimation(completion)
+            withAnimation(.spring(response: animationDuration, dampingFraction: 0.6)) {
                 avatarShiftOffset = 0
             }
         }
