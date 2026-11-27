@@ -54,18 +54,13 @@ final class EmbeddedServerStatusViewController: UITableViewController {
         self.isRunningSelfTest = true
         self.navigationItem.rightBarButtonItem?.isEnabled = false
 
-        SelfTestRunner.shared.run { [weak self] result in
+        SelfTestRunner.shared.run { [weak self] report in
             guard let self else { return }
             self.isRunningSelfTest = false
             self.navigationItem.rightBarButtonItem?.isEnabled = true
 
-            switch result {
-            case .finished(let report):
-                self.report = report
-                self.tableView.reloadData()
-            case .failed:
-                self.reload()
-            }
+            self.report = report
+            self.tableView.reloadData()
         }
     }
 
@@ -83,7 +78,7 @@ final class EmbeddedServerStatusViewController: UITableViewController {
     }
 
     private func reload() {
-        self.report = AppReadinessEnvironment.make(includeProbes: false)
+        self.report = ReadinessEngine().evaluate(AppReadinessEnvironment.make(includeProbes: false))
         self.tableView.reloadData()
     }
 

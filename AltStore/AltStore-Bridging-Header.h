@@ -122,6 +122,13 @@ static inline BOOL ALTBeginInstallWithInstallCoordination(NSURL * _Nonnull fileU
 typedef struct __SecTask *ALTSecTaskRef;
 
 ALTSecTaskRef _Nullable ALTSecTaskCreateFromSelf(CFAllocatorRef _Nullable allocator);
+
+// CFRelease takes a class-constrained CFTypeRef, which Swift models as AnyObject;
+// an OpaquePointer therefore cannot be passed directly. Release it in C instead.
+static inline void ALTSecTaskRelease(ALTSecTaskRef _Nonnull task)
+{
+    CFRelease((CFTypeRef)task);
+}
 CFTypeRef _Nullable ALTSecTaskCopyValueForEntitlement(ALTSecTaskRef _Nonnull task,
                                                       CFStringRef _Nonnull entitlement,
                                                       CFErrorRef _Nullable *_Nullable error);

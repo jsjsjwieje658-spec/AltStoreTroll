@@ -47,7 +47,7 @@ enum EntitlementReader {
                 }
             }
 
-            CFRelease(task)
+            ALTSecTaskRelease(task)
         }
 
         self._cachedEntitlements = entitlements
