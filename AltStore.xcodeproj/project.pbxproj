@@ -1413,10 +1413,37 @@
 			isa = PBXGroup;
 			children = (
 				F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */,
+				F0D4E0D611D8B066B2D4D776 /* EmbeddedServer.swift */,
+				F0DFE4BA84C5E4B7AD0DF214 /* LoopbackConnection.swift */,
+				F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */,
+				F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */,
+				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
+				F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */,
+				F00682265760B3797A57C1E8 /* EntitlementReader.swift */,
+				F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */,
+				F029B6F07C93382D9AF43BD4 /* SelfTestRunner.swift */,
+				F0AF4B648B43906A7280DCF1 /* DiagnosisLogViewController.swift */,
+				F0508B327C51EBBA2DA29A81 /* DiagnosisReportViewController.swift */,
+				F095C435737AFDBCE7187232 /* EmbeddedServerStatusViewController.swift */,
+				F0E9C5548952DAA7160914A4 /* SettingsReadinessHeaderView.swift */,
+				F0AFF7B1C201730DBC2EACDE /* DiagnosisModels.swift */,
+				F0D21A7AE696F57ED6FEB3D0 /* DiagnosisRules.swift */,
+				F00CFA4810559195608ED62F /* DiagnosisEngine.swift */,
+				F0B0FF99BE6061A40B8F3F6A /* DiagnosisRedactor.swift */,
+				F080AF6DB81C27D18771578D /* DiagnosisLogStore.swift */,
+				F00F3A1A4197B83FC24C1503 /* DiagnosisStageInference.swift */,
+				F0B7E460895F95C8C909A80E /* ReadinessModels.swift */,
+				F0FF654C78BBE1576E762CF7 /* ReadinessEnvironment.swift */,
+				F06748CF781457FB48609D72 /* ReadinessEngine.swift */,
+				F00C36527452A01AFB74A757 /* SelfInstallStager.swift */,
+				F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */,
+				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 			);
-			name = Fork Additions;
+			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 		4460E048E3AC1C9708C4FA33 /* Pods */ = {
 			isa = PBXGroup;
@@ -1516,7 +1543,6 @@
 				BFAD67A225E0854500D4C4D1 /* DeveloperDiskManager.swift */,
 				BFF0394A25F0551600BE607D /* MenuController.swift */,
 				BF904DE9265DAE9A00E86C2A /* InstalledApp.swift */,
-				D5F5AF7C28ECEA990067C736 /* ErrorDetailsViewController.swift */,
 				BFC15ADB27BC3AD100ED2FB4 /* Plugin */,
 				BF703195229F36FF006E110F /* Devices */,
 				D58032EC2AB241B900878F5E /* Anisette Data */,
@@ -2527,9 +2553,7 @@
 		D589170128C7D93500E39C8B /* Error Log */ = {
 			isa = PBXGroup;
 			children = (
-				D57FE84328C7DB7100216002 /* ErrorLogViewController.swift */,
 				D54DED1328CBC44B008B27A0 /* ErrorLogTableViewCell.swift */,
-				D540E93728EE1BDE000F1B0F /* ErrorDetailsViewController.swift */,
 			);
 			path = "Error Log";
 			sourceTree = "<group>";

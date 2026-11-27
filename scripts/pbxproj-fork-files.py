@@ -16,7 +16,7 @@ nothing, and `--verify` fails if any listed file is missing from the Sources pha
 Usage:
     python3 scripts/pbxproj-fork-files.py            # add/update
     python3 scripts/pbxproj-fork-files.py --verify   # check only (used by CI)
-    python3 scripts/pbxproj-fork-files.py --remove AltStore/Settings/Error Log/ErrorLogViewController.swift
+    python3 scripts/pbxproj-fork-files.py --remove <path> [--remove <path> ...]
 """
 
 from __future__ import annotations
@@ -75,6 +75,61 @@ def build_file_id(path: str) -> str:
     return object_id("buildfile:" + path)
 
 
+def rewrite_group(content: str, children: list[tuple[str, str]]) -> str:
+    """Regenerate the whole `Fork Additions` PBXGroup from SOURCES."""
+    group_id = object_id("group:" + GROUP_NAME)
+
+    existing = re.search(
+        r"^\t\t" + group_id + r" /\* " + re.escape(GROUP_NAME) + r" \*/ = \{.*?^\t\t\};\n",
+        content,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if existing:
+        content = content[: existing.start()] + content[existing.end():]
+
+    body = "".join(f"\t\t\t\t{ref} /* {name} */,\n" for ref, name in children)
+    group_block = (
+        f"\t\t{group_id} /* {GROUP_NAME} */ = {{\n"
+        f"\t\t\tisa = PBXGroup;\n"
+        f"\t\t\tchildren = (\n"
+        f"{body}"
+        f"\t\t\t);\n"
+        # Quoted on purpose: the old-style plist parser used by Xcode does not
+        # allow spaces in unquoted values ("Fork Additions" broke the whole file).
+        f'\t\t\tname = "{GROUP_NAME}";\n'
+        f'\t\t\tsourceTree = "<group>";\n'
+        f"\t\t}};\n"
+    )
+    return content.replace("/* Begin PBXGroup section */",
+                           "/* Begin PBXGroup section */\n" + group_block, 1)
+
+
+def remove_files(content: str, paths: list[str]) -> str:
+    for path in paths:
+        name = path.rsplit("/", 1)[-1]
+        content = re.sub(r"^\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" in Sources \*/ = \{.*?\};\n",
+                         "", content, flags=re.MULTILINE | re.DOTALL)
+        content = re.sub(r"^\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" \*/ = \{isa = PBXFileReference;.*?\};\n",
+                         "", content, flags=re.MULTILINE | re.DOTALL)
+        content = re.sub(r"^\t\t\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" in Sources \*/,\n",
+                         "", content, flags=re.MULTILINE)
+        content = re.sub(r"^\t\t\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" \*/,\n",
+                         "", content, flags=re.MULTILINE)
+    return content
+
+
+def sources_phase_id(content: str) -> str | None:
+    target = re.search(
+        rf"/\* {TARGET_NAME} \*/ = \{{\n\t\t\tisa = PBXNativeTarget;.*?buildPhases = \((.*?)\);",
+        content,
+        flags=re.DOTALL,
+    )
+    if not target:
+        return None
+    phases = re.findall(r"([A-F0-9]{24}) /\* Sources \*/", target.group(1))
+    return phases[0] if phases else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true")
@@ -84,25 +139,17 @@ def main() -> int:
     with open(PROJECT, encoding="utf-8") as handle:
         content = handle.read()
 
-    problems: list[str] = []
-
-    # ---------------------------------------------------------------- removal
     if args.remove:
-        for path in args.remove:
-            name = path.rsplit("/", 1)[-1]
-            content = re.sub(r"^\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" in Sources \*/ = \{.*?\};\n",
-                             "", content, flags=re.MULTILINE | re.DOTALL)
-            content = re.sub(r"^\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" \*/ = \{isa = PBXFileReference;.*?\};\n",
-                             "", content, flags=re.MULTILINE | re.DOTALL)
-            content = re.sub(r"^\t\t\t\t[A-F0-9]{24} /\* " + re.escape(name) + r" in Sources \*/,\n",
-                             "", content, flags=re.MULTILINE)
+        content = remove_files(content, args.remove)
 
-    # ---------------------------------------------------------------- addition
-    missing_build_files = []
+    group_children: list[tuple[str, str]] = []
+    missing_build_files: list[tuple[str, str]] = []
+
     for path in SOURCES:
         name = path.rsplit("/", 1)[-1]
         ref = file_ref_id(path)
         build = build_file_id(path)
+        group_children.append((ref, name))
 
         if f"{ref} /* {name} */ = {{isa = PBXFileReference" not in content:
             file_reference = (
@@ -119,84 +166,48 @@ def main() -> int:
             content = content.replace("/* End PBXBuildFile section */",
                                       build_reference + "/* End PBXBuildFile section */", 1)
 
-        # Group membership (navigator only; not required for compilation but keeps
-        # the project readable and lets a human diff the file list).
-        if f"{ref} /* {name} */," not in content:
-            group_anchor = f"/* Begin PBXGroup section */"
-            if f"{object_id('group:' + GROUP_NAME)} /* {GROUP_NAME} */ = {{" not in content:
-                group = (
-                    f"\t\t{object_id('group:' + GROUP_NAME)} /* {GROUP_NAME} */ = {{\n"
-                    f"\t\t\tisa = PBXGroup;\n"
-                    f"\t\t\tchildren = (\n"
-                    f"\t\t\t);\n"
-                    f"\t\t\tname = {GROUP_NAME};\n"
-                    f"\t\t\tsourceTree = \"<group>\";\n"
-                    f"\t\t}};\n"
-                )
-                content = content.replace(group_anchor, group_anchor + "\n" + group, 1)
-
-            content = content.replace(
-                f"\t\t\tchildren = (\n\t\t\t);\n\t\t\tname = {GROUP_NAME};",
-                f"\t\t\tchildren = (\n\t\t\t\t{ref} /* {name} */,\n\t\t\t);\n\t\t\tname = {GROUP_NAME};",
-                1,
-            )
-
-        # Sources build phase of the AltStore target.
         if f"{build} /* {name} in Sources */," not in content:
             missing_build_files.append((build, name))
 
+    content = rewrite_group(content, group_children)
+
     if missing_build_files:
-        # Locate the Sources phase that belongs to the AltStore target.
-        target_match = re.search(
-            rf"/\* {TARGET_NAME} \*/ = {{\n\t\t\tisa = PBXNativeTarget;.*?buildPhases = \((.*?)\);",
-            content, flags=re.DOTALL,
-        )
-        if not target_match:
-            print(f"error: could not locate the {TARGET_NAME} target", file=sys.stderr)
+        phase_id = sources_phase_id(content)
+        if not phase_id:
+            print("error: could not locate the AltStore Sources build phase", file=sys.stderr)
             return 2
 
-        phase_ids = re.findall(r"([A-F0-9]{24}) /\* Sources \*/", target_match.group(1))
-        if not phase_ids:
-            print("error: could not locate the Sources build phase", file=sys.stderr)
-            return 2
-
-        phase_id = phase_ids[0]
-        phase_match = re.search(
-            rf"{phase_id} /\* Sources \*/ = {{\n\t\t\tisa = PBXSourcesBuildPhase;\n\t\t\tbuildActionMask = \d+;\n\t\t\tfiles = \(\n(.*?)\t\t\t\);",
-            content, flags=re.DOTALL,
+        phase = re.search(
+            rf"{phase_id} /\* Sources \*/ = \{{\n\t\t\tisa = PBXSourcesBuildPhase;\n\t\t\tbuildActionMask = \d+;\n\t\t\tfiles = \(\n",
+            content,
         )
-        if not phase_match:
+        if not phase:
             print("error: could not parse the Sources phase body", file=sys.stderr)
             return 2
 
         additions = "".join(f"\t\t\t\t{build} /* {name} in Sources */,\n" for build, name in missing_build_files)
-        content = content[:phase_match.start(1)] + additions + content[phase_match.start(1):]
+        content = content[: phase.end()] + additions + content[phase.end():]
 
     if not args.verify:
         with open(PROJECT, "w", encoding="utf-8") as handle:
             handle.write(content)
 
-    # ---------------------------------------------------------------- verify
+    # --------------------------------------------------------------- verification
+    problems: list[str] = []
     for path in SOURCES:
         name = path.rsplit("/", 1)[-1]
+        ref = file_ref_id(path)
         build = build_file_id(path)
 
-        if f"{build} /* {name} in Sources */," not in content:
-            problems.append(f"{path}: not in the {TARGET_NAME} Sources build phase")
-
+        if f"{ref} /* {name} */ = {{isa = PBXFileReference" not in content:
+            problems.append(f"{path}: missing PBXFileReference entry")
         if f"{build} /* {name} in Sources */ = {{isa = PBXBuildFile" not in content:
             problems.append(f"{path}: missing PBXBuildFile entry")
+        if f"{build} /* {name} in Sources */," not in content:
+            problems.append(f"{path}: not in the {TARGET_NAME} Sources build phase")
+        if f"{ref} /* {name} */," not in content:
+            problems.append(f"{path}: not listed in the {GROUP_NAME} group")
 
-        if f"{file_ref_id(path)} /* {name} */ = {{isa = PBXFileReference" not in content:
-            problems.append(f"{path}: missing PBXFileReference entry")
-
-    # Balanced braces / parentheses sanity check.
-    if content.count("{") != content.count("}"):
-        problems.append("project.pbxproj: unbalanced braces after patching")
-    if content.count("(") != content.count(")"):
-        problems.append("project.pbxproj: unbalanced parentheses after patching")
-
-    # Deployment target must be 16.0 for the iOS 16 fork profile.
     if "IPHONEOS_DEPLOYMENT_TARGET = 16.0;" not in content:
         problems.append("project.pbxproj: IPHONEOS_DEPLOYMENT_TARGET is not 16.0")
 

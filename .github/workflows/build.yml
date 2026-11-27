@@ -47,6 +47,7 @@ jobs:
       - name: Static fork checks
         run: |
           python3 --version
+          python3 scripts/pbxproj-lint.py
           python3 scripts/ios16-audit.py --root AltStore
           bash scripts/verify-fork-targets.sh
 
@@ -58,6 +59,8 @@ jobs:
             -derivedDataPath build | tail -50
 
       - name: Build AltStore (iOS Simulator, no signing)
+        # No `|| true`, no error swallowing: the exit status of xcodebuild is the
+        # exit status of the job. A green check must mean "it compiled".
         run: |
           set -o pipefail
           xcodebuild \
@@ -71,10 +74,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG \
-            build 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unavailable)|^\*\*|CompileSwift" || true
-          status=${PIPESTATUS[0]}
-          echo "xcodebuild exit status: $status"
-          exit $status
+            build 2>&1 | tee build.log
 
       - name: Error summary
         if: failure()

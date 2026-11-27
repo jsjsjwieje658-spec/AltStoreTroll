@@ -64,6 +64,13 @@ else
   ok "object ids are unique"
 fi
 
+if python3 scripts/pbxproj-lint.py > /tmp/pbxproj-lint.log 2>&1; then
+  ok "$(tail -1 /tmp/pbxproj-lint.log)"
+else
+  fail "project.pbxproj is not a valid old-style plist:"
+  sed 's/^/      /' /tmp/pbxproj-lint.log
+fi
+
 echo "==> 3/4 iOS 16 API audit"
 if python3 scripts/ios16-audit.py --root AltStore > /tmp/ios16-audit.log 2>&1; then
   ok "$(tail -1 /tmp/ios16-audit.log)"
