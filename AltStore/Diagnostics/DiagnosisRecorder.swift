@@ -206,15 +206,20 @@ final class DiagnosisRecorder {
     static func makeEvidence(extra: [DiagnosisEvidence] = []) -> [DiagnosisEvidence] {
         var evidence: [DiagnosisEvidence] = []
 
+        evidence.append(DiagnosisEvidence(key: "fork.build", value: ForkBuildStamp.description))
         evidence.append(DiagnosisEvidence(key: "ios.version", value: ProcessInfo.processInfo.operatingSystemVersionString))
         evidence.append(DiagnosisEvidence(key: "altstore.version", value: Bundle.main.object(forInfoDictionaryKey: "ALTVersion") as? String ?? "unknown"))
         evidence.append(DiagnosisEvidence(key: "embeddedServer.state", value: EmbeddedServer.shared.state.lifecycle.rawValue))
         evidence.append(DiagnosisEvidence(key: "embeddedServer.connections", value: "\(EmbeddedServer.shared.numberOfActiveConnections)"))
         evidence.append(DiagnosisEvidence(key: "anisette.result", value: LocalAnisetteProvider.shared.lastResult.rawValue))
+        evidence.append(DiagnosisEvidence(key: "anisette.provider", value: LocalAnisetteProvider.shared.lastProvider?.rawValue ?? "none"))
+        evidence.append(DiagnosisEvidence(key: "anisette.authkitRejected", value: LocalAnisetteProvider.shared.authKitRejected ? "yes" : "no"))
         evidence.append(DiagnosisEvidence(key: "entitlements.platform-application", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.platformApplication) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "entitlements.no-sandbox", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "entitlements.mobileinstall", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.mobileInstallSPI) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "profiles.directory", value: LocalAppInstaller.profilesDirectoryURL.path))
+        evidence.append(DiagnosisEvidence(key: "corecrypto.available", value: CorecryptoProbe.isAvailable ? "yes" : "no"))
+        evidence.append(DiagnosisEvidence(key: "corecrypto.srpSymbols", value: CorecryptoProbe.summary))
         evidence.append(contentsOf: extra)
 
         return evidence
@@ -225,6 +230,26 @@ final class DiagnosisRecorder {
     /// build lost no-sandbox", which is the whole point of this layer.
     static func environmentCauses() -> [DiagnosisCause] {
         var causes: [DiagnosisCause] = []
+
+        // Sign-in depends on Apple's private libcorecrypto (AltSign's SRP). It is
+        // linked weakly on purpose, so check it instead of trapping on a null import.
+        if !CorecryptoProbe.isAvailable || CorecryptoProbe.resolvedSymbolCount < CorecryptoProbe.requiredSymbols.count
+        {
+            let missing = CorecryptoProbe.missingSymbols.joined(separator: ", ")
+            let explanation = "AltStore signs in with Apple's SRP exchange, which calls into "
+                + CorecryptoProbe.path
+                + ". This build does not expose these symbols: "
+                + missing
+                + ". Sign-in cannot succeed no matter which anisette provider is used, and every Apple ID request fails with 3020."
+
+            causes.append(DiagnosisCause(id: "env.corecrypto",
+                                         title: "libcorecrypto is missing SRP symbols on this iOS build",
+                                         explanation: explanation,
+                                         remediation: ["Install this build on a supported iOS version (16.x) — Apple has shipped libcorecrypto with these symbols since iOS 13.",
+                                                       "Do not retry sign-in on this device: the missing symbols are an OS-level constraint, not a network or account problem."],
+                                         severity: .critical,
+                                         stage: .authentication))
+        }
 
         if !EntitlementReader.hasEntitlement(ReadinessEntitlements.platformApplication) {
             causes.append(DiagnosisCause(id: "env.platform-application",

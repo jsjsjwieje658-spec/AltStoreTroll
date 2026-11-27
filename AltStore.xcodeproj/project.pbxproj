@@ -561,6 +561,9 @@
 		F02E116A2BF8B736FF495B0A /* AnisetteV3Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */; };
 		F028DC520802111B8122BC7A /* AnisetteSHA256.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C2737EDD48642961D3528C /* AnisetteSHA256.swift */; };
 		F06F80DE68EDD51692444AFB /* AnisetteV3Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FCB80DD63752DE0901D0FD /* AnisetteV3Protocol.swift */; };
+		F049C14BF45A739A3561BF9E /* ForkBuildStamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */; };
+		F09F029822DF89181E7EBC70 /* AltSignAppleAPIErrorCodes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */; };
+		F0A3411B009EA1AD5594EE69 /* CorecryptoProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1299,6 +1302,9 @@
 		F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnisetteV3Client.swift; path = AltStore/EmbeddedServer/AnisetteV3Client.swift; sourceTree = SOURCE_ROOT; };
 		F0C2737EDD48642961D3528C /* AnisetteSHA256.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnisetteSHA256.swift; path = AltStore/ForkKit/Anisette/AnisetteSHA256.swift; sourceTree = SOURCE_ROOT; };
 		F0FCB80DD63752DE0901D0FD /* AnisetteV3Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnisetteV3Protocol.swift; path = AltStore/ForkKit/Anisette/AnisetteV3Protocol.swift; sourceTree = SOURCE_ROOT; };
+		F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ForkBuildStamp.swift; path = AltStore/Diagnostics/ForkBuildStamp.swift; sourceTree = SOURCE_ROOT; };
+		F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltSignAppleAPIErrorCodes.swift; path = AltStore/ForkKit/Support/AltSignAppleAPIErrorCodes.swift; sourceTree = SOURCE_ROOT; };
+		F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CorecryptoProbe.swift; path = AltStore/Diagnostics/CorecryptoProbe.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1426,6 +1432,8 @@
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
 				F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */,
 				F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */,
+				F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */,
+				F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */,
 				F00682265760B3797A57C1E8 /* EntitlementReader.swift */,
 				F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */,
 				F029B6F07C93382D9AF43BD4 /* SelfTestRunner.swift */,
@@ -1446,11 +1454,17 @@
 				F06748CF781457FB48609D72 /* ReadinessEngine.swift */,
 				F00C36527452A01AFB74A757 /* SelfInstallStager.swift */,
 				F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */,
+				F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
+
+
+
 
 
 
@@ -3549,6 +3563,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0A3411B009EA1AD5594EE69 /* CorecryptoProbe.swift in Sources */,
+				F049C14BF45A739A3561BF9E /* ForkBuildStamp.swift in Sources */,
+				F09F029822DF89181E7EBC70 /* AltSignAppleAPIErrorCodes.swift in Sources */,
 				F02E116A2BF8B736FF495B0A /* AnisetteV3Client.swift in Sources */,
 				F028DC520802111B8122BC7A /* AnisetteSHA256.swift in Sources */,
 				F06F80DE68EDD51692444AFB /* AnisetteV3Protocol.swift in Sources */,
@@ -4555,6 +4572,13 @@
 					"-lfragmentzip",
 					"-lcurl",
 					"-lz",
+					"-weak_library",
+					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"-weak_library",
+					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -4596,6 +4620,13 @@
 					"-lfragmentzip",
 					"-lcurl",
 					"-lz",
+					"-weak_library",
+					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"-weak_library",
+					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";

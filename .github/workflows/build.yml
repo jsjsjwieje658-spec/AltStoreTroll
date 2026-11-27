@@ -52,6 +52,7 @@ jobs:
           python3 --version
           python3 scripts/pbxproj-lint.py
           python3 scripts/ios16-audit.py --root AltStore
+          python3 scripts/gen-corecrypto-tbd.py --check
           bash scripts/verify-fork-targets.sh
 
       - name: Resolve Swift packages

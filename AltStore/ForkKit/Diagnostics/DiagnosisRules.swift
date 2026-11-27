@@ -51,9 +51,8 @@ public enum DiagnosisRules {
     public static let osStatusErrorDomain = "NSOSStatusErrorDomain"
     public static let miInstallerErrorDomain = "MIInstallerErrorDomain"
     public static let ixErrorDomain = "IXErrorDomain"
-    /// ALTAppleAPIErrorDomain in AltSign (NSError+ALTErrors.m):
-    /// `@"com.rileytestut.ALTAppleAPI"`.
-    public static let altAppleAPIDomain = "com.rileytestut.ALTAppleAPI"
+    /// ALTAppleAPIErrorDomain in AltSign (NSError+ALTErrors.m).
+    public static let altAppleAPIDomain = AltSignAppleAPIErrorCode.domain
 
     // MARK: Public entry point
 
@@ -579,23 +578,38 @@ public enum DiagnosisRules {
     private static func resolveAppleIDError(_ input: FailureInput) -> DiagnosisResolution? {
         guard input.domain == altAppleAPIDomain else { return nil }
 
+        let codes = AltSignAppleAPIErrorCode.self
+
         switch input.code {
-        case 20:
+        case codes.authenticationHandshakeFailed:
             return DiagnosisResolution(ruleID: "appleID.anisetteHandshake", rootCause: cause(
                 id: "appleID.anisetteHandshake",
-                title: "Apple rejected the anisette identity (authentication handshake failed)",
-                explanation: "GSA refused the SRP handshake, which AltSign reports as the same code for every branch: anisette headers Apple does not accept, a wrong/forged identity, or a session it invalidated. It is not a network or TLS problem — the request reached Apple and was refused. The usual cause on iOS 16 is AuthKit handing out a header set GSA no longer accepts.",
+                title: "Apple rejected the sign-in handshake (anisette identity not accepted)",
+                explanation: "AltSign reports 3020 for every failing branch of the GSA SRP exchange and also when its own SRP code is compiled out, so it alone does not say which. It is not a network or TLS problem: the request reached Apple (or never left the app at all) and the identity was refused. Two causes cover this fork's history — Apple refusing the anisette headers, and AltSign built with MARKETPLACE defined, where GSAContext.start() returns nil before any request.",
                 remediation: [
-                    "Retry sign-in: the fork now switches to the anisette-v3 provider automatically after this error and signs in again.",
+                    "Retry sign-in: the fork switches to the anisette-v3 provider automatically after this error and tries once more.",
                     "Keep an internet connection available — anisette-v3 provisions with the provider the first time.",
                     "If it still fails, open Server Status → Reset anisette, then retry.",
-                    "Export the Diagnosis Log: it records which provider produced the rejected headers."
+                    "Export the Diagnosis Log: it records which provider produced the refused headers."
                 ],
                 severity: .error,
                 stage: .authentication
             ))
 
-        case 2:
+        case codes.invalidAnisetteData:
+            return DiagnosisResolution(ruleID: "appleID.invalidAnisetteData", rootCause: cause(
+                id: "appleID.invalidAnisetteData",
+                title: "Apple refused the anisette headers (-22421)",
+                explanation: "GSA accepted the request but rejected the X-Apple-I-MD* header set, which means the identity was produced for a different platform/client than the one AltSign presents.",
+                remediation: [
+                    "Reset anisette from Server Status so the identity is re-provisioned, then retry.",
+                    "If AuthKit keeps producing refused headers, keep the anisette-v3 provider enabled (the fork does this automatically)."
+                ],
+                severity: .error,
+                stage: .anisette
+            ))
+
+        case codes.incorrectCredentials:
             return DiagnosisResolution(ruleID: "appleID.incorrectCredentials", rootCause: cause(
                 id: "appleID.incorrectCredentials",
                 title: "Wrong Apple ID or password",
@@ -609,7 +623,7 @@ public enum DiagnosisRules {
                 stage: .authentication
             ))
 
-        case 3:
+        case codes.appSpecificPasswordRequired:
             return DiagnosisResolution(ruleID: "appleID.appSpecificPassword", rootCause: cause(
                 id: "appleID.appSpecificPassword",
                 title: "An app-specific password is required",
@@ -622,7 +636,7 @@ public enum DiagnosisRules {
                 stage: .authentication
             ))
 
-        case 18:
+        case codes.requiresTwoFactorAuthentication:
             return DiagnosisResolution(ruleID: "appleID.twoFactorRequired", rootCause: cause(
                 id: "appleID.twoFactorRequired",
                 title: "Two-factor verification code required",
@@ -632,7 +646,7 @@ public enum DiagnosisRules {
                 stage: .authentication
             ))
 
-        case 19:
+        case codes.incorrectVerificationCode:
             return DiagnosisResolution(ruleID: "appleID.incorrectVerificationCode", rootCause: cause(
                 id: "appleID.incorrectVerificationCode",
                 title: "The verification code was rejected",
@@ -642,7 +656,7 @@ public enum DiagnosisRules {
                 stage: .authentication
             ))
 
-        case 4:
+        case codes.noTeams:
             return DiagnosisResolution(ruleID: "appleID.noTeams", rootCause: cause(
                 id: "appleID.noTeams",
                 title: "The Apple ID has no developer team",
@@ -655,7 +669,7 @@ public enum DiagnosisRules {
                 stage: .authentication
             ))
 
-        case 13:
+        case codes.maximumAppIDLimitReached:
             return DiagnosisResolution(ruleID: "appleID.appIDLimit", rootCause: cause(
                 id: "appleID.appIDLimit",
                 title: "Free-account App ID limit reached",

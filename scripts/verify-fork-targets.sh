@@ -14,6 +14,8 @@
 #   3. scripts/ios16-audit.py finds no unguarded iOS 17-only API
 #   4. no orphan references to the deleted ErrorLog* view controllers
 #   5. every fork/patched source still parses (swiftc -parse; no iOS SDK needed)
+#   6. AltSign is pinned to a branch whose SRP code is *not* disabled by MARKETPLACE,
+#      and the iOS libcorecrypto linker stub exists and is linked
 #
 # Usage: scripts/verify-fork-targets.sh
 #
@@ -115,6 +117,49 @@ if command -v swiftc >/dev/null 2>&1 || [[ -x /home/user/.local/swift/usr/bin/sw
   [[ "$parse_failures" -eq 0 ]] && ok "all patched/fork sources parse cleanly"
 else
   echo "  - skipped (swiftc not found)"
+fi
+
+echo "==> 6/6 AltSign SRP is real (no MARKETPLACE) and links (libcorecrypto stub)"
+
+# AltSign's `marketplace` branch compiles its SRP out: GSAContext.makeAKey()/makeX()/…
+# return nil under `#if MARKETPLACE`, so sign-in fails with 3020 before any request is
+# sent. The fork must never pin that branch again.
+EXPECTED_ALTSIGN_PIN="d882f6b00d8fd434429e0df2074026109d25a687"
+actual_pin="$(git ls-files -s Dependencies/AltSign 2>/dev/null | awk '{print $2}')"
+if [[ "$actual_pin" != "$EXPECTED_ALTSIGN_PIN" ]]; then
+  fail "Dependencies/AltSign gitlink is $actual_pin, expected $EXPECTED_ALTSIGN_PIN (AltSign origin/ios14)"
+else
+  ok "AltSign pinned to ios14 ($actual_pin)"
+fi
+
+if [[ -f Dependencies/AltSign/Package.swift ]]; then
+  if grep -q 'MARKETPLACE' Dependencies/AltSign/Package.swift; then
+    fail "Dependencies/AltSign/Package.swift defines MARKETPLACE — AltSign's SRP would be stubbed to nil and sign-in would fail with 3020"
+  else
+    ok "AltSign/Package.swift does not define MARKETPLACE"
+  fi
+
+  if grep -rn '#if MARKETPLACE' --include='*.swift' Dependencies/AltSign/AltSign 2>/dev/null | grep -q .; then
+    fail "Dependencies/AltSign sources contain '#if MARKETPLACE' branches (SRP compiled out)"
+  else
+    ok "AltSign sources have no '#if MARKETPLACE' branch"
+  fi
+else
+  echo "  - skipped AltSign source checks (submodule not checked out)"
+fi
+
+STUB="Dependencies/libcorecrypto-ios.tbd"
+if [[ ! -f "$STUB" ]]; then
+  fail "$STUB missing (run scripts/gen-corecrypto-tbd.py)"
+elif ! grep -q "'/usr/lib/system/libcorecrypto.dylib'" "$STUB"; then
+  fail "$STUB does not point at /usr/lib/system/libcorecrypto.dylib"
+elif ! grep -q '$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd' "$PROJECT"; then
+  fail "$STUB exists but the AltStore target does not link it (OTHER_LDFLAGS)"
+elif python3 scripts/gen-corecrypto-tbd.py --check > /tmp/corecrypto-tbd.log 2>&1; then
+  ok "$(tail -1 /tmp/corecrypto-tbd.log | sed 's/^✓ //')"
+else
+  fail "$STUB is stale or cannot be verified:"
+  sed 's/^/      /' /tmp/corecrypto-tbd.log
 fi
 
 echo

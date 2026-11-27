@@ -4,10 +4,12 @@
 //
 //  The user-visible symptom this fork had to fix was
 //  "Failed to Log In — Failed to perform authentication handshake with server."
-//  AltSign reports that single code (20, ALTAppleAPIErrorAuthenticationHandshakeFailed)
-//  for every failing branch of the SRP handshake, so the diagnosis rules are the only
-//  place where the message becomes actionable. These tests pin that mapping so it
-//  cannot silently regress into "TLS handshake with Apple failed".
+//  AltSign reports 3020 (ALTAppleAPIErrorAuthenticationHandshakeFailed) for every
+//  failing branch of the SRP handshake, so the diagnosis rules are the only place
+//  where the message becomes actionable. These tests pin that mapping — and the
+//  codes themselves — so it cannot silently regress into "TLS handshake with Apple
+//  failed", and so a check written against the wrong number (20 vs 3020, which
+//  silently disabled the anisette fallback once) fails the build.
 //
 
 import XCTest
@@ -24,7 +26,7 @@ final class AppleIDDiagnosisTests: XCTestCase {
     }
 
     func testHandshakeFailureIsNotReportedAsTLS() {
-        let resolution = self.resolve(code: 20)
+        let resolution = self.resolve(code: AltSignAppleAPIErrorCode.authenticationHandshakeFailed)
 
         XCTAssertEqual(resolution.ruleID, "appleID.anisetteHandshake")
         XCTAssertEqual(resolution.rootCause.stage, .authentication)
@@ -34,14 +36,14 @@ final class AppleIDDiagnosisTests: XCTestCase {
     }
 
     func testHandshakeFailureRecommendsTheFallbackProvider() {
-        let resolution = self.resolve(code: 20)
+        let resolution = self.resolve(code: AltSignAppleAPIErrorCode.authenticationHandshakeFailed)
 
         XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("anisette-v3") })
         XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("Reset anisette") })
     }
 
     func testHandshakeExplanationSaysItIsNotANetworkProblem() {
-        let explanation = self.resolve(code: 20).rootCause.explanation
+        let explanation = self.resolve(code: AltSignAppleAPIErrorCode.authenticationHandshakeFailed).rootCause.explanation
 
         XCTAssertTrue(explanation.contains("not a network or TLS problem"))
     }
@@ -52,41 +54,79 @@ final class AppleIDDiagnosisTests: XCTestCase {
     }
 
     func testIncorrectCredentials() {
-        let resolution = self.resolve(code: 2, description: "The Apple ID or password is incorrect.")
+        let resolution = self.resolve(code: 3002, description: "The Apple ID or password is incorrect.")
 
         XCTAssertEqual(resolution.ruleID, "appleID.incorrectCredentials")
         XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("app-specific password") })
     }
 
     func testAppSpecificPasswordRequired() {
-        XCTAssertEqual(self.resolve(code: 3).ruleID, "appleID.appSpecificPassword")
+        XCTAssertEqual(self.resolve(code: 3003).ruleID, "appleID.appSpecificPassword")
     }
 
     func testTwoFactorAndVerificationCode() {
-        XCTAssertEqual(self.resolve(code: 18).ruleID, "appleID.twoFactorRequired")
-        XCTAssertEqual(self.resolve(code: 18).rootCause.severity, .warning)
-        XCTAssertEqual(self.resolve(code: 19).ruleID, "appleID.incorrectVerificationCode")
+        XCTAssertEqual(self.resolve(code: 3018).ruleID, "appleID.twoFactorRequired")
+        XCTAssertEqual(self.resolve(code: 3018).rootCause.severity, .warning)
+        XCTAssertEqual(self.resolve(code: 3019).ruleID, "appleID.incorrectVerificationCode")
     }
 
     func testNoTeams() {
-        let resolution = self.resolve(code: 4)
+        let resolution = self.resolve(code: 3004)
 
         XCTAssertEqual(resolution.ruleID, "appleID.noTeams")
         XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("developer.apple.com") })
     }
 
     func testAppIDLimitUsesProvisioningStage() {
-        let resolution = self.resolve(code: 13)
+        let resolution = self.resolve(code: 3013)
 
         XCTAssertEqual(resolution.ruleID, "appleID.appIDLimit")
         XCTAssertEqual(resolution.rootCause.stage, .provisioningProfile)
     }
 
+    func testInvalidAnisetteDataHasItsOwnRule() {
+        let resolution = self.resolve(code: AltSignAppleAPIErrorCode.invalidAnisetteData)
+
+        XCTAssertEqual(resolution.ruleID, "appleID.invalidAnisetteData")
+        XCTAssertEqual(resolution.rootCause.stage, .anisette)
+        XCTAssertTrue(resolution.rootCause.title.contains("22421"))
+    }
+
     func testUnknownAppleIDCodeKeepsTheCodeVisible() {
-        let resolution = self.resolve(code: 99)
+        let resolution = self.resolve(code: 3050)
 
         XCTAssertEqual(resolution.ruleID, "appleID.other")
-        XCTAssertTrue(resolution.rootCause.title.contains("99"))
+        XCTAssertTrue(resolution.rootCause.title.contains("3050"))
+    }
+
+    // MARK: Codes
+
+    func testCodesMatchPinnedAltSign() {
+        // AltSign/Categories/NSError+ALTErrors.h → NS_ERROR_ENUM(ALTAppleAPIErrorDomain,…)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.unknown, 3000)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.incorrectCredentials, 3002)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.appSpecificPasswordRequired, 3003)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.noTeams, 3004)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.maximumAppIDLimitReached, 3013)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.requiresTwoFactorAuthentication, 3018)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.incorrectVerificationCode, 3019)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.authenticationHandshakeFailed, 3020)
+        XCTAssertEqual(AltSignAppleAPIErrorCode.invalidAnisetteData, 3021)
+    }
+
+    func testAnisetteRelatedCodes() {
+        XCTAssertTrue(AltSignAppleAPIErrorCode.isAnisetteRelated(domain: "com.rileytestut.ALTAppleAPI", code: 3020))
+        XCTAssertTrue(AltSignAppleAPIErrorCode.isAnisetteRelated(domain: "com.rileytestut.ALTAppleAPI", code: 3021))
+
+        // The old buggy check: 20 is not an AltSign code at all.
+        XCTAssertFalse(AltSignAppleAPIErrorCode.isAnisetteRelated(domain: "com.rileytestut.ALTAppleAPI", code: 20))
+        // Wrong domain must never match.
+        XCTAssertFalse(AltSignAppleAPIErrorCode.isAnisetteRelated(domain: "NSURLErrorDomain", code: 3020))
+    }
+
+    func testDomainMatchesTheOneInAltSignSource() {
+        XCTAssertEqual(AltSignAppleAPIErrorCode.domain, "com.rileytestut.ALTAppleAPI")
+        XCTAssertEqual(DiagnosisRules.altAppleAPIDomain, AltSignAppleAPIErrorCode.domain)
     }
 
     func testOtherDomainsStillFallThroughToTheirOwnRules() {

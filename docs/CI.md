@@ -59,3 +59,12 @@ entitlements được nhúng bằng `ldid -S`, TrollStore sẽ giữ nguyên khi
 * Chưa chạy app trên thiết bị thật: chưa xác nhận được `SecTask` trả đúng entitlement, anisette on-device, và đường `IXAppInstallCoordinator` trên iOS 26.
 * `.ipa` trong artifact là **unsigned** — cài qua TrollStore (nó ký lại), không cài được bằng AltStore/Finder.
 * Repo là **private**: GitHub Actions tính phút macOS ×10 (gói free ~200 phút macOS/tháng). Chuyển sang public nếu cần build nhiều.
+
+## libcorecrypto stub (2026-11-27)
+
+The `ios-build` job runs `python3 scripts/gen-corecrypto-tbd.py --check` before the
+build, and `scripts/verify-fork-targets.sh` fails if the stub is missing, stale, not
+linked by the app target, or if `Dependencies/AltSign` is pinned to a commit whose
+`Package.swift` defines `MARKETPLACE` (SRP compiled out → sign-in fails with 3020 before
+any request). The stub is generated from the submodule's own headers, so a submodule
+bump that changes corecrypto fails the check until it is regenerated.

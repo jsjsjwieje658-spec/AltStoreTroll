@@ -95,3 +95,112 @@ Trên máy: Settings → Server Status → self-test phải cho thấy
 `TrollStore — Detected` với ghi chú "fakesigned install". Sau khi đăng nhập Apple ID
 thành công, mục *Provisioning profile directory* mới có ý nghĩa (installd tạo thư mục
 ở lần cài app đầu tiên); nếu vẫn đỏ, câu detail chứa lý do POSIX cụ thể.
+
+---
+
+## Root cause of the persistent sign-in failure (2026-11-27, build `2026-11-27-altsign-ios14-srp`)
+
+### Symptom
+
+Sign-in failed **instantly** with
+*"Failed to perform authentication handshake with server."* (`ALTAppleAPIErrorDomain`,
+code **3020**). No network request was visible, no anisette provider helped, and the
+exported Diagnosis Log contained **only** `event.environment` entries, because the
+failure was never recorded.
+
+### What was actually wrong
+
+`Dependencies/AltSign` was pinned to **`790b9cc`**, the tip of AltSign's
+**`marketplace`** branch. That branch exists for AltStore's *App Store Marketplace*
+build, where Apple ID sign-in is not used, so its `Package.swift` defines
+`MARKETPLACE` and every SRP entry point is compiled out:
+
+```swift
+// AltSign/Sources/GSAContext.swift @ 790b9cc (marketplace)
+func makeAKey(x: Data) -> Data? {
+    #if MARKETPLACE
+    return nil                      // ← no SRP, no error, no request
+    #else
+    …real KDF and SRP math…
+    #endif
+}
+```
+
+Diff `790b9cc..d882f6b` (marketplace vs `ios14`) is **three files only**:
+`GSAContext.swift` (−57 lines), `Data+Encryption.swift` (−19 lines) and
+`Package.swift` (−3 lines, the `MARKETPLACE` define). Everything else — API, types,
+module names — is identical, which is why the app compiled and looked healthy.
+
+`GSAContext.start()` therefore returned `nil` before any HTTP request, and
+`ALTAppleAPI+Authentication` mapped that to `ALTAppleAPIErrorAuthenticationHandshakeFailed`
+= **3020**. Nothing about anisette, TLS, entitlements or the embedded server was
+involved — the crypto layer of the pinned library was empty.
+
+### Second defect found while reading the error table
+
+`AuthenticationOperation` decided whether to retry sign-in with the anisette-v3
+provider by comparing the error code to **20**:
+
+```swift
+// before
+private static func isAuthenticationHandshakeFailure(_ error: Error) -> Bool
+{
+    let nsError = error as NSError
+    return nsError.domain == "com.rileytestut.ALTAppleAPI" && nsError.code == 20
+}
+```
+
+AltSign's real code is **3020** (`NSError+ALTErrors.h`), so the predicate was always
+false and the provider fallback (added earlier) never ran on device. The numbers are
+now in one place — `ForkKit/Support/AltSignAppleAPIErrorCodes.swift` — and both the
+operation and the diagnosis rules use them; a unit test pins 3020/3021 and asserts that
+`20` no longer matches.
+
+### Why no linker stub existed for iOS
+
+AltSign's SRP calls Apple's private `libcorecrypto` (`ccsrp_client_start_authentication`,
+`ccsha256_di`, `ccpbkdf2_hmac`, `cchmac*`, `ccaes_*`). On iOS the dylib lives in the
+dyld shared cache at `/usr/lib/system/libcorecrypto.dylib`, but **the iOS SDK ships no
+`.tbd` stub for it** (macOS does — that is the one AltServer links). Without a stub the
+`ios14` branch cannot link, which is the reason the fork had drifted onto `marketplace`
+and lost SRP in the first place.
+
+The fork now generates its own stub and links it weakly:
+
+* `scripts/gen-corecrypto-tbd.py` reads the headers of the pinned AltSign checkout and
+  writes `Dependencies/libcorecrypto-ios.tbd` (`tbd-version: 4`, install-name
+  `/usr/lib/system/libcorecrypto.dylib`, targets `arm64/arm64e-ios` +
+  `arm64/x86_64-ios-simulator`, ~890 symbols). `--check` fails the build when it is stale.
+* `scripts/pbxproj-fork-files.py` adds
+  `-weak_library $(SRCROOT)/Dependencies/libcorecrypto-ios.tbd` to
+  `OTHER_LDFLAGS[sdk=iphoneos*]` and `[sdk=iphonesimulator*]` of the app target.
+  Weak on purpose: a strong import would make dyld refuse to launch the app if the
+  dylib were ever absent; weak keeps the app usable and lets the diagnosis explain it.
+
+### Guards so this cannot silently regress
+
+| Check | Fails when |
+| --- | --- |
+| `scripts/verify-fork-targets.sh` (step 6) | gitlink ≠ `d882f6b…` (`ios14`), `MARKETPLACE` in `AltSign/Package.swift`, `#if MARKETPLACE` in AltSign sources, stub missing/stale/unlinked |
+| `scripts/gen-corecrypto-tbd.py --check` | stub out of date w.r.t. the pinned headers, or required symbols absent |
+| `Tests/ForkKitTests/AppleIDDiagnosisTests.swift` | AltSign codes drift, or `isAnisetteRelated` accepts `20` / a foreign domain |
+| `AltStore/Diagnostics/CorecryptoProbe.swift` | never fails the build — it reports `corecrypto.available` / `corecrypto.srpSymbols` in every diagnosis, and raises `env.corecrypto` (critical) when the symbols are missing at runtime |
+
+### Visibility fixes (why the report was empty)
+
+* `AuthenticationOperation` now records the sign-in failure itself
+  (stage `authentication`, plus `error.domain`, `error.code`,
+  `authentication.retriedWithFallback`, anisette provider evidence).
+* Every report carries `fork.build` (`AltStore/Diagnostics/ForkBuildStamp.swift`), so a
+  log identifies the build that produced it; bump the identifier on behavioural changes.
+* Every report carries `corecrypto.available` and `corecrypto.srpSymbols`.
+
+### How to verify on device
+
+1. Install the build; open **Server Status → Diagnosis** — `fork.build` must read
+   `2026-11-27-altsign-ios14-srp`, and `corecrypto.srpSymbols` must be `5/5 srp symbols`.
+2. Sign in with the Apple ID. A wrong password must now produce *"Wrong Apple ID or
+   password"* (3002) — that alone proves SRP ran, because before this fix every attempt
+   died at 3020 regardless of the password.
+3. If 3020 appears again, the log now shows which anisette provider produced the
+   refused headers and whether the fallback was tried, instead of nothing.

@@ -458,14 +458,28 @@ private extension AuthenticationOperation
                     let failure = error ?? OperationError.unknown()
 
                     if !isFallbackRetry,
-                       Self.isAuthenticationHandshakeFailure(failure),
+                       Self.isAnisetteRelatedFailure(failure),
                        LocalAnisetteProvider.shared.markAuthKitRejected()
                     {
-                        Logger.sideload.notice("Apple rejected the AuthKit anisette headers; retrying sign-in with anisette-v3...")
+                        Logger.sideload.notice("Apple rejected the AuthKit anisette identity (\((failure as NSError).code)); retrying sign-in with anisette-v3...")
                         self.performAuthentication(appleID: appleID, password: password, isFallbackRetry: true, completionHandler: completionHandler)
                     }
                     else
                     {
+                        // Record the failure itself: without this the export contains only
+                        // "server started" events, which is exactly what made the original
+                        // report impossible to interpret.
+                        DiagnosisRecorder.shared.record(failure,
+                                                        operation: "authenticate",
+                                                        app: nil,
+                                                        stageOverride: .authentication,
+                                                        extraEvidence: [
+                                                            DiagnosisEvidence(key: "authentication.retriedWithFallback", value: isFallbackRetry ? "yes" : "no"),
+                                                            DiagnosisEvidence(key: "anisette.provider", value: LocalAnisetteProvider.shared.lastProvider?.rawValue ?? "none"),
+                                                            DiagnosisEvidence(key: "anisette.fallbackProvisioned", value: LocalAnisetteProvider.shared.isProvisionedWithFallback ? "yes" : "no"),
+                                                            DiagnosisEvidence(key: "error.domain", value: (failure as NSError).domain),
+                                                            DiagnosisEvidence(key: "error.code", value: "\((failure as NSError).code)")
+                                                        ])
                         completionHandler(.failure(failure))
                     }
                 }
@@ -475,20 +489,17 @@ private extension AuthenticationOperation
         self.operationQueue.addOperation(fetchAnisetteDataOperation)
     }
 
-    private static func isAuthenticationHandshakeFailure(_ error: Swift.Error) -> Bool
-    {
-        // ALTAppleAPIErrorAuthenticationHandshakeFailed is 20 in AltSign's
-        // NS_ERROR_ENUM (NSError+ALTErrors.h): Unknown=0, InvalidParameters,
-        // IncorrectCredentials, AppSpecificPasswordRequired, NoTeams,
-        // InvalidDeviceID, DeviceAlreadyRegistered, InvalidCertificateRequest,
-        // CertificateDoesNotExist, InvalidAppIDName, InvalidBundleIdentifier,
-        // BundleIdentifierUnavailable, AppIDDoesNotExist, MaximumAppIDLimitReached,
-        // InvalidAppGroup, AppGroupDoesNotExist,
-        // InvalidProvisioningProfileIdentifier, ProvisioningProfileDoesNotExist,
-        // RequiresTwoFactorAuthentication, IncorrectVerificationCode,
-        // AuthenticationHandshakeFailed=20.
+    /// True when the failure means "Apple did not accept the identity we presented",
+    /// i.e. a different anisette provider can still fix it.
+    ///
+    /// The numbers come from AltSign's `NSError+ALTErrors.h` at the pinned commit
+    /// (see ForkKit.Support.AltSignAppleAPIErrorCode): 3020
+    /// (`authenticationHandshakeFailed`) and 3021 (`invalidAnisetteData`). An earlier
+    /// version of this check compared against 20 and therefore never matched, which
+    /// is why the provider fallback had no effect on device.
+    private static func isAnisetteRelatedFailure(_ error: Swift.Error) -> Bool {
         let nsError = error as NSError
-        return nsError.domain == ALTAppleAPIErrorDomain && nsError.code == 20
+        return AltSignAppleAPIErrorCode.isAnisetteRelated(domain: nsError.domain, code: nsError.code)
     }
 
     func fetchTeam(for account: ALTAccount, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTTeam, Swift.Error>) -> Void)
