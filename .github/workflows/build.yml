@@ -46,7 +46,6 @@ jobs:
           xcodebuild -version
           xcode-select -p
           swift --version
-          xcodebuild -showsdks | tail -20
 
       - name: Static fork checks
         run: |
@@ -97,4 +96,86 @@ jobs:
         with:
           name: ios-build-log
           path: build.log
+          retention-days: 7
+
+  # ------------------------------------------------------- installable artifact
+  # Release build for a real device (arm64), then package a TrollStore .ipa.
+  # Signing is disabled (no certificates in CI); the entitlements are embedded
+  # into the binary so TrollStore preserves them when it re-signs on install.
+  trollstore-ipa:
+    name: TrollStore .ipa (device, unsigned)
+    runs-on: macos-26
+    needs: ios-build
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Build for device (Release, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace AltStore.xcworkspace \
+            -scheme AltStore \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-device \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build-device.log
+
+      - name: Embed entitlements and package .ipa
+        run: |
+          set -euo pipefail
+          APP="build-device/Build/Products/Release-iphoneos/AltStore.app"
+          ENTITLEMENTS="AltStore/AltStore-TrollStore.entitlements"
+          test -d "$APP"
+
+          # ldid embeds the entitlements blob exactly the way TrollStore expects.
+          # codesign ad-hoc is used as a fallback (it also records the entitlements).
+          if brew install ldid >/dev/null 2>&1; then
+            ldid -S"$ENTITLEMENTS" "$APP/AltStore"
+            echo "--- embedded entitlements ---"
+            ldid -e "$APP/AltStore" | tee embedded-entitlements.plist
+            grep -q "platform-application" embedded-entitlements.plist
+            grep -q "com.apple.private.mobileinstall.allowedSPI" embedded-entitlements.plist
+          else
+            codesign --force --sign - --entitlements "$ENTITLEMENTS" --timestamp=none "$APP/AltStore"
+            codesign --display --entitlements - "$APP/AltStore" 2>/dev/null | tee embedded-entitlements.plist
+          fi
+
+          rm -rf "$APP/_CodeSignature"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry AltStore-trollstore-unsigned.ipa Payload
+          ls -lh AltStore-trollstore-unsigned.ipa
+
+      - name: Error summary
+        if: failure()
+        run: |
+          echo "===== errors ====="
+          grep -n "error:" build-device.log | head -80 || true
+          echo "===== last 200 lines ====="
+          tail -200 build-device.log || true
+
+      - name: Upload .ipa
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AltStore-trollstore-ipa
+          path: |
+            AltStore-trollstore-unsigned.ipa
+            embedded-entitlements.plist
+          retention-days: 14
+
+      - name: Upload device build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-device-build-log
+          path: build-device.log
           retention-days: 7
