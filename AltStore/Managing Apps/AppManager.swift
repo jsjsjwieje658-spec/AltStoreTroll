@@ -2306,3 +2306,4 @@ internal extension AppManager
             return .database
         }
     }
+}

@@ -13,6 +13,7 @@
 #   2. no duplicated object ids
 #   3. scripts/ios16-audit.py finds no unguarded iOS 17-only API
 #   4. no orphan references to the deleted ErrorLog* view controllers
+#   5. every fork/patched source still parses (swiftc -parse; no iOS SDK needed)
 #
 # Usage: scripts/verify-fork-targets.sh
 #
@@ -86,6 +87,27 @@ if grep -rq "class ErrorDetailsViewController\|class ErrorLogViewController" --i
   fail "an old ErrorLog/ErrorDetails class definition still exists"
 else
   ok "no duplicate screen implementations"
+fi
+
+echo "==> 5/5 Swift syntax parse (catches unbalanced braces from manual patching)"
+if command -v swiftc >/dev/null 2>&1 || [[ -x /home/user/.local/swift/usr/bin/swiftc ]]; then
+  SWIFTC="${SWIFTC:-$(command -v swiftc || echo /home/user/.local/swift/usr/bin/swiftc)}"
+  parse_failures=0
+  while IFS= read -r file; do
+    # -parse only checks the grammar; it does not need the iOS SDK.
+    if ! "$SWIFTC" -parse "$file" >/dev/null 2>&1; then
+      fail "$file: syntax error (-parse failed)"
+      parse_failures=$((parse_failures + 1))
+    fi
+  done < <(find AltStore/ForkKit AltStore/EmbeddedServer AltStore/Diagnostics AltStore/Components/AltContentUnavailableView.swift \
+             "AltStore/Managing Apps/AppManager.swift" "AltStore/Managing Apps/AppTracker.swift" \
+             AltStore/Server/Server.swift AltStore/Server/ServerManager.swift \
+             AltStore/Operations/FindServerOperation.swift AltStore/Operations/SendAppOperation.swift \
+             AltStore/AppDelegate.swift AltStore/SceneDelegate.swift \
+             AltStore/Settings/SettingsViewController.swift -name '*.swift' 2>/dev/null | sort)
+  [[ "$parse_failures" -eq 0 ]] && ok "all patched/fork sources parse cleanly"
+else
+  echo "  - skipped (swiftc not found)"
 fi
 
 echo
