@@ -30,7 +30,7 @@ jobs:
   # code compiles, which is what a Linux sandbox cannot check.
   ios-build:
     name: iOS build (AltStore target)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -39,10 +39,14 @@ jobs:
           fetch-depth: 1
 
       - name: Toolchain
+        # AltStore 2.3.x ships Icon Composer app icons (AppIcon.icon) and iOS 26
+        # code paths, which need Xcode 26; Xcode 16 cannot compile the icon bundle.
         run: |
+          ls /Applications | grep -i "^Xcode" || true
           xcodebuild -version
           xcode-select -p
           swift --version
+          xcodebuild -showsdks | tail -20
 
       - name: Static fork checks
         run: |
