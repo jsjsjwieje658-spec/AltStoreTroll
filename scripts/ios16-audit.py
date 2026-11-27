@@ -66,6 +66,12 @@ IOS17_SWIFTUI_APIS = {
     ".scrollTargetBehavior": "not available on iOS 16",
 }
 
+MARKETPLACE_IMPORT = re.compile(r"^\s*import MarketplaceKit\b")
+TOP_LEVEL_DECL = re.compile(
+    r"^(?:public |internal |private |fileprivate |final |nonisolated |@objc(?:\([^)]*\))?\s)*"
+    r"(?:class|struct|extension|actor|enum|protocol)\s+\w+"
+)
+
 # Two-parameter onChange (iOS 17) — detected separately because it is a closure shape.
 TWO_PARAM_ONCHANGE = re.compile(r"\.onChange\(of:\s*[^)]*\)\s*\{\s*(\w+)\s*,\s*(\w+)\s+in")
 
@@ -78,6 +84,27 @@ def iter_swift_files(root: str):
         for filename in filenames:
             if filename.endswith(".swift"):
                 yield os.path.join(dirpath, filename)
+
+
+def lines_inside_marketplace_ifdef(lines: list[str]) -> set[int]:
+    """Indices of lines that are inside `#if MARKETPLACE` (compiled out in this fork)."""
+    inside: set[int] = set()
+    depth = 0
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("#if"):
+            if "MARKETPLACE" in stripped:
+                depth += 1
+                continue
+            if depth:
+                depth += 1
+            continue
+        if stripped.startswith("#endif") and depth:
+            depth -= 1
+            continue
+        if depth:
+            inside.add(index)
+    return inside
 
 
 def availability_context(lines: list[str], index: int) -> bool:
@@ -113,11 +140,40 @@ def main() -> int:
 
     for path in iter_swift_files(args.root):
         filename = os.path.basename(path)
-        if filename in MARKETPLACE_ONLY_FILES:
-            continue
 
         with open(path, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
+
+        # Files that import MarketplaceKit compile at a 16.0 minimum in this fork,
+        # so *every* top-level declaration in them must be gated with
+        # @available(iOS 17.4, *). Extensions are the classic miss: the class is
+        # annotated but `extension Foo { ... }` further down is not.
+        if filename in MARKETPLACE_ONLY_FILES and any(MARKETPLACE_IMPORT.match(line) for line in lines):
+            # Split the file into top-level declaration blocks, then only complain
+            # about blocks that actually mention a MarketplaceKit type. A plain
+            # `import MarketplaceKit` in a file whose declarations never touch it
+            # (VerifyAppPledgeOperation, for example) is harmless at iOS 16.
+            disabled = lines_inside_marketplace_ifdef(lines)
+            decl_starts = [i for i, line in enumerate(lines)
+                           if line and line[0] not in " \t/" and TOP_LEVEL_DECL.match(line)]
+            for position, start in enumerate(decl_starts):
+                end = decl_starts[position + 1] if position + 1 < len(decl_starts) else len(lines)
+                block = "\n".join(
+                    line for offset, line in enumerate(lines[start:end], start=start)
+                    if offset not in disabled
+                )
+                if not any(identifier in block for identifier in MARKETPLACE_IDENTIFIERS):
+                    continue
+                preamble = "\n".join(lines[max(0, start - 3):start])
+                if re.search(r"@available\(iOS (17|18|19|26)", preamble):
+                    continue
+                findings.append(
+                    f"{path}:{start + 1}: declaration uses MarketplaceKit types and needs "
+                    "@available(iOS 17.4, *)"
+                )
+
+        if filename in MARKETPLACE_ONLY_FILES:
+            continue
 
         for index, line in enumerate(lines):
             stripped = line.strip()

@@ -17,6 +17,8 @@ import MarketplaceKit
 import AltStoreCore
 
 // Necessary to react to AppLibrary.App.installationError changing.
+// MarketplaceKitError is iOS 17.4+, so the conformance must be gated as well.
+@available(iOS 17.4, *)
 extension MarketplaceKitError: @retroactive Equatable
 {
     public static func ==(lhs: MarketplaceKitError, rhs: MarketplaceKitError) -> Bool

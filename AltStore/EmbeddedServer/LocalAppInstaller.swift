@@ -26,6 +26,7 @@
 import Foundation
 
 import AltStoreCore
+import AltSign
 
 final class LocalAppInstaller {
     static let shared = LocalAppInstaller()

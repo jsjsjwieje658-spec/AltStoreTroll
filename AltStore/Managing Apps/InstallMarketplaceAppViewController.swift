@@ -13,6 +13,7 @@ import AltStoreCore
 
 import Roxas
 
+@available(iOS 17.4, *)
 extension InstallMarketplaceAppViewController
 {
     enum Section: Int
@@ -387,6 +388,7 @@ private extension InstallMarketplaceAppViewController
     }
 }
 
+@available(iOS 17.4, *)
 extension InstallMarketplaceAppViewController
 {
     override func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool 
