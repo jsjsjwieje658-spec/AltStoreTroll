@@ -131,28 +131,16 @@ def ensure_fragmentzip_link(content: str) -> str:
     **device** build fails with undefined _fragmentzip_open/close/download_file
     (the simulator build hides this because the patching code is device-only).
     """
-    marker = 'PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;'
-    takes = (
-        '\t\t\t\tOTHER_LDFLAGS = (\n'
-        '\t\t\t\t\t"$(inherited)",\n'
-        '\t\t\t\t\t"-lfragmentzip",\n'
-        '\t\t\t\t);\n'
-    )
+    marker = "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;"
+    replacement = ("\t\t\t\tOTHER_LDFLAGS = (\n"
+                   "\t\t\t\t\t\"$(inherited)\",\n"
+                   "\t\t\t\t\t\"-lfragmentzip\",\n"
+                   "\t\t\t\t);\n" + marker)
 
-    result = []
-    for block in content.split(marker):
-        result.append(block)
+    if "-lfragmentzip" in content:
+        return content
 
-    content = marker.join(result)
-
-    # Insert once per XCBuildConfiguration that builds the app (Debug + Release).
-    parts = content.split(marker)
-    rebuilt = parts[0]
-    for part in parts[1:]:
-        if "OTHER_LDFLAGS" not in rebuilt[rebuilt.rfind("buildSettings = {"):]:
-            rebuilt += takes
-        rebuilt += marker + part
-    return rebuilt
+    return content.replace(marker, replacement)
 
 
 def object_id(seed: str) -> str:

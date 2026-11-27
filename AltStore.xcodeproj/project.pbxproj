@@ -4534,11 +4534,11 @@
 					"$(PROJECT_DIR)/Dependencies/fragmentzip",
 					"$(PROJECT_DIR)/Dependencies/libcurl",
 				);
-								OTHER_LDFLAGS = (
+				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lfragmentzip",
 				);
-PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
+				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -4573,11 +4573,11 @@ PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 					"$(PROJECT_DIR)/Dependencies/fragmentzip",
 					"$(PROJECT_DIR)/Dependencies/libcurl",
 				);
-								OTHER_LDFLAGS = (
+				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lfragmentzip",
 				);
-PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
+				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
