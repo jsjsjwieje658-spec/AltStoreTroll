@@ -104,3 +104,11 @@ request đã tới Apple và bị từ chối.
 Code lấy theo thứ tự khai báo `NS_ERROR_ENUM` trong
 `AltSign/Categories/NSError+ALTErrors.h` (bắt đầu từ 0), được pin bằng
 `Tests/ForkKitTests/AppleIDDiagnosisTests.swift`.
+
+## Device identity in every report (2026-11-27)
+
+Every record now carries `device.udid`, `device.udidSource` (`mobilegestalt` /
+`pairing-record` / `manual-override` / `info-plist` / `none`), `device.udidHardware`
+and — when a candidate was rejected — `device.udidRejected`. Without these, an install
+failure caused by signing for another iPhone's UDID (upstream's Info.plist value) looked
+identical to any other installd rejection. See docs/DEVICE_UDID.md.

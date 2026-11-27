@@ -42,8 +42,8 @@ enum AppReadinessEnvironment {
             anisetteProvider: LocalAnisetteProvider.shared.lastProvider?.rawValue
                 ?? (LocalAnisetteProvider.shared.authKitRejected ? LocalAnisetteProvider.Provider.anisetteV3.rawValue : nil),
             anisetteFallbackProvisioned: LocalAnisetteProvider.shared.isProvisionedWithFallback,
-            deviceUDID: Bundle.main.object(forInfoDictionaryKey: Bundle.Info.deviceID) as? String,
-            deviceUDIDMatchesHardware: Self.deviceIDMatchesHardware(),
+            deviceUDID: DeviceIdentity.udid,
+            deviceUDIDMatchesHardware: DeviceIdentity.isHardwareBacked,
             appleIDEmail: Keychain.shared.appleIDEmailAddress,
             sessionExpirationDate: nil,
             hasSigningIdentity: Keychain.shared.signingCertificate != nil && Keychain.shared.signingCertificateSerialNumber != nil,
@@ -76,19 +76,8 @@ enum AppReadinessEnvironment {
         return Int64(fallback?.volumeAvailableCapacity ?? 0)
     }
 
-    /// The UDID embedded in Info.plist is written by whoever installed the app.
-    /// A mismatch means signing requests will target a different device.
-    private static func deviceIDMatchesHardware() -> Bool {
-        guard let embeddedDeviceID = Bundle.main.object(forInfoDictionaryKey: Bundle.Info.deviceID) as? String else {
-            return false
-        }
+    // Device identity now lives in DeviceIdentity (Diagnostics/DeviceIdentity.swift):
+    // it resolves the *hardware* UDID instead of trusting the value upstream's
+    // Info.plist happens to contain.
 
-        // AltStore stores the device identifier it was installed with; compare against
-        // the identifier the app group knows about when available.
-        if let knownDeviceID = UserDefaults(suiteName: Bundle.baseAltStoreAppGroupID)?.string(forKey: "ALTDeviceID") {
-            return knownDeviceID.caseInsensitiveCompare(embeddedDeviceID) == .orderedSame
-        }
-
-        return !embeddedDeviceID.isEmpty
-    }
 }

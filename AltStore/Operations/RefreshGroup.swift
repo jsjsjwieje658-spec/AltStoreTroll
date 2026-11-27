@@ -67,7 +67,18 @@ class RefreshGroup: NSObject
         
         switch result
         {
-        case .failure: break
+        case .failure(let error):
+            // Until now a failed install/refresh left nothing in the diagnosis log:
+            // only the embedded server's lifecycle events were recorded, which is why
+            // "cannot install / cannot refresh" reports were unanswerable.
+            DiagnosisRecorder.shared.record(error,
+                                            operation: "installOrRefresh",
+                                            app: nil,
+                                            extraEvidence: [
+                                                DiagnosisEvidence(key: "app.bundleIdentifier", value: bundleIdentifier),
+                                                DiagnosisEvidence(key: "server.state", value: EmbeddedServer.shared.state.lifecycle.rawValue),
+                                                DiagnosisEvidence(key: "device.udidSource", value: DeviceIdentity.source?.rawValue ?? "none")
+                                            ])
         case .success(let installedApp):
             guard let context = installedApp.managedObjectContext else { break }
             self._contexts.insert(context)
@@ -86,7 +97,21 @@ private extension RefreshGroup
     {
         guard !self.isFinished else { return }
         self.isFinished = true
-        
+
+        // Failures that never reached an app (sign-in expired, no server, connection
+        // dropped) used to disappear here: the group surfaced them in the UI but wrote
+        // nothing to the diagnosis log, so an exported log could not explain anything.
+        if self.results.isEmpty, let error = self.context.error
+        {
+            DiagnosisRecorder.shared.record(error,
+                                            operation: "operationGroup",
+                                            app: nil,
+                                            extraEvidence: [
+                                                DiagnosisEvidence(key: "server.state", value: EmbeddedServer.shared.state.lifecycle.rawValue),
+                                                DiagnosisEvidence(key: "group.operations", value: "\(self.operations.count)")
+                                            ])
+        }
+
         self.completionHandler?(self.results)
     }
 }

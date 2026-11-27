@@ -16,7 +16,7 @@ import Foundation
 enum ForkBuildStamp {
 
     /// Bump on every behavioural change. Format: date + short description.
-    static let identifier = "2026-11-27-altsign-ios14-srp"
+    static let identifier = "2026-11-27-device-udid-hardware"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

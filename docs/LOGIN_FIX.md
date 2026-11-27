@@ -204,3 +204,14 @@ The fork now generates its own stub and links it weakly:
    died at 3020 regardless of the password.
 3. If 3020 appears again, the log now shows which anisette provider produced the
    refused headers and whether the fallback was tried, instead of nothing.
+
+---
+
+## After sign-in works: install/refresh failures (2026-11-27, build `2026-11-27-device-udid-hardware`)
+
+Sign-in was fixed by pinning AltSign to `ios14` and generating the libcorecrypto stub.
+The next round showed login working and *installing/refreshing* failing. Root cause:
+AltStore signed for upstream's `ALTDeviceID` (`00008120-001270DA119B401E`, Riley Testut's
+iPhone), so Apple issued every provisioning profile for another device and installd
+rejected each install with `0xE8008015`. Full analysis, fix and verification steps:
+**docs/DEVICE_UDID.md**.

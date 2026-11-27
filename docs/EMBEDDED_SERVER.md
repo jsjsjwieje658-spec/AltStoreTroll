@@ -129,3 +129,10 @@ scripts/build-trollstore.sh
 ```
 
 Sau khi cài, mở **Settings → Diagnosis**: nếu server không chạy được vì thiếu entitlement, màn hình sẽ ghi đúng entitlement thiếu (đọc bằng `SecTask`), không phải "installation failed (Error 0)".
+
+## Install/refresh failures are recorded (2026-11-27)
+
+`RefreshGroup.set(_:forAppWithBundleIdentifier:)` and `RefreshGroup.finish()` — the only
+two funnels every install/refresh result passes through — now write to
+`DiagnosisRecorder`. Previously a failed install produced an empty log, which is why the
+second on-device report contained nothing but server lifecycle events.

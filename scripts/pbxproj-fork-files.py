@@ -42,6 +42,7 @@ SOURCES = [
     "AltStore/Diagnostics/DiagnosisRecorder.swift",
     "AltStore/Diagnostics/ForkBuildStamp.swift",
     "AltStore/Diagnostics/CorecryptoProbe.swift",
+    "AltStore/Diagnostics/DeviceIdentity.swift",
     "AltStore/Diagnostics/EntitlementReader.swift",
     "AltStore/Diagnostics/AppReadinessEnvironment.swift",
     "AltStore/Diagnostics/SelfTestRunner.swift",
@@ -63,6 +64,7 @@ SOURCES = [
     "AltStore/ForkKit/Support/SelfInstallStager.swift",
     "AltStore/ForkKit/Support/AltStoreBundleIdentifier.swift",
     "AltStore/ForkKit/Support/AltSignAppleAPIErrorCodes.swift",
+    "AltStore/ForkKit/Support/DeviceUDID.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
 ]
 

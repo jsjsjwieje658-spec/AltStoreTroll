@@ -159,6 +159,26 @@ final class EmbeddedServerStatusViewController: UITableViewController {
                                                 preferredStyle: .alert)
         alertController.addAction(.ok)
 
+        if item.id == "runtime.udid" {
+            // Every install/refresh failure in the second on-device round traced back
+            // to signing for a UDID that was not this iPhone's. When neither
+            // MobileGestalt nor the pairing records answer, let the user paste it
+            // instead of leaving them stuck.
+            alertController.addTextField { textField in
+                textField.placeholder = "00008130-001A2C3D0EF8401E"
+                textField.text = DeviceIdentity.udid
+                textField.autocapitalizationType = .allCharacters
+                textField.autocorrectionType = .no
+            }
+
+            alertController.addAction(UIAlertAction(title: NSLocalizedString("Save UDID", comment: ""),
+                                                    style: .default) { [weak self, weak alertController] _ in
+                DeviceIdentity.setOverride(alertController?.textFields?.first?.text)
+                self?.reload()
+                self?.runSelfTest()
+            })
+        }
+
         if item.id == "anisette.state" {
             // The remediation text tells users to reset anisette, so the action has
             // to exist: it clears the persisted "AuthKit was rejected" flag and the

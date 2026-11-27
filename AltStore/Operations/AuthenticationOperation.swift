@@ -652,8 +652,35 @@ private extension AuthenticationOperation
     
     func registerCurrentDevice(for team: ALTTeam, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTDevice, Error>) -> Void)
     {
-        guard let udid = Bundle.main.object(forInfoDictionaryKey: Bundle.Info.deviceID) as? String else {
+        let resolution = DeviceIdentity.resolution()
+
+        guard let udid = resolution.udid else {
+            DiagnosisRecorder.shared.recordEvent("No device UDID could be resolved",
+                                                 stage: .authentication,
+                                                 evidence: [
+                                                    DiagnosisEvidence(key: "device.udidSource", value: "none"),
+                                                    DiagnosisEvidence(key: "device.udidRejected", value: Self.describeRejected(resolution))
+                                                 ])
             return completionHandler(.failure(OperationError.unknownUDID))
+        }
+
+        // Registering a non-hardware identifier is what made every install fail with
+        // 0xE8008015: the profile is issued for that identifier, installd compares the
+        // *hardware* UDID and refuses. Sign-in is allowed to continue (the session and
+        // certificate are still useful), but the diagnosis must say it loudly.
+        if !resolution.isUsable || resolution.source?.isHardwareBacked != true
+        {
+            DiagnosisRecorder.shared.recordEvent("Signing device is not this iPhone's hardware UDID",
+                                                 stage: .authentication,
+                                                 evidence: [
+                                                    DiagnosisEvidence(key: "device.udid", value: udid),
+                                                    DiagnosisEvidence(key: "device.udidSource", value: resolution.source?.rawValue ?? "none"),
+                                                    DiagnosisEvidence(key: "device.udidRejected", value: Self.describeRejected(resolution))
+                                                 ])
+        }
+        else
+        {
+            Logger.sideload.notice("Using hardware UDID \(udid, privacy: .public) (\(resolution.source?.rawValue ?? "unknown", privacy: .public))")
         }
         
         ALTAppleAPI.shared.fetchDevices(for: team, types: [.iphone, .ipad], session: session) { (devices, error) in
@@ -679,6 +706,13 @@ private extension AuthenticationOperation
         }
     }
     
+    /// Renders rejected UDID candidates as one evidence string.
+    private static func describeRejected(_ resolution: DeviceIdentity.Resolution) -> String
+    {
+        guard !resolution.rejected.isEmpty else { return "none" }
+        return resolution.rejected.map { "\($0.value) [\($0.source.rawValue)]" }.joined(separator: ", ")
+    }
+
     func cacheAppIDs(team: ALTTeam, session: ALTAppleAPISession, completionHandler: @escaping (Result<Void, Error>) -> Void)
     {
         let fetchAppIDsOperation = FetchAppIDsOperation(context: self.context)

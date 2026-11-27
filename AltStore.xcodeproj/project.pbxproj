@@ -564,6 +564,8 @@
 		F049C14BF45A739A3561BF9E /* ForkBuildStamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */; };
 		F09F029822DF89181E7EBC70 /* AltSignAppleAPIErrorCodes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */; };
 		F0A3411B009EA1AD5594EE69 /* CorecryptoProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */; };
+		F093D0C5ACBFF39E27805AD7 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */; };
+		F0BD294D110E25EB9C3CA4DA /* DeviceUDID.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08745CF40260CE838D7BF22 /* DeviceUDID.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1305,6 +1307,8 @@
 		F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ForkBuildStamp.swift; path = AltStore/Diagnostics/ForkBuildStamp.swift; sourceTree = SOURCE_ROOT; };
 		F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltSignAppleAPIErrorCodes.swift; path = AltStore/ForkKit/Support/AltSignAppleAPIErrorCodes.swift; sourceTree = SOURCE_ROOT; };
 		F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CorecryptoProbe.swift; path = AltStore/Diagnostics/CorecryptoProbe.swift; sourceTree = SOURCE_ROOT; };
+		F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceIdentity.swift; path = AltStore/Diagnostics/DeviceIdentity.swift; sourceTree = SOURCE_ROOT; };
+		F08745CF40260CE838D7BF22 /* DeviceUDID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceUDID.swift; path = AltStore/ForkKit/Support/DeviceUDID.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1434,6 +1438,7 @@
 				F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */,
 				F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */,
 				F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */,
+				F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */,
 				F00682265760B3797A57C1E8 /* EntitlementReader.swift */,
 				F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */,
 				F029B6F07C93382D9AF43BD4 /* SelfTestRunner.swift */,
@@ -1455,11 +1460,13 @@
 				F00C36527452A01AFB74A757 /* SelfInstallStager.swift */,
 				F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */,
 				F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */,
+				F08745CF40260CE838D7BF22 /* DeviceUDID.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3563,6 +3570,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F093D0C5ACBFF39E27805AD7 /* DeviceIdentity.swift in Sources */,
+				F0BD294D110E25EB9C3CA4DA /* DeviceUDID.swift in Sources */,
 				F0A3411B009EA1AD5594EE69 /* CorecryptoProbe.swift in Sources */,
 				F049C14BF45A739A3561BF9E /* ForkBuildStamp.swift in Sources */,
 				F09F029822DF89181E7EBC70 /* AltSignAppleAPIErrorCodes.swift in Sources */,

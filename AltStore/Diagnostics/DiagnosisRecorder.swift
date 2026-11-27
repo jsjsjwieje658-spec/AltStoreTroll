@@ -218,6 +218,14 @@ final class DiagnosisRecorder {
         evidence.append(DiagnosisEvidence(key: "entitlements.no-sandbox", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "entitlements.mobileinstall", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.mobileInstallSPI) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "profiles.directory", value: LocalAppInstaller.profilesDirectoryURL.path))
+        let deviceResolution = DeviceIdentity.resolution()
+        evidence.append(DiagnosisEvidence(key: "device.udid", value: deviceResolution.udid ?? "unavailable"))
+        evidence.append(DiagnosisEvidence(key: "device.udidSource", value: deviceResolution.source?.rawValue ?? "none"))
+        evidence.append(DiagnosisEvidence(key: "device.udidHardware", value: DeviceIdentity.isHardwareBacked ? "yes" : "no"))
+        if !deviceResolution.rejected.isEmpty {
+            let rejected = deviceResolution.rejected.map { "\($0.value)[\($0.source.rawValue)]" }.joined(separator: ",")
+            evidence.append(DiagnosisEvidence(key: "device.udidRejected", value: rejected))
+        }
         evidence.append(DiagnosisEvidence(key: "corecrypto.available", value: CorecryptoProbe.isAvailable ? "yes" : "no"))
         evidence.append(DiagnosisEvidence(key: "corecrypto.srpSymbols", value: CorecryptoProbe.summary))
         evidence.append(contentsOf: extra)
@@ -230,6 +238,41 @@ final class DiagnosisRecorder {
     /// build lost no-sandbox", which is the whole point of this layer.
     static func environmentCauses() -> [DiagnosisCause] {
         var causes: [DiagnosisCause] = []
+
+        // The identifier Apple issues provisioning profiles for must be this iPhone's
+        // hardware UDID, otherwise every install dies inside installd with 0xE8008015.
+        let deviceResolution = DeviceIdentity.resolution()
+
+        if deviceResolution.udid == nil {
+            let rejected = deviceResolution.rejected.map { "\($0.value) [\($0.source.rawValue)]" }
+            let rejectedText = rejected.isEmpty ? "no candidate at all" : rejected.joined(separator: ", ")
+            let explanation = "AltStore could not read this iPhone's UDID. Tried, in order: manual override, MobileGestalt, pairing records, Info.plist. Rejected: "
+                + rejectedText
+                + ". iOS ships upstream AltStore's Info.plist value (another iPhone's UDID), so an on-device build must read the hardware identifier instead — that needs the TrollStore entitlements and a reinstall."
+            causes.append(DiagnosisCause(id: "device.udidUnavailable",
+                                         title: "This iPhone's UDID could not be read",
+                                         explanation: explanation,
+                                         remediation: ["Reinstall this build through TrollStore so com.apple.private.MobileGestalt.AllowedProtectedKeys is applied.",
+                                                       "Then open Server Status: the Device row must show a UDID whose source is 'mobilegestalt'.",
+                                                       "Sign out and sign in again so Apple registers this device."],
+                                         severity: .critical,
+                                         stage: .provisioningProfile))
+        }
+        else if !deviceResolution.isVerified {
+            let value = deviceResolution.udid ?? "unknown"
+            let explanation = "The UDID in use ("
+                + value
+                + ") came from "
+                + (deviceResolution.source?.rawValue ?? "an unknown source")
+                + ". It may not be this iPhone's identifier. When it is not, Apple issues the provisioning profile for a different device and installd rejects every install with 0xE8008015."
+            causes.append(DiagnosisCause(id: "device.udidUnverified",
+                                         title: "Signing device UDID is not verified against hardware",
+                                         explanation: explanation,
+                                         remediation: ["Keep the TrollStore entitlements (they allow reading the hardware UDID) and retry.",
+                                                       "If the Device row keeps showing 'info-plist', reinstall the build and check Server Status again."],
+                                         severity: .warning,
+                                         stage: .provisioningProfile))
+        }
 
         // Sign-in depends on Apple's private libcorecrypto (AltSign's SRP). It is
         // linked weakly on purpose, so check it instead of trapping on a null import.

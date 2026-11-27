@@ -436,16 +436,22 @@ public struct ReadinessEngine: Sendable {
                                        category: .runtime,
                                        status: environment.deviceUDIDMatchesHardware ? .ready : .warning,
                                        detail: environment.deviceUDIDMatchesHardware
-                                       ? "Matches this device."
-                                       : "Mismatch: the app was built/installed with a different ALTDeviceID.",
-                                       remediation: environment.deviceUDIDMatchesHardware ? [] : ["Reinstall with your own ALTDeviceID."]))
+                                       ? "\(udid) — read from this device's hardware."
+                                       : "\(udid) — not verified against this device's hardware. Apple issues provisioning profiles for the registered identifier, so a value that belongs to another iPhone makes every install fail with 0xE8008015.",
+                                       remediation: environment.deviceUDIDMatchesHardware ? [] : [
+                                            "Tap this row to paste this iPhone's UDID if you know it.",
+                                            "Otherwise reinstall the build so the MobileGestalt entitlement applies, then sign out and in again."
+                                       ]))
         } else {
             items.append(ReadinessItem(id: "runtime.udid",
                                        title: "Device identifier",
                                        category: .runtime,
-                                       status: .warning,
-                                       detail: "ALTDeviceID missing from Info.plist.",
-                                       remediation: ["Reinstall with your own ALTDeviceID."]))
+                                       status: .blocked,
+                                       detail: "No usable UDID: neither MobileGestalt nor the pairing records nor Info.plist produced one. AltStore cannot register this device with Apple, so signing and installing cannot work.",
+                                       remediation: [
+                                            "Tap this row to paste this iPhone's UDID manually.",
+                                            "Reinstall the build so com.apple.private.MobileGestalt.AllowedProtectedKeys is applied."
+                                       ]))
         }
 
         items.append(ReadinessItem(id: "runtime.os",

@@ -54,11 +54,17 @@ public enum DiagnosisRules {
     /// ALTAppleAPIErrorDomain in AltSign (NSError+ALTErrors.m).
     public static let altAppleAPIDomain = AltSignAppleAPIErrorCode.domain
 
+    /// MobileInstallation's "no valid provisioning profile" code, 0xE8008015, which
+    /// instald reports (unsigned and as int32) when the embedded profile's
+    /// ProvisionedDevices does not contain this device's hardware UDID.
+    public static let misNoValidProvisioningProfileCodes: Set<Int> = [3892346901, -402620395]
+
     // MARK: Public entry point
 
     /// Resolves the failure to a cause chain. Never returns nil: unknown
     /// failures fall back to a rule that still carries the whole error chain.
     public static func resolve(_ input: FailureInput) -> DiagnosisResolution {
+        if let resolution = resolveDeviceIdentityError(input) { return resolution }
         if let resolution = resolveAltServerError(input) { return resolution }
         if let resolution = resolveAppleIDError(input) { return resolution }
         if let resolution = resolveAppleServiceError(input) { return resolution }
@@ -67,6 +73,57 @@ public enum DiagnosisRules {
         if let resolution = resolveNetworkError(input) { return resolution }
         if let resolution = resolveTransportError(input) { return resolution }
         return fallback(input)
+    }
+
+    // MARK: Device identity (UDID)
+
+    /// Sign-in, install and refresh all sign/register for one device identifier.
+    /// When that identifier is not this iPhone's hardware UDID (the fork shipped with
+    /// upstream's placeholder for a long time) the profile lists another phone and
+    /// installd refuses the install, which is invisible unless the rule says so.
+    private static func resolveDeviceIdentityError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+
+        if text.localizedCaseInsensitiveContains("could not determine this device's UDID")
+            || text.localizedCaseInsensitiveContains("unknownudid") {
+            return DiagnosisResolution(ruleID: "device.udidUnavailable", rootCause: cause(
+                id: "device.udidUnavailable",
+                title: "This iPhone's UDID could not be read",
+                explanation: "AltStore must register the device's real UDID with Apple before it can sign an app for it. Nothing in the resolver chain produced a hardware identifier, so signing and installing cannot proceed.",
+                remediation: [
+                    "Server Status → Device shows which sources were tried (MobileGestalt, pairing record, Info.plist).",
+                    "Reinstall the IPA so the TrollStore entitlements are applied — they include com.apple.private.MobileGestalt.AllowedProtectedKeys, which is what allows reading the UDID."
+                ],
+                severity: .critical,
+                stage: .authentication
+            ))
+        }
+
+        let mentionsProfile = text.localizedCaseInsensitiveContains("provisioning profile")
+            || text.localizedCaseInsensitiveContains("mobileprovision")
+        let mentionsThisDevice = text.localizedCaseInsensitiveContains("does not include")
+            || text.localizedCaseInsensitiveContains("not include")
+            || text.localizedCaseInsensitiveContains("not valid for this device")
+            || text.localizedCaseInsensitiveContains("different device")
+
+        if misNoValidProvisioningProfileCodes.contains(input.code)
+            || text.localizedCaseInsensitiveContains("0xe8008015")
+            || (mentionsProfile && mentionsThisDevice) {
+            return DiagnosisResolution(ruleID: "install.deviceNotInProfile", rootCause: cause(
+                id: "install.deviceNotInProfile",
+                title: "The provisioning profile does not include this iPhone (0xE8008015)",
+                explanation: "Apple issued the profile for the UDID AltStore registered at sign-in, and installd compares that list with the hardware UDID when installing. If the registered UDID was not this device's, the profile is valid but for another phone, so every install and refresh fails at the very last step — after signing succeeded.",
+                remediation: [
+                    "Check Server Status → Device: the UDID must come from MobileGestalt (hardware), not from Info.plist.",
+                    "Sign out and sign in again so the hardware UDID is registered with Apple.",
+                    "Then install again — the profile is regenerated with this device in ProvisionedDevices."
+                ],
+                severity: .error,
+                stage: .provisioningProfile
+            ))
+        }
+
+        return nil
     }
 
     // MARK: AltServerError
@@ -653,6 +710,29 @@ public enum DiagnosisRules {
                 explanation: "The 6-digit code expired or was entered for the wrong request.",
                 remediation: ["Retry sign-in so Apple sends a fresh code."],
                 severity: .warning,
+                stage: .authentication
+            ))
+
+        case codes.invalidDeviceID:
+            return DiagnosisResolution(ruleID: "appleID.invalidDeviceID", rootCause: cause(
+                id: "appleID.invalidDeviceID",
+                title: "Apple rejected the device identifier (3005)",
+                explanation: "AltStore registers this iPhone's UDID with the team before signing. Apple refused the identifier, which happens when the value is not a hardware UDID of this device — for example upstream's Info.plist placeholder.",
+                remediation: [
+                    "Server Status must show a UDID whose source is 'mobilegestalt'.",
+                    "Reinstall the build so the MobileGestalt entitlement applies, then sign out and in again."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+
+        case codes.deviceAlreadyRegistered:
+            return DiagnosisResolution(ruleID: "appleID.deviceAlreadyRegistered", rootCause: cause(
+                id: "appleID.deviceAlreadyRegistered",
+                title: "This device is already registered with the team (3006)",
+                explanation: "Apple reports the UDID as registered for the team. That is the expected state on repeat sign-ins and safe to ignore.",
+                remediation: [],
+                severity: .info,
                 stage: .authentication
             ))
 

@@ -42,7 +42,7 @@ class RefreshAppOperation: ResultOperation<InstalledApp>, @unchecked Sendable
             guard let server = self.context.server, let profiles = self.context.provisioningProfiles else { throw OperationError.invalidParameters }
             
             guard let app = self.context.app else { throw OperationError.appNotFound(name: nil) }
-            guard let udid = Bundle.main.object(forInfoDictionaryKey: Bundle.Info.deviceID) as? String else { throw OperationError.unknownUDID }
+            guard let udid = DeviceIdentity.udid else { throw OperationError.unknownUDID }
             
             Logger.sideload.notice("Refreshing provisioning profiles for app \(self.context.bundleIdentifier, privacy: .public)...")
             
