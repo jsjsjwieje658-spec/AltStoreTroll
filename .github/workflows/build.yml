@@ -53,10 +53,14 @@ jobs:
 
       - name: Resolve Swift packages
         run: |
+          # AltSign is a *workspace-level* local package
+          # (AltStore.xcworkspace → group:Dependencies/AltSign), so the workspace
+          # must be used; building the .xcodeproj alone reports
+          # "Missing package product 'AltSign-Static'".
           xcodebuild -resolvePackageDependencies \
-            -project AltStore.xcodeproj \
+            -workspace AltStore.xcworkspace \
             -scheme AltStore \
-            -derivedDataPath build | tail -50
+            -derivedDataPath build | tail -60
 
       - name: Build AltStore (iOS Simulator, no signing)
         # No `|| true`, no error swallowing: the exit status of xcodebuild is the
@@ -64,7 +68,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -project AltStore.xcodeproj \
+            -workspace AltStore.xcworkspace \
             -scheme AltStore \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
