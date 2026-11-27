@@ -135,15 +135,45 @@ final class ReadinessEngineTests: XCTestCase {
 
     func testAnisetteStates() {
         var environment = self.readyEnvironment()
+
+        // AuthKit missing is no longer fatal: anisette-v3 is the documented
+        // fallback, so this is a warning, not a blocker.
         environment.anisetteLastResult = .authKitUnavailable
         environment.anisetteLastError = "AuthKit could not be loaded."
-        XCTAssertEqual(self.engine.evaluate(environment).items.first { $0.id == "anisette.state" }?.status, .blocked)
+        let authKitItem = self.engine.evaluate(environment).items.first { $0.id == "anisette.state" }
+        XCTAssertEqual(authKitItem?.status, .warning)
+        XCTAssertTrue(authKitItem?.detail.contains("anisette-v3") == true)
 
         environment.anisetteLastResult = .unknown
         XCTAssertEqual(self.engine.evaluate(environment).items.first { $0.id == "anisette.state" }?.status, .unknown)
 
+        // Both providers failing blocks sign-in outright.
         environment.anisetteLastResult = .failed
-        XCTAssertEqual(self.engine.evaluate(environment).items.first { $0.id == "anisette.state" }?.status, .warning)
+        environment.anisetteLastError = "No anisette provider could produce a usable identity."
+        let failedItem = self.engine.evaluate(environment).items.first { $0.id == "anisette.state" }
+        XCTAssertEqual(failedItem?.status, .blocked)
+        XCTAssertTrue(failedItem?.remediation.contains { $0.contains("Reset anisette") } == true)
+    }
+
+    func testAnisetteItemNamesTheProviderThatWorked() {
+        var environment = self.readyEnvironment()
+        environment.anisetteLastResult = .succeeded
+        environment.anisetteProvider = "anisette-v3"
+
+        let item = self.engine.evaluate(environment).items.first { $0.id == "anisette.state" }
+        XCTAssertEqual(item?.status, .ready)
+        XCTAssertTrue(item?.detail.contains("anisette-v3") == true)
+        XCTAssertTrue(item?.detail.contains("AuthKit") == true)
+    }
+
+    func testProfilesDirectoryProbeErrorIsSurfaced() {
+        var environment = self.readyEnvironment()
+        environment.profilesDirectoryWritable = false
+        environment.profilesDirectoryProbeError = "You don’t have permission to save the file (path: /var/MobileDevice/ProvisioningProfiles)."
+
+        let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
+        XCTAssertEqual(item?.status, .warning)
+        XCTAssertTrue(item?.detail.contains("permission") == true)
     }
 
     func testServerCategorySortsFirst() {

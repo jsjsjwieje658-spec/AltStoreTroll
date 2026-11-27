@@ -158,7 +158,24 @@ final class EmbeddedServerStatusViewController: UITableViewController {
                                                 message: message,
                                                 preferredStyle: .alert)
         alertController.addAction(.ok)
+
+        if item.id == "anisette.state" {
+            // The remediation text tells users to reset anisette, so the action has
+            // to exist: it clears the persisted "AuthKit was rejected" flag and the
+            // cached anisette-v3 provisioning blob, then re-probes.
+            alertController.addAction(UIAlertAction(title: NSLocalizedString("Reset anisette", comment: ""),
+                                                    style: .destructive) { [weak self] _ in
+                self?.resetAnisette()
+            })
+        }
+
         self.present(alertController, animated: true)
+    }
+
+    private func resetAnisette() {
+        LocalAnisetteProvider.shared.resetPreference()
+        self.reload()
+        self.runSelfTest()
     }
 
     private static func symbol(for status: ReadinessStatus) -> String {

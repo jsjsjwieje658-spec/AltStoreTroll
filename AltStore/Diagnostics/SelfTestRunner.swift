@@ -22,45 +22,40 @@ final class SelfTestRunner {
     private init() {}
 
     /// Runs probes off the main thread, then reports on the main thread.
+    ///
+    /// Everything here is awaited instead of using a blocking semaphore: the
+    /// anisette probe can now go through the anisette-v3 fallback (provisioning
+    /// round-trip), which legitimately takes longer than the 20 s a semaphore
+    /// tolerated and would have reported a false failure.
     func run(completion: @escaping (ReadinessReport) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let installationProbePassed = LocalAppInstaller.shared.probeInstallationAPI()
-            let profilesDirectoryWritable = LocalAppInstaller.shared.probeProfilesDirectoryWritability()
+        Task {
+            // Probes only touch the file system / LaunchServices.
+            let installationProbePassed = await Task.detached(priority: .userInitiated) {
+                LocalAppInstaller.shared.probeInstallationAPI()
+            }.value
 
-            // Anisette needs a real AuthKit round-trip; run it and let
-            // LocalAnisetteProvider record the diagnosis on failure.
-            let semaphore = DispatchSemaphore(value: 0)
-            var anisetteError: Error?
+            _ = await Task.detached(priority: .userInitiated) {
+                LocalAppInstaller.shared.probeProfilesDirectoryWritability()
+            }.value
 
-            Task {
-                do {
-                    _ = try await LocalAnisetteProvider.shared.requestAnisetteData()
-                } catch {
-                    anisetteError = error
-                }
-                semaphore.signal()
-            }
-
-            _ = semaphore.wait(timeout: .now() + 20)
-
-            if let anisetteError = anisetteError {
-                DiagnosisRecorder.shared.record(anisetteError,
+            // Anisette needs a real round-trip (AuthKit first, then the anisette-v3
+            // fallback); LocalAnisetteProvider records the diagnosis on failure.
+            do {
+                _ = try await LocalAnisetteProvider.shared.requestAnisetteData()
+            } catch {
+                DiagnosisRecorder.shared.record(error,
                                                 operation: "selfTest.anisette",
                                                 app: nil,
                                                 stageOverride: .anisette)
             }
 
-            var environment = AppReadinessEnvironment.make(includeProbes: false)
-            environment.installSPIProbePassed = installationProbePassed
-            environment.profilesDirectoryWritable = profilesDirectoryWritable
-            environment.embeddedServerState = EmbeddedServer.shared.state.lifecycle
-            environment.anisetteLastResult = LocalAnisetteProvider.shared.lastResult
-            environment.anisetteLastError = LocalAnisetteProvider.shared.lastErrorDescription
+            // Building the environment reads Core Data, which belongs on the main queue.
+            await MainActor.run {
+                var environment = AppReadinessEnvironment.make(includeProbes: false)
+                environment.installSPIProbePassed = installationProbePassed
+                environment.embeddedServerState = EmbeddedServer.shared.state.lifecycle
 
-            let report = self.engine.evaluate(environment)
-
-            DispatchQueue.main.async {
-                completion(report)
+                completion(self.engine.evaluate(environment))
             }
         }
     }

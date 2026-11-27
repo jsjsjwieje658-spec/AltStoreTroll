@@ -59,9 +59,15 @@ public struct ReadinessEnvironment: Sendable {
     public var installCoordinationProbePassed: Bool?
     public var profilesDirectoryPath: String
     public var profilesDirectoryWritable: Bool
+    /// Why the write probe failed, straight from Foundation (nil when writable).
+    public var profilesDirectoryProbeError: String?
 
     public var anisetteLastResult: AnisetteProbeResult
     public var anisetteLastError: String?
+    /// Provider that produced the last successful header set ("authkit" / "anisette-v3").
+    public var anisetteProvider: String?
+    /// True once anisette-v3 holds an `adi_pb` for this device.
+    public var anisetteFallbackProvisioned: Bool
 
     public var deviceUDID: String?
     public var deviceUDIDMatchesHardware: Bool
@@ -90,8 +96,11 @@ public struct ReadinessEnvironment: Sendable {
                 installCoordinationProbePassed: Bool? = nil,
                 profilesDirectoryPath: String = "/var/MobileDevice/ProvisioningProfiles",
                 profilesDirectoryWritable: Bool = false,
+                profilesDirectoryProbeError: String? = nil,
                 anisetteLastResult: AnisetteProbeResult = .unknown,
                 anisetteLastError: String? = nil,
+                anisetteProvider: String? = nil,
+                anisetteFallbackProvisioned: Bool = false,
                 deviceUDID: String? = nil,
                 deviceUDIDMatchesHardware: Bool = true,
                 appleIDEmail: String? = nil,
@@ -113,8 +122,11 @@ public struct ReadinessEnvironment: Sendable {
         self.installCoordinationProbePassed = installCoordinationProbePassed
         self.profilesDirectoryPath = profilesDirectoryPath
         self.profilesDirectoryWritable = profilesDirectoryWritable
+        self.profilesDirectoryProbeError = profilesDirectoryProbeError
         self.anisetteLastResult = anisetteLastResult
         self.anisetteLastError = anisetteLastError
+        self.anisetteProvider = anisetteProvider
+        self.anisetteFallbackProvisioned = anisetteFallbackProvisioned
         self.deviceUDID = deviceUDID
         self.deviceUDIDMatchesHardware = deviceUDIDMatchesHardware
         self.appleIDEmail = appleIDEmail

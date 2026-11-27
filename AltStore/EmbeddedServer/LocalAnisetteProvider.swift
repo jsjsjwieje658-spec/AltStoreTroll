@@ -2,24 +2,30 @@
 //  LocalAnisetteProvider.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  On-device anisette, ported from AltDaemonModern's
-//  `NativeAnisetteProvider` (AltDaemon/AnisetteDataManager.swift, MARK:
-//  "On-device (AuthKit) anisette").
+//  On-device anisette with two providers, in this order:
 //
-//  Why this exact approach:
-//   * The daemon talks to AuthKit through the Objective-C runtime, so a
-//     framework change degrades into a thrown error instead of a link failure.
-//   * Apple's GSA rejects requests whose client-info platform does not match the
-//     ADI that produced the anisette data (error -22410, see
-//     RELEASE_NOTES_1.2.4.md), so the device's own identity is used and only the
-//     Xcode client token is normalised.
+//    1. AuthKit (`AKAppleIDSession -appleIDHeadersForRequest:`, through the
+//       Objective-C runtime so a framework change degrades into a thrown error
+//       instead of a link failure). Local, free, no third party. Ported from
+//       AltDaemonModern's `NativeAnisetteProvider`.
 //
-//  Deliberately NOT ported: the anisette-v3 WebSocket fallback. It needs the
-//  Starscream Swift package plus a public provider, and an app that is supposed
-//  to be self-contained should not silently depend on a third-party server.
-//  When AuthKit fails, Server Status says so and the pipeline can still use a
-//  remote AltServer. See docs/EMBEDDED_SERVER.md ("What was intentionally left
-//  out").
+//    2. anisette-v3 (AnisetteV3Client). Remote, needs a provisioning session
+//       with a public provider.
+//
+//  Why the fallback exists — this is the fix for
+//  "Failed to perform authentication handshake with server":
+//  AltSign throws the *same* `ALTAppleAPIErrorAuthenticationHandshakeFailed`
+//  (code 20) for every failure branch in ALTAppleAPI+Authentication.m, including
+//  "GSA rejected the identity headers we sent". AuthKit on iOS 16 can return a
+//  header set GSA refuses, and a single-provider implementation then has nothing
+//  left to try, so sign-in fails forever with a message that blames the network.
+//  `AuthenticationOperation` now calls `markAuthKitRejected()` on code 20, which
+//  makes the next request (and every later one, since the choice is persisted)
+//  come from anisette-v3 instead.
+//
+//  Note on Apple rejecting Xcode identities: GSA validates that the client-info
+//  tuple matches the ADI that produced the anisette data (-22410), so the AuthKit
+//  path keeps the device's own model/OS and only normalises the Xcode token.
 //
 
 import Foundation
@@ -30,11 +36,25 @@ import AltSign
 final class LocalAnisetteProvider {
     static let shared = LocalAnisetteProvider()
 
+    /// Which provider produced (or should produce) the next header set.
+    enum Provider: String, Sendable {
+        case authKit = "authkit"
+        case anisetteV3 = "anisette-v3"
+
+        var localizedTitle: String {
+            switch self {
+            case .authKit: return "AuthKit (on-device)"
+            case .anisetteV3: return "anisette-v3 (provider)"
+            }
+        }
+    }
+
     enum AnisetteError: LocalizedError {
         case authKitUnavailable
         case missingClass(String)
         case missingSelector(String)
         case incompleteHeaders([String])
+        case allProvidersFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -46,22 +66,127 @@ final class LocalAnisetteProvider {
                 return "AuthKit selector \(name) is unavailable on this iOS version."
             case .incompleteHeaders(let names):
                 return "AuthKit did not return: \(names.joined(separator: ", "))."
+            case .allProvidersFailed(let detail):
+                return "No anisette provider could produce a usable identity: \(detail)"
             }
         }
+    }
+
+    enum PreferenceKey {
+        /// Set once Apple rejected AuthKit's headers; persisted so refreshes and
+        /// installs also use the provider that is known to work on this device.
+        static let authKitRejected = "fork.anisette.authKitRejected"
     }
 
     /// Last probe result, surfaced by Server Status without re-running AuthKit.
     private(set) var lastResult: AnisetteProbeResult = .unknown
     private(set) var lastErrorDescription: String?
 
-    private init() {}
+    /// Provider that produced the most recent successful header set.
+    private(set) var lastProvider: Provider?
+
+    private let defaults: UserDefaults
+
+    /// Serialises AuthKit calls: AKAppleIDSession is not documented as thread-safe
+    /// and two concurrent sign-ins would otherwise race inside AuthKit.
+    private let lock = NSLock()
+
+    private init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    // MARK: Preference
+
+    /// True when Apple already rejected AuthKit's headers on this device.
+    var authKitRejected: Bool {
+        return self.defaults.bool(forKey: PreferenceKey.authKitRejected)
+    }
+
+    /// Called by AuthenticationOperation after `ALTAppleAPIErrorAuthenticationHandshakeFailed`.
+    /// Returns true when this actually switched providers (i.e. a retry is worth doing).
+    @discardableResult
+    func markAuthKitRejected() -> Bool {
+        guard !self.authKitRejected else { return false }
+
+        self.defaults.set(true, forKey: PreferenceKey.authKitRejected)
+        self.lastErrorDescription = nil
+
+        let rejection = NSError(domain: "io.altstore.fork.anisette",
+                                code: 20,
+                                userInfo: [NSLocalizedDescriptionKey: "Apple rejected AuthKit's identity headers (ALTAppleAPIErrorAuthenticationHandshakeFailed); switching to anisette-v3."])
+
+        DiagnosisRecorder.shared.record(rejection,
+                                        operation: "anisette",
+                                        app: nil,
+                                        stageOverride: .anisette,
+                                        extraEvidence: [
+                                            DiagnosisEvidence(key: "anisette.result", value: "authkit-rejected"),
+                                            DiagnosisEvidence(key: "anisette.provider", value: Provider.anisetteV3.rawValue)
+                                        ])
+        return true
+    }
+
+    /// Lets the user force AuthKit again from Server Status after a device change.
+    func resetPreference() {
+        self.defaults.removeObject(forKey: PreferenceKey.authKitRejected)
+        AnisetteV3Client.shared.resetProvisioning()
+        self.lastResult = .unknown
+        self.lastProvider = nil
+        self.lastErrorDescription = nil
+    }
+
+    /// True once anisette-v3 has a cached `adi_pb` for this device.
+    var isProvisionedWithFallback: Bool {
+        return AnisetteV3Client.shared.isProvisioned
+    }
 
     // MARK: Public API
 
+    /// Order: anisette-v3 when AuthKit is known-bad on this device, otherwise
+    /// AuthKit first and the provider as the fallback.
     func requestAnisetteData() async throws -> ALTAnisetteData {
+        let primary: Provider = self.authKitRejected ? .anisetteV3 : .authKit
+        let secondary: Provider = (primary == .authKit) ? .anisetteV3 : .authKit
+
         do {
-            let data = try Self.requestAnisetteDataFromAuthKit()
+            return try await self.requestAnisetteData(using: primary)
+        } catch {
+            let primaryError = error
+
+            do {
+                return try await self.requestAnisetteData(using: secondary)
+            } catch {
+                let detail = "\(primary.localizedTitle): \(primaryError.localizedDescription); \(secondary.localizedTitle): \(error.localizedDescription)"
+                let combined = AnisetteError.allProvidersFailed(detail)
+
+                self.lastResult = .failed
+                self.lastErrorDescription = combined.localizedDescription
+
+                DiagnosisRecorder.shared.record(combined,
+                                                operation: "anisette",
+                                                app: nil,
+                                                stageOverride: .anisette,
+                                                extraEvidence: [
+                                                    DiagnosisEvidence(key: "anisette.result", value: AnisetteProbeResult.failed.rawValue),
+                                                    DiagnosisEvidence(key: "anisette.providers", value: "\(primary.rawValue),\(secondary.rawValue)")
+                                                ])
+                throw combined
+            }
+        }
+    }
+
+    func requestAnisetteData(using provider: Provider) async throws -> ALTAnisetteData {
+        do {
+            let data: ALTAnisetteData
+            switch provider {
+            case .authKit:
+                data = try self.requestAnisetteDataFromAuthKit()
+            case .anisetteV3:
+                data = try await AnisetteV3Client.shared.requestAnisetteData()
+            }
+
             self.lastResult = .succeeded
+            self.lastProvider = provider
             self.lastErrorDescription = nil
             return data
         } catch {
@@ -83,6 +208,7 @@ final class LocalAnisetteProvider {
                                             stageOverride: .anisette,
                                             extraEvidence: [
                                                 DiagnosisEvidence(key: "anisette.result", value: self.lastResult.rawValue),
+                                                DiagnosisEvidence(key: "anisette.provider", value: provider.rawValue),
                                                 DiagnosisEvidence(key: "ios.version", value: ProcessInfo.processInfo.operatingSystemVersionString)
                                             ])
             throw error
@@ -91,7 +217,10 @@ final class LocalAnisetteProvider {
 
     // MARK: AuthKit
 
-    private static func requestAnisetteDataFromAuthKit() throws -> ALTAnisetteData {
+    private func requestAnisetteDataFromAuthKit() throws -> ALTAnisetteData {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+
         guard dlopen("/System/Library/PrivateFrameworks/AuthKit.framework/AuthKit", RTLD_NOW) != nil else {
             throw AnisetteError.authKitUnavailable
         }

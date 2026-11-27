@@ -82,3 +82,25 @@ Mỗi luật có test trong `Tests/ForkKitTests/DiagnosisRulesTests.swift` (ch�
 1. Settings → Diagnosis → chọn dòng có stage trùng lúc lỗi.
 2. Đọc `rootCause.remediation` trước, `evidence` sau.
 3. Nếu `evidence["entitlements.platform-application"] = missing` ⇒ bạn đang chạy bản build thường (Xcode Run) chứ không phải bản TrollStore: dùng `scripts/build-trollstore.sh`.
+
+## Rule cho Apple ID (AltSign)
+
+`ALTAppleAPIErrorDomain` = `com.rileytestut.ALTAppleAPI`, được xử lý trong
+`DiagnosisRules.resolveAppleIDError` **trước** các rule mạng, vì thông báo của AltSign
+("Failed to perform authentication handshake with server") nghe như lỗi kết nối trong khi
+request đã tới Apple và bị từ chối.
+
+| Code | Rule | Ý nghĩa |
+| --- | --- | --- |
+| 20 | `appleID.anisetteHandshake` | Apple từ chối danh tính anisette (mọi nhánh SRP hỏng đều trả code này) → tự chuyển sang anisette-v3 rồi thử lại |
+| 2 | `appleID.incorrectCredentials` | Sai Apple ID / mật khẩu |
+| 3 | `appleID.appSpecificPassword` | Cần app-specific password (đã bật 2FA) |
+| 4 | `appleID.noTeams` | Apple ID chưa có team |
+| 13 | `appleID.appIDLimit` | Chạm giới hạn App ID của tài khoản free (stage: provisioningProfile) |
+| 18 | `appleID.twoFactorRequired` | Cần mã 2FA |
+| 19 | `appleID.incorrectVerificationCode` | Mã 2FA bị từ chối |
+| khác | `appleID.other` | Giữ nguyên code để còn tra tiếp |
+
+Code lấy theo thứ tự khai báo `NS_ERROR_ENUM` trong
+`AltSign/Categories/NSError+ALTErrors.h` (bắt đầu từ 0), được pin bằng
+`Tests/ForkKitTests/AppleIDDiagnosisTests.swift`.

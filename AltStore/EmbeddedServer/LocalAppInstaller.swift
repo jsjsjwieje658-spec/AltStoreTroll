@@ -258,6 +258,13 @@ final class LocalAppInstaller {
     }
 
     /// Writes and removes a probe file in the profiles directory.
+    ///
+    /// The directory does not exist on a fresh install (installd creates it when the
+    /// first profile is installed), which is why a plain
+    /// `FileManager.isWritableFile(atPath:)` check reported "not writable" on devices
+    /// where writing works fine — `isWritableFile` returns false for a missing path.
+    /// The probe therefore creates the directory first and keeps the real error so
+    /// Server Status can show it.
     func probeProfilesDirectoryWritability() -> Bool {
         let probeURL = Self.profilesDirectoryURL.appendingPathComponent(".altstore-write-probe")
 
@@ -265,9 +272,25 @@ final class LocalAppInstaller {
             try FileManager.default.createDirectory(at: Self.profilesDirectoryURL, withIntermediateDirectories: true, attributes: nil)
             try Data([0x00]).write(to: probeURL, options: .atomic)
             try FileManager.default.removeItem(at: probeURL)
+            Self.lastProfilesProbeErrorDescription = nil
             return true
         } catch {
+            Self.lastProfilesProbeErrorDescription = Self.describe(fileSystemError: error, at: Self.profilesDirectoryURL)
             return false
         }
+    }
+
+    /// Last failure from `probeProfilesDirectoryWritability()`, including the errno
+    /// text so "not writable" becomes actionable.
+    private(set) static var lastProfilesProbeErrorDescription: String?
+
+    private static func describe(fileSystemError error: Error, at url: URL) -> String {
+        let nsError = error as NSError
+        let reason = nsError.userInfo[NSUnderlyingErrorKey].map { "\($0)" } ?? nsError.localizedDescription
+
+        let owner = (try? FileManager.default.attributesOfItem(atPath: url.deletingLastPathComponent().path))?[.ownerAccountName] as? String
+        let ownerText = owner.map { " Parent directory owner: \($0)." } ?? ""
+
+        return "\(reason) (path: \(url.path)).\(ownerText)"
     }
 }

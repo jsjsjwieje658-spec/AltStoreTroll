@@ -78,20 +78,28 @@ enum EntitlementReader {
         return values
     }
 
-    /// Whether this binary looks like it was installed by TrollStore
-    /// (platform-application + a non-Apple signature is the practical signal).
+    /// True when this build runs with the fork's platform entitlements but was not
+    /// installed by Apple — i.e. TrollStore (or another fakesigning installer) put it
+    /// on the device.
+    ///
+    /// The previous implementation required `platform-application` *plus* one of
+    /// /var/mobile/Library/TrollStore, /private/preboot/trollstore or /var/jb. TrollStore
+    /// 2.x keeps nothing at those paths on a non-jailbroken iOS 16 device and can even
+    /// be deleted after it installed us, so a genuinely TrollStore-installed build
+    /// reported "TrollStore: Not detected" while its entitlements were all present
+    /// (exactly what the on-device Diagnosis report showed). Fakesigning is the
+    /// reliable signal: no embedded.mobileprovision + platform entitlements.
     static var isLikelyTrollStoreInstalled: Bool {
-        guard self.hasEntitlement(ReadinessEntitlements.platformApplication) else { return false }
+        guard self.hasEntitlement(ReadinessEntitlements.platformApplication),
+              self.hasEntitlement(ReadinessEntitlements.noSandbox) else {
+            return false
+        }
 
-        // TrollStore installs keep the app in /var/containers/Bundle/Application but
-        // give it a non-provisioned signature; the presence of its helper paths is
-        // the cheapest reliable hint without private SPI.
-        let candidates = [
-            "/var/mobile/Library/TrollStore",
-            "/private/preboot/trollstore",
-            "/var/jb"
-        ]
+        // An Apple-signed install always carries the provisioning profile it was
+        // signed with; a fakesigned install never does.
+        let profilePath = Bundle.main.bundlePath + "/embedded.mobileprovision"
+        guard !FileManager.default.fileExists(atPath: profilePath) else { return false }
 
-        return candidates.contains { FileManager.default.fileExists(atPath: $0) }
+        return true
     }
 }

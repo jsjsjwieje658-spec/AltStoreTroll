@@ -10,6 +10,10 @@
 //  * `unimpErr` (-4) from LaunchServices on iOS 26 and the InstallCoordination
 //    fallback: AltDaemon/AppManager.swift + AltDaemon/AltDaemon-Bridging-Header.h
 //    in ichitaso/AltDaemonModern (the fork this feature is modelled on).
+//  * ALTAppleAPIErrorDomain codes (com.rileytestut.ALTAppleAPI): the NS_ERROR_ENUM
+//    order in AltSign/Categories/NSError+ALTErrors.h — 20 is
+//    AuthenticationHandshakeFailed, which every failing branch of
+//    ALTAppleAPI+Authentication.m reports.
 //  * Apple service codes (-22410, -45061, -80046, 1100) and the GSA platform
 //    check: RELEASE_NOTES_1.2.4.md of AltDaemonModern.
 //  * MIInstaller / IX error domains are matched on their documented
@@ -47,6 +51,9 @@ public enum DiagnosisRules {
     public static let osStatusErrorDomain = "NSOSStatusErrorDomain"
     public static let miInstallerErrorDomain = "MIInstallerErrorDomain"
     public static let ixErrorDomain = "IXErrorDomain"
+    /// ALTAppleAPIErrorDomain in AltSign (NSError+ALTErrors.m):
+    /// `@"com.rileytestut.ALTAppleAPI"`.
+    public static let altAppleAPIDomain = "com.rileytestut.ALTAppleAPI"
 
     // MARK: Public entry point
 
@@ -54,6 +61,7 @@ public enum DiagnosisRules {
     /// failures fall back to a rule that still carries the whole error chain.
     public static func resolve(_ input: FailureInput) -> DiagnosisResolution {
         if let resolution = resolveAltServerError(input) { return resolution }
+        if let resolution = resolveAppleIDError(input) { return resolution }
         if let resolution = resolveAppleServiceError(input) { return resolution }
         if let resolution = resolveInstallationError(input) { return resolution }
         if let resolution = resolveFileSystemAndPermissionError(input) { return resolution }
@@ -312,8 +320,8 @@ public enum DiagnosisRules {
                 title: "Apple rejected the sign-in because the anisette identity did not match the client platform (-22410)",
                 explanation: "GSA refuses SRP authentication when the platform in X-MMe-Client-Info differs from the platform of the ADI that produced the anisette data. On a device this means the anisette path handed out data produced for another platform.",
                 remediation: [
-                    "Use the on-device (AuthKit) anisette path: Settings → Server Status must show anisette Ready.",
-                    "Do not mix a Mac/Android anisette provider with an iPhone client-info string.",
+                    "Keep one anisette provider per install: Server Status shows which one produced the headers.",
+                    "Reset anisette from Server Status so the provider re-provisions instead of reusing the mismatched identity.",
                     "Sign out and back in only after the anisette self-test passes."
                 ],
                 severity: .error,
@@ -558,6 +566,121 @@ public enum DiagnosisRules {
         }
 
         return nil
+    }
+
+    // MARK: Apple ID (AltSign)
+
+    /// AltSign reports Apple-ID problems with its own domain, so these must be
+    /// matched by (domain, code) *before* the network rules: the handshake failure
+    /// in particular looks like a generic "could not reach the server" message and
+    /// was previously reported as a TLS problem, which sent users after the wrong
+    /// cause. Codes follow the NS_ERROR_ENUM in
+    /// AltSign/Categories/NSError+ALTErrors.h (0-based, declaration order).
+    private static func resolveAppleIDError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == altAppleAPIDomain else { return nil }
+
+        switch input.code {
+        case 20:
+            return DiagnosisResolution(ruleID: "appleID.anisetteHandshake", rootCause: cause(
+                id: "appleID.anisetteHandshake",
+                title: "Apple rejected the anisette identity (authentication handshake failed)",
+                explanation: "GSA refused the SRP handshake, which AltSign reports as the same code for every branch: anisette headers Apple does not accept, a wrong/forged identity, or a session it invalidated. It is not a network or TLS problem — the request reached Apple and was refused. The usual cause on iOS 16 is AuthKit handing out a header set GSA no longer accepts.",
+                remediation: [
+                    "Retry sign-in: the fork now switches to the anisette-v3 provider automatically after this error and signs in again.",
+                    "Keep an internet connection available — anisette-v3 provisions with the provider the first time.",
+                    "If it still fails, open Server Status → Reset anisette, then retry.",
+                    "Export the Diagnosis Log: it records which provider produced the rejected headers."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+
+        case 2:
+            return DiagnosisResolution(ruleID: "appleID.incorrectCredentials", rootCause: cause(
+                id: "appleID.incorrectCredentials",
+                title: "Wrong Apple ID or password",
+                explanation: "Apple refused the credentials themselves, so anisette is not involved.",
+                remediation: [
+                    "Sign in on appleid.apple.com to confirm the password.",
+                    "If two-factor authentication is on, use an app-specific password.",
+                    "Free accounts require a password change/verification after too many attempts."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+
+        case 3:
+            return DiagnosisResolution(ruleID: "appleID.appSpecificPassword", rootCause: cause(
+                id: "appleID.appSpecificPassword",
+                title: "An app-specific password is required",
+                explanation: "This Apple ID has two-factor authentication enabled, so the account password cannot be used for the developer portal.",
+                remediation: [
+                    "Create an app-specific password at appleid.apple.com → Sign-In and Security.",
+                    "Sign in again with that password instead of the account password."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+
+        case 18:
+            return DiagnosisResolution(ruleID: "appleID.twoFactorRequired", rootCause: cause(
+                id: "appleID.twoFactorRequired",
+                title: "Two-factor verification code required",
+                explanation: "Apple asked for the 6-digit code sent to your trusted devices.",
+                remediation: ["Enter the code in the prompt AltStore shows, or retry sign-in."],
+                severity: .warning,
+                stage: .authentication
+            ))
+
+        case 19:
+            return DiagnosisResolution(ruleID: "appleID.incorrectVerificationCode", rootCause: cause(
+                id: "appleID.incorrectVerificationCode",
+                title: "The verification code was rejected",
+                explanation: "The 6-digit code expired or was entered for the wrong request.",
+                remediation: ["Retry sign-in so Apple sends a fresh code."],
+                severity: .warning,
+                stage: .authentication
+            ))
+
+        case 4:
+            return DiagnosisResolution(ruleID: "appleID.noTeams", rootCause: cause(
+                id: "appleID.noTeams",
+                title: "The Apple ID has no developer team",
+                explanation: "AltStore signs apps with a free personal team; Apple returned an empty team list, which happens for accounts that never opened the developer portal or are region-restricted.",
+                remediation: [
+                    "Sign in once on developer.apple.com with this Apple ID.",
+                    "Then retry sign-in in AltStore."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+
+        case 13:
+            return DiagnosisResolution(ruleID: "appleID.appIDLimit", rootCause: cause(
+                id: "appleID.appIDLimit",
+                title: "Free-account App ID limit reached",
+                explanation: "A free Apple ID can register a limited number of App IDs per week/day, and Apple refused another one.",
+                remediation: [
+                    "Delete unused apps from AltStore and retry.",
+                    "Wait for Apple's limit window to reset (up to 7 days for the weekly cap)."
+                ],
+                severity: .error,
+                stage: .provisioningProfile
+            ))
+
+        default:
+            return DiagnosisResolution(ruleID: "appleID.other", rootCause: cause(
+                id: "appleID.other",
+                title: "Apple ID request failed (code \(input.code))",
+                explanation: "AltSign reported an Apple ID/developer-portal error without a dedicated rule. The evidence section holds the exact message Apple returned.",
+                remediation: [
+                    "Retry once; if it repeats, export the Diagnosis Log.",
+                    "Check the Apple developer system status if several operations fail at once."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+        }
     }
 
     // MARK: Network

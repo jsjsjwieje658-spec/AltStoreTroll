@@ -1,5 +1,11 @@
 # AltStore
 
+> **Bản fork tự chứa (TrollStore, iOS 16+)**: server AltServer được nhúng thẳng vào app,
+> không cần Mac / AltServer / AltDaemon / XPC. Anisette chạy trong app với 2 provider
+> (AuthKit → anisette-v3), đăng nhập Apple ID, cài & refresh app, Diagnosis Log đều làm
+> trên máy. Xem `docs/EMBEDDED_SERVER.md`, `docs/DIAGNOSIS.md`, `docs/IOS16_COMPAT.md`,
+> `docs/CI.md` và `docs/LOGIN_FIX.md` (phân tích ca lỗi đăng nhập thật).
+
 > AltStore is an alternative app store for non-jailbroken iOS devices. 
 
 [![Swift Version](https://img.shields.io/badge/swift-5.0-orange.svg)](https://swift.org/)

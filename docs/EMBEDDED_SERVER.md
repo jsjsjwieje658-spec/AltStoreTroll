@@ -21,7 +21,7 @@ Thành phần:
 | `AltDaemon/main.swift` | `NSXPCListener(machServiceName: "com.rileytestut.AltServer")`, accept loop |
 | `DaemonRequestHandler` | Cài lại `RequestHandler` của AltServer (prepareApp, beginInstallation, installProfile, removeApp, anisette…) |
 | `AppManager` | Dùng `LSApplicationWorkspace.defaultWorkspace().installApplication(url, withOptions: ["CFBundleIdentifier":…, "AllowInstallLocalProvisioned": true])` |
-| Anisette | AuthKit `AKAppleIDSession` + fallback anisette-v3 (WebSocket tới server ngoài) |
+| Anisette | AuthKit `AKAppleIDSession` (chính) + anisette-v3 qua `URLSessionWebSocketTask` (fallback tự động khi Apple từ chối) |
 | Debian package | `launchd` plist + `DEBIAN/postinst` để chạy daemon sau khi cài bằng Sileo/Zebra |
 
 Ba giới hạn cốt lõi:
@@ -85,14 +85,26 @@ Refresh AltStore = thay thế process đang chạy. Xử lý:
 2. IPA được **stage** vào app group `group.io.altstore.AltStore/io.altstore.self-install-staging` (tồn tại qua lần thay bundle; fallback `temporaryDirectory`), có kiểm tra dung lượng/kích thước và dọn file cũ (`SelfInstallStager`, có test).
 3. Trả `progress = 1.0` ngay để client ghi DB và đóng UI, sau đó `DispatchQueue.main.asyncAfter(2s)` mới gọi installd → tránh việc app tự kill mình giữa lúc đang trả lời request.
 
-## 4. Anisette on-device
+## 4. Anisette on-device (2 provider, có fallback)
 
-`AltStore/EmbeddedServer/LocalAnisetteProvider.swift` port từ AltDaemon nhưng **bỏ** nhánh anisette-v3 WebSocket (tránh Starscream + server bên thứ ba):
+`AltStore/EmbeddedServer/LocalAnisetteProvider.swift` chạy **hai** provider theo thứ tự, và thứ tự này là một phần của bản sửa lỗi đăng nhập:
 
-1. `dlopen` AuthKit → `AKAppleIDSession(idmsIdentifier: "com.apple.gs.xcode.auth")` → header cho `developerservices2.apple.com/services/QH65B2/listTeams.action?clientId=XABBG36SBA`.
-2. Fallback: `AKDevice.currentDevice` + `SHA-256(deviceUniqueID)` hex cho `localUserID`.
-3. Rewrite client-info `com.apple.dt.Xcode/<ver>` → `com.apple.akd/1.0` như AltDaemon vẫn làm.
-4. Kết quả (`lastResult`, `lastErrorDescription`) được đưa vào evidence của mọi diagnosis, và vào `ReadinessEngine` như một điều kiện tiên quyết.
+1. **AuthKit (mặc định)** — `dlopen` AuthKit → `AKAppleIDSession(idmsIdentifier: "com.apple.gs.xcode.auth")` → header cho `developerservices2.apple.com/services/QH65B2/listTeams.action?clientId=XABBG36SBA`; bù `X-Apple-I-MD-LU` bằng `SHA-256(deviceUniqueID)` hex; rewrite `com.apple.dt.Xcode/<ver>` → `com.apple.akd/1.0`.
+2. **anisette-v3** (`AltStore/EmbeddedServer/AnisetteV3Client.swift` + wire format thuần Swift ở `AltStore/ForkKit/Anisette/`) — provisioning qua WebSocket `wss://<provider>/v3/provisioning_session` (`GiveIdentifier` → `GiveStartProvisioningData` → `GiveEndProvisioningData` → `ProvisioningSuccess`), `adi_pb` lưu lại, rồi `POST /v3/get_headers` để lấy `X-Apple-I-MD / -MD-M / -MD-RINFO`. Provider mặc định: `ani.sidestore.io`, `.app`, `.zip` (failover theo thứ tự). Không dùng Starscream: `URLSessionWebSocketTask` đã có từ iOS 13.
+
+### Vì sao phải có fallback (đây là root cause của "Failed to perform authentication handshake with server")
+
+Mọi nhánh thất bại trong `ALTAppleAPI+Authentication.m` của AltSign đều ném **cùng một** `ALTAppleAPIErrorAuthenticationHandshakeFailed` (code 20): anisette header Apple không chấp nhận, SRP verify sai, `np`/HMAC sai… Vì thế thông báo người dùng thấy **không phân biệt** được lỗi mạng và lỗi danh tính. Trên iOS 16 AuthKit có thể trả một bộ header mà GSA từ chối → bản chỉ-AuthKit không còn gì để thử → đăng nhập hỏng vĩnh viễn.
+
+Bản sửa gồm ba mắt xích:
+
+* `AuthenticationOperation.performAuthentication(...)` bắt code 20 (so khớp `domain == "com.rileytestut.ALTAppleAPI"` + `code == 20`), gọi `LocalAnisetteProvider.markAuthKitRejected()` rồi thử đăng nhập **đúng một lần** nữa — lần này qua anisette-v3.
+* Lựa chọn được **lưu lại** (`fork.anisette.authKitRejected`), nên các lần refresh/cài app sau đó cũng dùng provider đã chứng minh hoạt động trên máy này.
+* Server Status có hành động **Reset anisette** (xoá cờ + xoá `adi_pb` đã cache) để người dùng quay lại AuthKit hoặc provision lại từ đầu.
+
+### Dữ liệu nhạy cảm
+
+Provisioning gửi tới provider bên thứ ba: identifier 16 byte ngẫu nhiên (do app sinh, lưu trong `UserDefaults`) và `adi_pb`. Không gửi Apple ID, mật khẩu hay UDID thật. Đây là cùng cơ chế SideStore/AltDaemonModern dùng; nó chỉ chạy khi AuthKit bị Apple từ chối (hoặc khi người dùng bấm Reset rồi self-test).
 
 ## 5. Những gì **không** làm (và vì sao)
 
@@ -100,7 +112,7 @@ Refresh AltStore = thay thế process đang chạy. Xử lý:
 | --- | --- |
 | JIT / `enableUnsignedCode` | Cần `debugserver` + quyền hạ process khác; nằm ngoài phạm vi "cài & refresh app". Handler trả `.unknownRequest` **có chủ đích** và diagnosis ghi rõ "JIT belongs to AltJIT". |
 | Chạy server khi app ở background | Yêu cầu của đề bài là foreground-only; iOS cũng không cho giữ socket/loopback vô hạn khi bị suspend. |
-| anisette-v3 qua server ngoài | Giảm phụ thuộc bên thứ ba + tránh thêm dependency mạng; đã có AuthKit fallback. |
+| Coi anisette-v3 là provider **chính** | AuthKit là local, không cần mạng và không lộ gì cho bên thứ ba. Provider ngoài chỉ là fallback sau khi Apple từ chối AuthKit. |
 | `MARKETPLACE` (MarketplaceKit) trên iOS 16 | MarketplaceKit là iOS 17.4+, xem `IOS16_COMPAT.md`. |
 
 ## 6. Cách kiểm chứng
@@ -110,7 +122,7 @@ Refresh AltStore = thay thế process đang chạy. Xử lý:
 scripts/verify-fork-targets.sh
 
 # 2. Luật diagnosis + tầng thuần Swift (chạy được trên Linux)
-swift test          # 65 test, 0 failure
+swift test          # 109 test, 0 failure
 
 # 3. Build .ipa TrollStore (cần macOS + Xcode)
 scripts/build-trollstore.sh

@@ -16,7 +16,7 @@ Vì sao iOS 16 là mốc đúng: TrollStore (kênh phân phối của fork) ch�
 | `ContentUnavailableView` → `AltContentUnavailableView` | ✅ xong | file mới `AltStore/Components/AltContentUnavailableView.swift` |
 | `onChange(of:) { old, new in }` (iOS 17) → một tham số | ✅ xong | audit sạch |
 | MarketplaceKit (iOS 17.4+) | ✅ có guard | `AppMarketplace` vẫn `@available(iOS 17.4, *)`; 3 call site không guard đã bọc `#available`; `PendingAppInstall`/`InstallationError` được annotate |
-| Luật diagnosis/readiness thuần Swift | ✅ có test chạy được | `swift test` → 65 test, 0 failure |
+| Luật diagnosis/readiness thuần Swift | ✅ có test chạy được | `swift test` → 109 test, 0 failure |
 | **Compile app-target thật** | ⚠️ **chưa** | môi trường làm việc là Linux, không có iOS SDK. Phải chạy `xcodebuild` trên macOS (xem §4) |
 
 Nói thẳng: phần Swift thuần (ForkKit) đã được compiler thật và test thật. Phần UIKit/app-target mới được **kiểm tra tĩnh** bằng hai script (`ios16-audit.py`, `verify-fork-targets.sh`) + đọc API thật của từng lớp được gọi (`CollapsingTextView.isCollapsed/maximumNumberOfLines`, `ErrorLogTableViewCell` outlets, segue `showErrorLog`/`showErrorDetails`, action `clearLoggedErrors:`/`exportDetailedLog:`). Không có lời hứa "đã build thành công" nào trong tài liệu này.

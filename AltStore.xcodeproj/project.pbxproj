@@ -558,6 +558,9 @@
 		F0755513B7AA2F982548F6CF /* SelfInstallStager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00C36527452A01AFB74A757 /* SelfInstallStager.swift */; };
 		F0EF998F96073E8CD6EF7AA3 /* LoopbackChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */; };
 		F07C0DCDEB415928389B7B6D /* AltStoreBundleIdentifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */; };
+		F02E116A2BF8B736FF495B0A /* AnisetteV3Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */; };
+		F028DC520802111B8122BC7A /* AnisetteSHA256.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C2737EDD48642961D3528C /* AnisetteSHA256.swift */; };
+		F06F80DE68EDD51692444AFB /* AnisetteV3Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FCB80DD63752DE0901D0FD /* AnisetteV3Protocol.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1293,6 +1296,9 @@
 		F00C36527452A01AFB74A757 /* SelfInstallStager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SelfInstallStager.swift; path = AltStore/ForkKit/Support/SelfInstallStager.swift; sourceTree = SOURCE_ROOT; };
 		F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LoopbackChannel.swift; path = AltStore/ForkKit/Transport/LoopbackChannel.swift; sourceTree = SOURCE_ROOT; };
 		F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltStoreBundleIdentifier.swift; path = AltStore/ForkKit/Support/AltStoreBundleIdentifier.swift; sourceTree = SOURCE_ROOT; };
+		F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnisetteV3Client.swift; path = AltStore/EmbeddedServer/AnisetteV3Client.swift; sourceTree = SOURCE_ROOT; };
+		F0C2737EDD48642961D3528C /* AnisetteSHA256.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnisetteSHA256.swift; path = AltStore/ForkKit/Anisette/AnisetteSHA256.swift; sourceTree = SOURCE_ROOT; };
+		F0FCB80DD63752DE0901D0FD /* AnisetteV3Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnisetteV3Protocol.swift; path = AltStore/ForkKit/Anisette/AnisetteV3Protocol.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1418,6 +1424,7 @@
 				F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */,
 				F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
+				F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */,
 				F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */,
 				F00682265760B3797A57C1E8 /* EntitlementReader.swift */,
 				F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */,
@@ -1426,6 +1433,8 @@
 				F0508B327C51EBBA2DA29A81 /* DiagnosisReportViewController.swift */,
 				F095C435737AFDBCE7187232 /* EmbeddedServerStatusViewController.swift */,
 				F0E9C5548952DAA7160914A4 /* SettingsReadinessHeaderView.swift */,
+				F0C2737EDD48642961D3528C /* AnisetteSHA256.swift */,
+				F0FCB80DD63752DE0901D0FD /* AnisetteV3Protocol.swift */,
 				F0AFF7B1C201730DBC2EACDE /* DiagnosisModels.swift */,
 				F0D21A7AE696F57ED6FEB3D0 /* DiagnosisRules.swift */,
 				F00CFA4810559195608ED62F /* DiagnosisEngine.swift */,
@@ -1442,6 +1451,8 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 
 
@@ -3538,6 +3549,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F02E116A2BF8B736FF495B0A /* AnisetteV3Client.swift in Sources */,
+				F028DC520802111B8122BC7A /* AnisetteSHA256.swift in Sources */,
+				F06F80DE68EDD51692444AFB /* AnisetteV3Protocol.swift in Sources */,
 				F07C0DCDEB415928389B7B6D /* AltStoreBundleIdentifier.swift in Sources */,
 				F04FE194FAAA58898C9D1521 /* AltContentUnavailableView.swift in Sources */,
 				F0DED141D00D23775B38FACF /* EmbeddedServer.swift in Sources */,

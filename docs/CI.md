@@ -8,7 +8,7 @@ Tài liệu này ghi lại **mọi lỗi build thật** gặp phải khi đưa f
 
 | Job | Runner | Việc |
 | --- | --- | --- |
-| `ForkKit tests (Linux)` | `ubuntu-latest` + container `swift:6.0` | `swift test` — 65 test cho Diagnosis/Readiness/Loopback/Staging |
+| `ForkKit tests (Linux)` | `ubuntu-latest` + container `swift:6.0` | `swift test` — 109 test cho Diagnosis/Readiness/Loopback/Staging/Anisette-v3 |
 | `iOS build (AltStore target)` | `macos-26` (Xcode 26.6) | `xcodebuild` **Debug, iOS Simulator, không ký** + 3 bước kiểm tra tĩnh |
 | `TrollStore .ipa (device, unsigned)` | `macos-26` | `xcodebuild` **Release, generic/platform=iOS** → nhúng entitlements bằng `ldid` → zip `Payload/` → artifact `.ipa` |
 

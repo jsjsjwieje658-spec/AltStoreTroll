@@ -32,9 +32,16 @@ enum AppReadinessEnvironment {
             installSPIProbePassed: includeProbes ? LocalAppInstaller.shared.probeInstallationAPI() : nil,
             installCoordinationProbePassed: nil,
             profilesDirectoryPath: LocalAppInstaller.profilesDirectoryURL.path,
-            profilesDirectoryWritable: includeProbes ? LocalAppInstaller.shared.probeProfilesDirectoryWritability() : Self.isProfilesDirectoryWritable(),
+            // Always probe: the probe creates the directory, so it is the only check
+            // that reflects reality on a fresh install (see
+            // LocalAppInstaller.probeProfilesDirectoryWritability).
+            profilesDirectoryWritable: LocalAppInstaller.shared.probeProfilesDirectoryWritability(),
+            profilesDirectoryProbeError: LocalAppInstaller.lastProfilesProbeErrorDescription,
             anisetteLastResult: LocalAnisetteProvider.shared.lastResult,
             anisetteLastError: LocalAnisetteProvider.shared.lastErrorDescription,
+            anisetteProvider: LocalAnisetteProvider.shared.lastProvider?.rawValue
+                ?? (LocalAnisetteProvider.shared.authKitRejected ? LocalAnisetteProvider.Provider.anisetteV3.rawValue : nil),
+            anisetteFallbackProvisioned: LocalAnisetteProvider.shared.isProvisionedWithFallback,
             deviceUDID: Bundle.main.object(forInfoDictionaryKey: Bundle.Info.deviceID) as? String,
             deviceUDIDMatchesHardware: Self.deviceIDMatchesHardware(),
             appleIDEmail: Keychain.shared.appleIDEmailAddress,
@@ -57,11 +64,6 @@ enum AppReadinessEnvironment {
     }
 
     // MARK: Facts
-
-    private static func isProfilesDirectoryWritable() -> Bool {
-        let url = LocalAppInstaller.profilesDirectoryURL
-        return FileManager.default.isWritableFile(atPath: url.path)
-    }
 
     private static func freeDiskBytes() -> Int64 {
         let url = URL(fileURLWithPath: NSHomeDirectory())

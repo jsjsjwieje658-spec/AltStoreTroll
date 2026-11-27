@@ -170,13 +170,15 @@ public struct ReadinessEngine: Sendable {
         }
 
         if !environment.profilesDirectoryWritable {
+            let reason = environment.profilesDirectoryProbeError.map { " Reason: \($0)" } ?? ""
             items.append(ReadinessItem(id: "install.profiles-directory",
                                        title: "Provisioning profile directory",
                                        category: .installation,
                                        status: .warning,
-                                       detail: "\(environment.profilesDirectoryPath) is not writable. Installs need a profile on disk.",
+                                       detail: "\(environment.profilesDirectoryPath) could not be created/written, so installs cannot stage a provisioning profile.\(reason)",
                                        remediation: [
-                                        "Confirm the no-sandbox entitlement is present.",
+                                        "Confirm the no-sandbox entitlement is present (Server Status lists it).",
+                                        "The directory is created by installd on the first profile install; installing once through AltServer/SideStore creates it.",
                                         "If you are not on TrollStore, installs will keep failing with a missing-profile error."
                                        ]))
         } else {
@@ -194,45 +196,70 @@ public struct ReadinessEngine: Sendable {
     // MARK: Anisette
 
     private func anisetteCheck(_ environment: ReadinessEnvironment) -> ReadinessItem {
+        let provider = Self.anisetteProviderTitle(environment.anisetteProvider)
+        let fallbackNote = environment.anisetteFallbackProvisioned
+            ? " anisette-v3 already holds an adi_pb for this device and is used as the fallback."
+            : " anisette-v3 has not been provisioned yet; it is used as the fallback automatically."
+
         switch environment.anisetteLastResult {
         case .succeeded:
+            let usedFallback = environment.anisetteProvider == "anisette-v3"
+            let detail = usedFallback
+                ? "\(provider) returned a complete identity header set. AuthKit's headers were rejected by Apple on this device, so the provider is preferred from now on."
+                : "\(provider) returned a complete identity header set.\(fallbackNote)"
             return ReadinessItem(id: "anisette.state",
-                                 title: "On-device anisette (AuthKit)",
+                                 title: "On-device anisette",
                                  category: .anisette,
                                  status: .ready,
-                                 detail: "AuthKit returned a complete identity header set.",
+                                 detail: detail,
                                  remediation: [])
+
         case .unknown:
             return ReadinessItem(id: "anisette.state",
-                                 title: "On-device anisette (AuthKit)",
+                                 title: "On-device anisette",
                                  category: .anisette,
                                  status: .unknown,
-                                 detail: "Not tested yet.",
+                                 detail: "Not tested yet.\(fallbackNote)",
                                  remediation: ["Run the self-test."])
+
         case .authKitUnavailable:
             return ReadinessItem(id: "anisette.state",
-                                 title: "On-device anisette (AuthKit)",
-                                 category: .anisette,
-                                 status: .blocked,
-                                 detail: environment.anisetteLastError ?? "AuthKit could not be loaded.",
-                                 remediation: [
-                                    "AuthKit is required for local sign-in; without it AltStore can only use a remote AltServer.",
-                                    "Reboot the device and retry; if it persists, report the iOS version."
-                                 ])
-        case .missingEntitlement:
-            return ReadinessItem(id: "anisette.state",
-                                 title: "On-device anisette (AuthKit)",
-                                 category: .anisette,
-                                 status: .blocked,
-                                 detail: environment.anisetteLastError ?? "com.apple.authkit.client.private is missing.",
-                                 remediation: ["Reinstall with the fork's entitlements."])
-        case .failed:
-            return ReadinessItem(id: "anisette.state",
-                                 title: "On-device anisette (AuthKit)",
+                                 title: "On-device anisette",
                                  category: .anisette,
                                  status: .warning,
-                                 detail: environment.anisetteLastError ?? "Last anisette request failed.",
-                                 remediation: ["Retry the self-test; if it keeps failing, export the Diagnosis Log."])
+                                 detail: (environment.anisetteLastError ?? "AuthKit could not be loaded.") + fallbackNote,
+                                 remediation: [
+                                    "AuthKit is optional: sign-in falls back to anisette-v3, which needs a working internet connection.",
+                                    "Reboot the device and retry; if it persists, report the iOS version."
+                                 ])
+
+        case .missingEntitlement:
+            return ReadinessItem(id: "anisette.state",
+                                 title: "On-device anisette",
+                                 category: .anisette,
+                                 status: .warning,
+                                 detail: (environment.anisetteLastError ?? "com.apple.authkit.client.private is missing.") + fallbackNote,
+                                 remediation: ["Reinstall with the fork's entitlements, or rely on the anisette-v3 fallback."])
+
+        case .failed:
+            return ReadinessItem(id: "anisette.state",
+                                 title: "On-device anisette",
+                                 category: .anisette,
+                                 status: .blocked,
+                                 detail: environment.anisetteLastError ?? "Both anisette providers failed.",
+                                 remediation: [
+                                    "Both providers failed, so Apple ID sign-in cannot complete: check the internet connection (anisette-v3 needs it).",
+                                    "Open Server Status and use \"Reset anisette\" to clear the cached identifier and provisioning state.",
+                                    "Export the Diagnosis Log if it still fails."
+                                 ])
+        }
+    }
+
+    private static func anisetteProviderTitle(_ raw: String?) -> String {
+        switch raw {
+        case "authkit"?: return "AuthKit"
+        case "anisette-v3"?: return "anisette-v3"
+        default: return "The on-device anisette provider"
         }
     }
 
@@ -399,8 +426,8 @@ public struct ReadinessEngine: Sendable {
                                    category: .runtime,
                                    status: environment.isTrollStoreInstalled ? .ready : .warning,
                                    detail: environment.isTrollStoreInstalled
-                                   ? "Detected. TrollStore is what makes the platform entitlements legitimate on this device."
-                                   : "Not detected. This build is designed to be installed through TrollStore.",
+                                   ? "Detected: fakesigned install (platform entitlements, no Apple provisioning profile). TrollStore is what makes those entitlements legitimate on this device."
+                                   : "Not detected: this bundle still carries an Apple provisioning profile, so it was not installed through TrollStore.",
                                    remediation: environment.isTrollStoreInstalled ? [] : ["Install via TrollStore, or expect entitlement errors."]))
 
         if let udid = environment.deviceUDID, !udid.isEmpty {

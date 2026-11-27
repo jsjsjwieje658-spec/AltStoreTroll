@@ -377,7 +377,24 @@ private extension AuthenticationOperation
     func authenticate(appleID: String, password: String, completionHandler: @escaping (Result<(ALTAccount, ALTAppleAPISession), Swift.Error>) -> Void)
     {
         self.appleIDEmailAddress = appleID
-        
+
+        self.performAuthentication(appleID: appleID, password: password, isFallbackRetry: false, completionHandler: completionHandler)
+    }
+
+    /// Sign-in with one provider-fallback retry.
+    ///
+    /// AltSign reports *every* GSA identity problem as
+    /// `ALTAppleAPIErrorAuthenticationHandshakeFailed` (code 20) — see the failure
+    /// branches in ALTAppleAPI+Authentication.m — so this is the only place where a
+    /// wrong/expired anisette identity becomes visible. When that happens and
+    /// AuthKit was the provider, switch to anisette-v3 and try exactly once more;
+    /// otherwise the user only ever sees "Failed to perform authentication
+    /// handshake with server" with no way forward.
+    private func performAuthentication(appleID: String,
+                                       password: String,
+                                       isFallbackRetry: Bool,
+                                       completionHandler: @escaping (Result<(ALTAccount, ALTAppleAPISession), Swift.Error>) -> Void)
+    {
         let fetchAnisetteDataOperation = FetchAnisetteDataOperation(context: self.context)
         fetchAnisetteDataOperation.resultHandler = { (result) in
             switch result
@@ -435,18 +452,45 @@ private extension AuthenticationOperation
                     if let account = account, let session = session
                     {
                         completionHandler(.success((account, session)))
+                        return
+                    }
+
+                    let failure = error ?? OperationError.unknown()
+
+                    if !isFallbackRetry,
+                       Self.isAuthenticationHandshakeFailure(failure),
+                       LocalAnisetteProvider.shared.markAuthKitRejected()
+                    {
+                        Logger.sideload.notice("Apple rejected the AuthKit anisette headers; retrying sign-in with anisette-v3...")
+                        self.performAuthentication(appleID: appleID, password: password, isFallbackRetry: true, completionHandler: completionHandler)
                     }
                     else
                     {
-                        completionHandler(.failure(error ?? OperationError.unknown()))
+                        completionHandler(.failure(failure))
                     }
                 }
             }
         }
-        
+
         self.operationQueue.addOperation(fetchAnisetteDataOperation)
     }
-    
+
+    private static func isAuthenticationHandshakeFailure(_ error: Swift.Error) -> Bool
+    {
+        // ALTAppleAPIErrorAuthenticationHandshakeFailed is 20 in AltSign's
+        // NS_ERROR_ENUM (NSError+ALTErrors.h): Unknown=0, InvalidParameters,
+        // IncorrectCredentials, AppSpecificPasswordRequired, NoTeams,
+        // InvalidDeviceID, DeviceAlreadyRegistered, InvalidCertificateRequest,
+        // CertificateDoesNotExist, InvalidAppIDName, InvalidBundleIdentifier,
+        // BundleIdentifierUnavailable, AppIDDoesNotExist, MaximumAppIDLimitReached,
+        // InvalidAppGroup, AppGroupDoesNotExist,
+        // InvalidProvisioningProfileIdentifier, ProvisioningProfileDoesNotExist,
+        // RequiresTwoFactorAuthentication, IncorrectVerificationCode,
+        // AuthenticationHandshakeFailed=20.
+        let nsError = error as NSError
+        return nsError.domain == ALTAppleAPIErrorDomain && nsError.code == 20
+    }
+
     func fetchTeam(for account: ALTAccount, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTTeam, Swift.Error>) -> Void)
     {
         func selectTeam(from teams: [ALTTeam])
