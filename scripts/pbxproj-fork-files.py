@@ -123,6 +123,38 @@ def ensure_no_marketplace_condition(content: str) -> str:
     return content
 
 
+def ensure_fragmentzip_link(content: str) -> str:
+    """Link libfragmentzip.a into the AltStore app target.
+
+    Dependencies/fragmentzip/libfragmentzip.a is a prebuilt arm64 archive that the
+    project only puts in LIBRARY_SEARCH_PATHS; nothing passes -lfragmentzip, so the
+    **device** build fails with undefined _fragmentzip_open/close/download_file
+    (the simulator build hides this because the patching code is device-only).
+    """
+    marker = 'PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;'
+    takes = (
+        '\t\t\t\tOTHER_LDFLAGS = (\n'
+        '\t\t\t\t\t"$(inherited)",\n'
+        '\t\t\t\t\t"-lfragmentzip",\n'
+        '\t\t\t\t);\n'
+    )
+
+    result = []
+    for block in content.split(marker):
+        result.append(block)
+
+    content = marker.join(result)
+
+    # Insert once per XCBuildConfiguration that builds the app (Debug + Release).
+    parts = content.split(marker)
+    rebuilt = parts[0]
+    for part in parts[1:]:
+        if "OTHER_LDFLAGS" not in rebuilt[rebuilt.rfind("buildSettings = {"):]:
+            rebuilt += takes
+        rebuilt += marker + part
+    return rebuilt
+
+
 def object_id(seed: str) -> str:
     """Stable 24-hex-character Xcode object id derived from the path."""
     digest = hashlib.sha1(("altstore-fork:" + seed).encode("utf-8")).hexdigest()
@@ -234,6 +266,7 @@ def main() -> int:
     content = rewrite_group(content, group_children)
     content = ensure_target_minimums(content)
     content = ensure_no_marketplace_condition(content)
+    content = ensure_fragmentzip_link(content)
 
     if missing_build_files:
         phase_id = sources_phase_id(content)
