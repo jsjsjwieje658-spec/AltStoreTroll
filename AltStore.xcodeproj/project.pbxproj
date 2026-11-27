@@ -1448,6 +1448,7 @@
 
 
 
+
 		4460E048E3AC1C9708C4FA33 /* Pods */ = {
 			isa = PBXGroup;
 			children = (
@@ -4537,6 +4538,8 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lfragmentzip",
+					"-lcurl",
+					"-lz",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -4576,6 +4579,8 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lfragmentzip",
+					"-lcurl",
+					"-lz",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -123,24 +123,31 @@ def ensure_no_marketplace_condition(content: str) -> str:
     return content
 
 
-def ensure_fragmentzip_link(content: str) -> str:
-    """Link libfragmentzip.a into the AltStore app target.
+# Static libraries the app target needs but that the upstream project only lists in
+# LIBRARY_SEARCH_PATHS. Verified against the device link step:
+#   fragmentzip -> _fragmentzip_open/_close/_download_file
+#   curl        -> _curl_easy_*
+#   zlib        -> _inflate*, _crc32
+REQUIRED_LDFLAGS = ["-lfragmentzip", "-lcurl", "-lz"]
 
-    Dependencies/fragmentzip/libfragmentzip.a is a prebuilt arm64 archive that the
-    project only puts in LIBRARY_SEARCH_PATHS; nothing passes -lfragmentzip, so the
-    **device** build fails with undefined _fragmentzip_open/close/download_file
-    (the simulator build hides this because the patching code is device-only).
-    """
+
+def ensure_link_flags(content: str) -> str:
+    """Make the AltStore app target link the vendored static libraries (idempotent)."""
     marker = "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;"
-    replacement = ("\t\t\t\tOTHER_LDFLAGS = (\n"
-                   "\t\t\t\t\t\"$(inherited)\",\n"
-                   "\t\t\t\t\t\"-lfragmentzip\",\n"
-                   "\t\t\t\t);\n" + marker)
 
-    if "-lfragmentzip" in content:
-        return content
+    # Remove a previously generated block (identified by our own flag) so the edit
+    # is idempotent and can be extended with more flags later.
+    generated = re.compile(
+        r"\t\t\t\tOTHER_LDFLAGS = \(\n(?:\t\t\t\t\t[^\n]*\n)*?\t\t\t\t\);\n(?=" + marker + r")"
+    )
+    content = generated.sub("", content)
 
-    return content.replace(marker, replacement)
+    flags = "".join(f'\t\t\t\t\t"{flag}",\n' for flag in REQUIRED_LDFLAGS)
+    block = ("\t\t\t\tOTHER_LDFLAGS = (\n"
+             '\t\t\t\t\t"$(inherited)",\n'
+             + flags +
+             "\t\t\t\t);\n")
+    return content.replace(marker, block + marker)
 
 
 def object_id(seed: str) -> str:
@@ -254,7 +261,7 @@ def main() -> int:
     content = rewrite_group(content, group_children)
     content = ensure_target_minimums(content)
     content = ensure_no_marketplace_condition(content)
-    content = ensure_fragmentzip_link(content)
+    content = ensure_link_flags(content)
 
     if missing_build_files:
         phase_id = sources_phase_id(content)
@@ -296,6 +303,10 @@ def main() -> int:
     for target, version in TARGET_MINIMUM_OVERRIDES.items():
         if f"IPHONEOS_DEPLOYMENT_TARGET = {version};" not in content:
             problems.append(f"target {target}: missing IPHONEOS_DEPLOYMENT_TARGET = {version}")
+
+    for flag in REQUIRED_LDFLAGS:
+        if content.count(f'"{flag}",') < 2:
+            problems.append(f"project.pbxproj: {flag} missing from the app target's OTHER_LDFLAGS")
 
     if "MARKETPLACE;" in content or '"DEBUG MARKETPLACE"' in content:
         problems.append("project.pbxproj: MARKETPLACE compilation condition is still enabled")
