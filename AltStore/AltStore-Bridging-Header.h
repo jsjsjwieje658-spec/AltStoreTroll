@@ -119,9 +119,54 @@ static inline BOOL ALTBeginInstallWithInstallCoordination(NSURL * _Nonnull fileU
 
 // Security.framework SecTask SPI (used by EntitlementReader to report which
 // entitlements the running binary actually has, instead of guessing).
+//
+// These functions are SPI: they exist in Security.framework on device and in the
+// simulator, but are not declared in public headers. We resolve them with dlsym
+// instead of declaring them as extern, because a link-time reference fails the
+// build whenever the symbol is missing from the SDK's stub library
+// ("Undefined symbols for architecture arm64: __ALTSecTaskCreateFromSelf").
 typedef struct __SecTask *ALTSecTaskRef;
 
-ALTSecTaskRef _Nullable ALTSecTaskCreateFromSelf(CFAllocatorRef _Nullable allocator);
+typedef ALTSecTaskRef _Nullable (*ALTSecTaskCreateFromSelfFunction)(CFAllocatorRef _Nullable);
+typedef CFTypeRef _Nullable (*ALTSecTaskCopyValueForEntitlementFunction)(ALTSecTaskRef _Nonnull,
+                                                                       CFStringRef _Nonnull,
+                                                                       CFErrorRef _Nullable *_Nullable);
+
+static inline void *ALTSecTaskSecurityHandle(void)
+{
+    static void *handle = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // Try the dyld shared cache path first, then the on-disk framework.
+        handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_LOCAL);
+        if (handle == NULL)
+        {
+            handle = dlopen("Security", RTLD_LAZY | RTLD_LOCAL);
+        }
+    });
+    return handle;
+}
+
+static inline ALTSecTaskRef _Nullable ALTSecTaskCreateFromSelf(CFAllocatorRef _Nullable allocator)
+{
+    void *handle = ALTSecTaskSecurityHandle();
+    if (handle == NULL) { return NULL; }
+
+    ALTSecTaskCreateFromSelfFunction function = (ALTSecTaskCreateFromSelfFunction)dlsym(handle, "SecTaskCreateFromSelf");
+    return function ? function(allocator) : NULL;
+}
+
+static inline CFTypeRef _Nullable ALTSecTaskCopyValueForEntitlement(ALTSecTaskRef _Nonnull task,
+                                                                   CFStringRef _Nonnull entitlement,
+                                                                   CFErrorRef _Nullable *_Nullable error)
+{
+    void *handle = ALTSecTaskSecurityHandle();
+    if (handle == NULL) { return NULL; }
+
+    ALTSecTaskCopyValueForEntitlementFunction function =
+        (ALTSecTaskCopyValueForEntitlementFunction)dlsym(handle, "SecTaskCopyValueForEntitlement");
+    return function ? function(task, entitlement, error) : NULL;
+}
 
 // CFRelease takes a class-constrained CFTypeRef, which Swift models as AnyObject;
 // an OpaquePointer therefore cannot be passed directly. Release it in C instead.
@@ -129,6 +174,3 @@ static inline void ALTSecTaskRelease(ALTSecTaskRef _Nonnull task)
 {
     CFRelease((CFTypeRef)task);
 }
-CFTypeRef _Nullable ALTSecTaskCopyValueForEntitlement(ALTSecTaskRef _Nonnull task,
-                                                      CFStringRef _Nonnull entitlement,
-                                                      CFErrorRef _Nullable *_Nullable error);
