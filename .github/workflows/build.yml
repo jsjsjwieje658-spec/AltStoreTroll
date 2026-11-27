@@ -1,0 +1,93 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------- fork logic
+  # Pure-Swift part of the fork (Diagnosis / Readiness / Loopback / Staging).
+  # Runs on Linux so every rule we added is executed by a real compiler.
+  forkkit-tests:
+    name: ForkKit tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: swift test
+        run: swift test --parallel
+
+  # ---------------------------------------------------------------- iOS compile
+  # Compiles the real AltStore app target (UIKit, storyboards, SPM deps,
+  # submodules) exactly as Xcode would. Signing is disabled: this job proves the
+  # code compiles, which is what a Linux sandbox cannot check.
+  ios-build:
+    name: iOS build (AltStore target)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcode-select -p
+          swift --version
+
+      - name: Static fork checks
+        run: |
+          python3 --version
+          python3 scripts/ios16-audit.py --root AltStore
+          bash scripts/verify-fork-targets.sh
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project AltStore.xcodeproj \
+            -scheme AltStore \
+            -derivedDataPath build | tail -50
+
+      - name: Build AltStore (iOS Simulator, no signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project AltStore.xcodeproj \
+            -scheme AltStore \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG \
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unavailable)|^\*\*|CompileSwift" || true
+          status=${PIPESTATUS[0]}
+          echo "xcodebuild exit status: $status"
+          exit $status
+
+      - name: Error summary
+        if: failure()
+        run: |
+          echo "===== errors ====="
+          grep -n "error:" build.log | head -80 || true
+          echo "===== last 200 lines ====="
+          tail -200 build.log || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-log
+          path: build.log
+          retention-days: 7
