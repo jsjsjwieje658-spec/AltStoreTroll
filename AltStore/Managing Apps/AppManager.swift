@@ -2274,26 +2274,35 @@ internal extension AppManager
         case let nsError as NSError where nsError.domain == CancellationError()._domain: return
         default: break
         }
-        
-        // Sanitize NSError on same thread before performing background task.
-        let sanitizedError = (error as NSError).sanitizedForSerialization()
-        
-        DatabaseManager.shared.persistentContainer.performBackgroundTask { context in
-            var app = app
-            if let managedApp = app as? NSManagedObject, let tempApp = context.object(with: managedApp.objectID) as? AppProtocol
-            {
-                app = tempApp
-            }
-            
-            do
-            {
-                _ = LoggedError(error: sanitizedError, app: app, operation: operation, context: context)
-                try context.save()
-            }
-            catch let saveError
-            {
-                print("[ALTLog] Failed to log error \(sanitizedError.domain) code \(sanitizedError.code) for \(app.bundleIdentifier):", saveError)
-            }
+
+        // The old implementation persisted a raw NSError into Core Data and showed
+        // it verbatim in the Error Log, which never answered "why". DiagnosisRecorder
+        // classifies the failure (root cause + stage + remediation + evidence) and
+        // redacts authentication material before writing.
+        DiagnosisRecorder.shared.record(error,
+                                        operation: operation.rawValue,
+                                        app: app,
+                                        stageOverride: Self.diagnosisStage(for: operation))
+    }
+
+    /// The pipeline stage is known at the call site, so pass it instead of letting
+    /// the recorder infer it from the error text.
+    static func diagnosisStage(for operation: LoggedError.Operation) -> DiagnosisStage
+    {
+        // Stage = where the operation *ends*; DiagnosisEngine then refines it with
+        // rules based on the error domain/code (e.g. ALTServerError -22410 always
+        // resolves to the installation stage with an installd root cause).
+        switch operation
+        {
+        case .install, .update, .refresh, .enableJIT:
+            return .installation
+
+        case .activate, .deactivate:
+            // Registering/revoking a device or certificate is an Apple developer
+            // portal call, so failures surface as authentication problems.
+            return .authentication
+
+        case .backup, .restore:
+            return .database
         }
     }
-}

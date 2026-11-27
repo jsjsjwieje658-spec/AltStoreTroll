@@ -25,10 +25,12 @@ extension MarketplaceKitError: @retroactive Equatable
     }
 }
 
-@Observable
-class AppTracker
+// AppLibrary is iOS 17.4+, and @Observable is iOS 17+, so for the iOS 16 profile
+// this type is both availability-gated and rewritten as an ObservableObject.
+@available(iOS 17.4, *)
+class AppTracker: ObservableObject
 {
-    fileprivate(set) var allApps: Set<AppLibrary.App> = []
+    @Published fileprivate(set) var allApps: Set<AppLibrary.App> = []
     
     private var errorsByAppID: [AppleItemID: MarketplaceKitError] = [:]
     
@@ -60,7 +62,7 @@ class AppTracker
 @available(iOS 18, *)
 struct AppTrackerView: View
 {
-    @State
+    @ObservedObject
     private(set) var tracker: AppTracker
     
     @State
@@ -76,7 +78,7 @@ struct AppTrackerView: View
             let allApps: [AppLibrary.App] = tracker.allApps.sorted(by: { $0.id < $1.id })
             ForEach(allApps) { app in
                 AppRow(app: app)
-                    .environment(tracker)
+                    .environmentObject(tracker)
             }
         }
         .onChange(of: appLibrary.installingApps) { oldValue, newValue in
@@ -97,8 +99,8 @@ private struct AppRow: View
     @State
     var app: AppLibrary.App
     
-    @Environment(AppTracker.self)
-    private var tracker
+    @EnvironmentObject
+    private var tracker: AppTracker
     
     init(app: AppLibrary.App)
     {

@@ -394,7 +394,6 @@
 		D54058B92A1D6269008CCC58 /* AppPermissionProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = D54058B82A1D6269008CCC58 /* AppPermissionProtocol.swift */; };
 		D54058BB2A1D8FE3008CCC58 /* UIColor+AltStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D54058BA2A1D8FE3008CCC58 /* UIColor+AltStore.swift */; };
 		D5409F6D2E3AA75900EE8AD1 /* InstallationError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5409F6C2E3AA74B00EE8AD1 /* InstallationError.swift */; };
-		D540E93828EE1BDE000F1B0F /* ErrorDetailsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D540E93728EE1BDE000F1B0F /* ErrorDetailsViewController.swift */; };
 		D5418F172AD740890014ABD6 /* AppScreenshotCollectionViewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5418F162AD740890014ABD6 /* AppScreenshotCollectionViewCell.swift */; };
 		D548D4D52F0F013C00CAE432 /* BlueskyAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D548D4D42F0F013C00CAE432 /* BlueskyAPI.swift */; };
 		D548D4D72F0F014800CAE432 /* BlueskyAPI+Types.swift in Sources */ = {isa = PBXBuildFile; fileRef = D548D4D62F0F014800CAE432 /* BlueskyAPI+Types.swift */; };
@@ -439,7 +438,6 @@
 		D57DF63F271E51E400677701 /* ALTAppPatcher.m in Sources */ = {isa = PBXBuildFile; fileRef = D57DF63E271E51E400677701 /* ALTAppPatcher.m */; };
 		D57F2C9126E0070200B9FA39 /* EnableJITOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57F2C9026E0070200B9FA39 /* EnableJITOperation.swift */; };
 		D57F2C9426E01BC700B9FA39 /* UIDevice+Vibration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57F2C9326E01BC700B9FA39 /* UIDevice+Vibration.swift */; };
-		D57FE84428C7DB7100216002 /* ErrorLogViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57FE84328C7DB7100216002 /* ErrorLogViewController.swift */; };
 		D58032EE2AB241D100878F5E /* AnisetteError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D58032ED2AB241D100878F5E /* AnisetteError.swift */; };
 		D58032F02AB2429D00878F5E /* ProcessInfo+Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = D58032EF2AB2429D00878F5E /* ProcessInfo+Device.swift */; };
 		D586D39B28EF58B0000E101F /* AltTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D586D39A28EF58B0000E101F /* AltTests.swift */; };
@@ -513,7 +511,6 @@
 		D5F48B4829CCF21B002B52A4 /* AltStore+Async.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F48B4729CCF21B002B52A4 /* AltStore+Async.swift */; };
 		D5F48B4C29CD0C48002B52A4 /* AsyncManaged.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F48B4929CD0B67002B52A4 /* AsyncManaged.swift */; };
 		D5F5AF2E28FDD2EC00C938F5 /* TestErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F5AF2D28FDD2EC00C938F5 /* TestErrors.swift */; };
-		D5F5AF7D28ECEA990067C736 /* ErrorDetailsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F5AF7C28ECEA990067C736 /* ErrorDetailsViewController.swift */; };
 		D5F9821D2AB900060045751F /* AppScreenshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F9821C2AB900060045751F /* AppScreenshot.swift */; };
 		D5F982212AB910180045751F /* AppScreenshotsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F982202AB910180045751F /* AppScreenshotsViewController.swift */; };
 		D5F99A1828D11DB500476A16 /* AltStore10ToAltStore11.xcmappingmodel in Sources */ = {isa = PBXBuildFile; fileRef = D5F99A1728D11DB500476A16 /* AltStore10ToAltStore11.xcmappingmodel */; };
@@ -535,6 +532,32 @@
 		D5FD4EC52A952EAD0097BEE8 /* AltWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FD4EC42A952EAD0097BEE8 /* AltWidgetBundle.swift */; };
 		D5FD4EC92A9530C00097BEE8 /* AppSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FD4EC82A9530C00097BEE8 /* AppSnapshot.swift */; };
 		D5FD4ECB2A9532960097BEE8 /* DatabaseManager+Async.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FD4ECA2A9532960097BEE8 /* DatabaseManager+Async.swift */; };
+		F04FE194FAAA58898C9D1521 /* AltContentUnavailableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */; };
+		F0DED141D00D23775B38FACF /* EmbeddedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D4E0D611D8B066B2D4D776 /* EmbeddedServer.swift */; };
+		F02AC90C4E27E562FE17254F /* LoopbackConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DFE4BA84C5E4B7AD0DF214 /* LoopbackConnection.swift */; };
+		F03ECE2D8DD6EA69A9975DD8 /* EmbeddedServerRequestHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */; };
+		F02C529A5A0D43CFC6F5589B /* LocalAppInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */; };
+		F071E18CD83757415E382B2F /* LocalAnisetteProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */; };
+		F0543EE7A8EAEFFF12BF506E /* DiagnosisRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */; };
+		F0027FC4FB8B271C2DF96DC3 /* EntitlementReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00682265760B3797A57C1E8 /* EntitlementReader.swift */; };
+		F0280430B239F2C216249ED4 /* AppReadinessEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */; };
+		F0A8C0CA67FF6C9D4F594510 /* SelfTestRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F029B6F07C93382D9AF43BD4 /* SelfTestRunner.swift */; };
+		F0EE315365C2723314D92566 /* DiagnosisLogViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AF4B648B43906A7280DCF1 /* DiagnosisLogViewController.swift */; };
+		F03250616A1DB44EAED20ED8 /* DiagnosisReportViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0508B327C51EBBA2DA29A81 /* DiagnosisReportViewController.swift */; };
+		F0443AA98CBF8E0491571C68 /* EmbeddedServerStatusViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F095C435737AFDBCE7187232 /* EmbeddedServerStatusViewController.swift */; };
+		F0303EA262D0E0D5A2B0D296 /* SettingsReadinessHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E9C5548952DAA7160914A4 /* SettingsReadinessHeaderView.swift */; };
+		F0BD009FD530D74DD10A229A /* DiagnosisModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AFF7B1C201730DBC2EACDE /* DiagnosisModels.swift */; };
+		F0E9DAED63D545A7EEDC31A9 /* DiagnosisRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D21A7AE696F57ED6FEB3D0 /* DiagnosisRules.swift */; };
+		F094624E0DB0A7158F1830D0 /* DiagnosisEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00CFA4810559195608ED62F /* DiagnosisEngine.swift */; };
+		F07370C2589F267581F98596 /* DiagnosisRedactor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B0FF99BE6061A40B8F3F6A /* DiagnosisRedactor.swift */; };
+		F0C8C961D095327B4A06483F /* DiagnosisLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F080AF6DB81C27D18771578D /* DiagnosisLogStore.swift */; };
+		F0DF0F614E26269A32A4A72B /* DiagnosisStageInference.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00F3A1A4197B83FC24C1503 /* DiagnosisStageInference.swift */; };
+		F0F2AEB72FD12A68FAAA8718 /* ReadinessModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B7E460895F95C8C909A80E /* ReadinessModels.swift */; };
+		F06A771415AB4936C4201F70 /* ReadinessEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FF654C78BBE1576E762CF7 /* ReadinessEnvironment.swift */; };
+		F0BB02848BC385EF9665C5EE /* ReadinessEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F06748CF781457FB48609D72 /* ReadinessEngine.swift */; };
+		F0755513B7AA2F982548F6CF /* SelfInstallStager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00C36527452A01AFB74A757 /* SelfInstallStager.swift */; };
+		F0EF998F96073E8CD6EF7AA3 /* LoopbackChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */; };
+		F07C0DCDEB415928389B7B6D /* AltStoreBundleIdentifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1104,7 +1127,6 @@
 		D54058B82A1D6269008CCC58 /* AppPermissionProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPermissionProtocol.swift; sourceTree = "<group>"; };
 		D54058BA2A1D8FE3008CCC58 /* UIColor+AltStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UIColor+AltStore.swift"; sourceTree = "<group>"; };
 		D5409F6C2E3AA74B00EE8AD1 /* InstallationError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallationError.swift; sourceTree = "<group>"; };
-		D540E93728EE1BDE000F1B0F /* ErrorDetailsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorDetailsViewController.swift; sourceTree = "<group>"; };
 		D5418F162AD740890014ABD6 /* AppScreenshotCollectionViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppScreenshotCollectionViewCell.swift; sourceTree = "<group>"; };
 		D548D4D42F0F013C00CAE432 /* BlueskyAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlueskyAPI.swift; sourceTree = "<group>"; };
 		D548D4D62F0F014800CAE432 /* BlueskyAPI+Types.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BlueskyAPI+Types.swift"; sourceTree = "<group>"; };
@@ -1156,7 +1178,6 @@
 		D57DF63E271E51E400677701 /* ALTAppPatcher.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ALTAppPatcher.m; sourceTree = "<group>"; };
 		D57F2C9026E0070200B9FA39 /* EnableJITOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnableJITOperation.swift; sourceTree = "<group>"; };
 		D57F2C9326E01BC700B9FA39 /* UIDevice+Vibration.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "UIDevice+Vibration.swift"; sourceTree = "<group>"; };
-		D57FE84328C7DB7100216002 /* ErrorLogViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorLogViewController.swift; sourceTree = "<group>"; };
 		D58032ED2AB241D100878F5E /* AnisetteError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnisetteError.swift; sourceTree = "<group>"; };
 		D58032EF2AB2429D00878F5E /* ProcessInfo+Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProcessInfo+Device.swift"; sourceTree = "<group>"; };
 		D581822C2A218A140087965B /* AltStore 13.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "AltStore 13.xcdatamodel"; sourceTree = "<group>"; };
@@ -1228,7 +1249,6 @@
 		D5F48B4729CCF21B002B52A4 /* AltStore+Async.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AltStore+Async.swift"; sourceTree = "<group>"; };
 		D5F48B4929CD0B67002B52A4 /* AsyncManaged.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AsyncManaged.swift; sourceTree = "<group>"; };
 		D5F5AF2D28FDD2EC00C938F5 /* TestErrors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestErrors.swift; sourceTree = "<group>"; };
-		D5F5AF7C28ECEA990067C736 /* ErrorDetailsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorDetailsViewController.swift; sourceTree = "<group>"; };
 		D5F9821C2AB900060045751F /* AppScreenshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppScreenshot.swift; sourceTree = "<group>"; };
 		D5F982202AB910180045751F /* AppScreenshotsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppScreenshotsViewController.swift; sourceTree = "<group>"; };
 		D5F99A1728D11DB500476A16 /* AltStore10ToAltStore11.xcmappingmodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcmappingmodel; path = AltStore10ToAltStore11.xcmappingmodel; sourceTree = "<group>"; };
@@ -1247,6 +1267,32 @@
 		D5FD4EC82A9530C00097BEE8 /* AppSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSnapshot.swift; sourceTree = "<group>"; };
 		D5FD4ECA2A9532960097BEE8 /* DatabaseManager+Async.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DatabaseManager+Async.swift"; sourceTree = "<group>"; };
 		FC3822AB1C4CF1D4CDF7445D /* Pods_AltServer.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AltServer.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltContentUnavailableView.swift; path = AltStore/Components/AltContentUnavailableView.swift; sourceTree = SOURCE_ROOT; };
+		F0D4E0D611D8B066B2D4D776 /* EmbeddedServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServer.swift; path = AltStore/EmbeddedServer/EmbeddedServer.swift; sourceTree = SOURCE_ROOT; };
+		F0DFE4BA84C5E4B7AD0DF214 /* LoopbackConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LoopbackConnection.swift; path = AltStore/EmbeddedServer/LoopbackConnection.swift; sourceTree = SOURCE_ROOT; };
+		F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerRequestHandler.swift; path = AltStore/EmbeddedServer/EmbeddedServerRequestHandler.swift; sourceTree = SOURCE_ROOT; };
+		F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalAppInstaller.swift; path = AltStore/EmbeddedServer/LocalAppInstaller.swift; sourceTree = SOURCE_ROOT; };
+		F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalAnisetteProvider.swift; path = AltStore/EmbeddedServer/LocalAnisetteProvider.swift; sourceTree = SOURCE_ROOT; };
+		F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisRecorder.swift; path = AltStore/Diagnostics/DiagnosisRecorder.swift; sourceTree = SOURCE_ROOT; };
+		F00682265760B3797A57C1E8 /* EntitlementReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EntitlementReader.swift; path = AltStore/Diagnostics/EntitlementReader.swift; sourceTree = SOURCE_ROOT; };
+		F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppReadinessEnvironment.swift; path = AltStore/Diagnostics/AppReadinessEnvironment.swift; sourceTree = SOURCE_ROOT; };
+		F029B6F07C93382D9AF43BD4 /* SelfTestRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SelfTestRunner.swift; path = AltStore/Diagnostics/SelfTestRunner.swift; sourceTree = SOURCE_ROOT; };
+		F0AF4B648B43906A7280DCF1 /* DiagnosisLogViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisLogViewController.swift; path = AltStore/Diagnostics/DiagnosisLogViewController.swift; sourceTree = SOURCE_ROOT; };
+		F0508B327C51EBBA2DA29A81 /* DiagnosisReportViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisReportViewController.swift; path = AltStore/Diagnostics/DiagnosisReportViewController.swift; sourceTree = SOURCE_ROOT; };
+		F095C435737AFDBCE7187232 /* EmbeddedServerStatusViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerStatusViewController.swift; path = AltStore/Diagnostics/EmbeddedServerStatusViewController.swift; sourceTree = SOURCE_ROOT; };
+		F0E9C5548952DAA7160914A4 /* SettingsReadinessHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsReadinessHeaderView.swift; path = AltStore/Diagnostics/SettingsReadinessHeaderView.swift; sourceTree = SOURCE_ROOT; };
+		F0AFF7B1C201730DBC2EACDE /* DiagnosisModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisModels.swift; path = AltStore/ForkKit/Diagnostics/DiagnosisModels.swift; sourceTree = SOURCE_ROOT; };
+		F0D21A7AE696F57ED6FEB3D0 /* DiagnosisRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisRules.swift; path = AltStore/ForkKit/Diagnostics/DiagnosisRules.swift; sourceTree = SOURCE_ROOT; };
+		F00CFA4810559195608ED62F /* DiagnosisEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisEngine.swift; path = AltStore/ForkKit/Diagnostics/DiagnosisEngine.swift; sourceTree = SOURCE_ROOT; };
+		F0B0FF99BE6061A40B8F3F6A /* DiagnosisRedactor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisRedactor.swift; path = AltStore/ForkKit/Diagnostics/DiagnosisRedactor.swift; sourceTree = SOURCE_ROOT; };
+		F080AF6DB81C27D18771578D /* DiagnosisLogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisLogStore.swift; path = AltStore/ForkKit/Diagnostics/DiagnosisLogStore.swift; sourceTree = SOURCE_ROOT; };
+		F00F3A1A4197B83FC24C1503 /* DiagnosisStageInference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosisStageInference.swift; path = AltStore/ForkKit/Diagnostics/DiagnosisStageInference.swift; sourceTree = SOURCE_ROOT; };
+		F0B7E460895F95C8C909A80E /* ReadinessModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReadinessModels.swift; path = AltStore/ForkKit/Readiness/ReadinessModels.swift; sourceTree = SOURCE_ROOT; };
+		F0FF654C78BBE1576E762CF7 /* ReadinessEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReadinessEnvironment.swift; path = AltStore/ForkKit/Readiness/ReadinessEnvironment.swift; sourceTree = SOURCE_ROOT; };
+		F06748CF781457FB48609D72 /* ReadinessEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReadinessEngine.swift; path = AltStore/ForkKit/Readiness/ReadinessEngine.swift; sourceTree = SOURCE_ROOT; };
+		F00C36527452A01AFB74A757 /* SelfInstallStager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SelfInstallStager.swift; path = AltStore/ForkKit/Support/SelfInstallStager.swift; sourceTree = SOURCE_ROOT; };
+		F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LoopbackChannel.swift; path = AltStore/ForkKit/Transport/LoopbackChannel.swift; sourceTree = SOURCE_ROOT; };
+		F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltStoreBundleIdentifier.swift; path = AltStore/ForkKit/Support/AltStoreBundleIdentifier.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1363,6 +1409,15 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		F06DB93B439396FD1551FA6F /* Fork Additions */ = {
+			isa = PBXGroup;
+			children = (
+				F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */,
+			);
+			name = Fork Additions;
+			sourceTree = "<group>";
+		};
+
 		4460E048E3AC1C9708C4FA33 /* Pods */ = {
 			isa = PBXGroup;
 			children = (
@@ -3229,7 +3284,6 @@
 				BF0241AA22F29CCD00129732 /* UserDefaults+AltServer.swift in Sources */,
 				BFECAC9424FD98BA0077C41F /* NSError+ALTServerError.m in Sources */,
 				BFAD67A325E0854500D4C4D1 /* DeveloperDiskManager.swift in Sources */,
-				D5F5AF7D28ECEA990067C736 /* ErrorDetailsViewController.swift in Sources */,
 				BFECAC9324FD98BA0077C41F /* CFNotificationName+AltStore.m in Sources */,
 				BFE48975238007CE003239E0 /* AnisetteDataManager.swift in Sources */,
 				D5DB145B28F9DC5C00A8F606 /* ALTLocalizedError.swift in Sources */,
@@ -3455,6 +3509,32 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F07C0DCDEB415928389B7B6D /* AltStoreBundleIdentifier.swift in Sources */,
+				F04FE194FAAA58898C9D1521 /* AltContentUnavailableView.swift in Sources */,
+				F0DED141D00D23775B38FACF /* EmbeddedServer.swift in Sources */,
+				F02AC90C4E27E562FE17254F /* LoopbackConnection.swift in Sources */,
+				F03ECE2D8DD6EA69A9975DD8 /* EmbeddedServerRequestHandler.swift in Sources */,
+				F02C529A5A0D43CFC6F5589B /* LocalAppInstaller.swift in Sources */,
+				F071E18CD83757415E382B2F /* LocalAnisetteProvider.swift in Sources */,
+				F0543EE7A8EAEFFF12BF506E /* DiagnosisRecorder.swift in Sources */,
+				F0027FC4FB8B271C2DF96DC3 /* EntitlementReader.swift in Sources */,
+				F0280430B239F2C216249ED4 /* AppReadinessEnvironment.swift in Sources */,
+				F0A8C0CA67FF6C9D4F594510 /* SelfTestRunner.swift in Sources */,
+				F0EE315365C2723314D92566 /* DiagnosisLogViewController.swift in Sources */,
+				F03250616A1DB44EAED20ED8 /* DiagnosisReportViewController.swift in Sources */,
+				F0443AA98CBF8E0491571C68 /* EmbeddedServerStatusViewController.swift in Sources */,
+				F0303EA262D0E0D5A2B0D296 /* SettingsReadinessHeaderView.swift in Sources */,
+				F0BD009FD530D74DD10A229A /* DiagnosisModels.swift in Sources */,
+				F0E9DAED63D545A7EEDC31A9 /* DiagnosisRules.swift in Sources */,
+				F094624E0DB0A7158F1830D0 /* DiagnosisEngine.swift in Sources */,
+				F07370C2589F267581F98596 /* DiagnosisRedactor.swift in Sources */,
+				F0C8C961D095327B4A06483F /* DiagnosisLogStore.swift in Sources */,
+				F0DF0F614E26269A32A4A72B /* DiagnosisStageInference.swift in Sources */,
+				F0F2AEB72FD12A68FAAA8718 /* ReadinessModels.swift in Sources */,
+				F06A771415AB4936C4201F70 /* ReadinessEnvironment.swift in Sources */,
+				F0BB02848BC385EF9665C5EE /* ReadinessEngine.swift in Sources */,
+				F0755513B7AA2F982548F6CF /* SelfInstallStager.swift in Sources */,
+				F0EF998F96073E8CD6EF7AA3 /* LoopbackChannel.swift in Sources */,
 				BFDB6A0F22AB2776007EA6D6 /* SendAppOperation.swift in Sources */,
 				BFDB6A0D22AAFC1A007EA6D6 /* OperationError.swift in Sources */,
 				BF74989B23621C0700CED65F /* ForwardingNavigationController.swift in Sources */,
@@ -3462,7 +3542,6 @@
 				D5409F6D2E3AA75900EE8AD1 /* InstallationError.swift in Sources */,
 				BFD2478F2284C8F900981D42 /* Button.swift in Sources */,
 				D5151BE12A90344300C96F28 /* RefreshAllAppsWidgetIntent.swift in Sources */,
-				D540E93828EE1BDE000F1B0F /* ErrorDetailsViewController.swift in Sources */,
 				D513F6162A12CE4E0061EAA1 /* SourceError.swift in Sources */,
 				BF56D2AC23DF8E170006506D /* FetchAppIDsOperation.swift in Sources */,
 				BFC1F38D22AEE3A4003AC21A /* DownloadAppOperation.swift in Sources */,
@@ -3540,7 +3619,6 @@
 				BFF0B696232242D3007A79E1 /* LicensesViewController.swift in Sources */,
 				D50A33B82EF474360020665D /* CommissionManager.swift in Sources */,
 				BFD52BD422A0800A000B7ED1 /* ServerManager.swift in Sources */,
-				D57FE84428C7DB7100216002 /* ErrorLogViewController.swift in Sources */,
 				D50107EC2ADF2E1A0069F2A1 /* AddSourceTextFieldCell.swift in Sources */,
 				D50B88732F10546400BCD79C /* FederationManager.swift in Sources */,
 				D5151BD92A8FF64300C96F28 /* RefreshAllAppsIntent.swift in Sources */,
@@ -4324,7 +4402,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 11.0;
 				MARKETING_VERSION = 2.3.12;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
@@ -4388,7 +4466,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 11.0;
 				MARKETING_VERSION = 2.3.12;
 				MTL_ENABLE_DEBUG_INFO = NO;

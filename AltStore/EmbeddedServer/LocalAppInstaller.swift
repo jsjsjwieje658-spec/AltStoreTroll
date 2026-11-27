@@ -1,0 +1,272 @@
+//
+//  LocalAppInstaller.swift
+//  AltStore (fork: embedded AltServer)
+//
+//  The on-device installation half of AltServer, ported from AltDaemonModern
+//  (AltDaemon/AppManager.swift) so it can run *inside* the AltStore process
+//  instead of in a launchd daemon:
+//
+//    * install:   LSApplicationWorkspace installApplication:withOptions: with
+//                 AllowInstallLocalProvisioned, plus the iOS 26 fallback to
+//                 InstallCoordination (LaunchServices returns unimpErr -4 there).
+//    * uninstall: LSApplicationWorkspace uninstallApplication:withOptions:.
+//    * profiles:  write/remove files in /var/MobileDevice/ProvisioningProfiles
+//                 under an NSFileCoordinator, then post
+//                 MISProvisioningProfileRemoved so iOS doesn't untrust the cert.
+//
+//  Differences from the daemon version (documented in docs/EMBEDDED_SERVER.md):
+//    * no ~6MB memory ceiling, so the .ipa never has to be streamed to a peer;
+//    * all failures are reported through DiagnosisRecorder with the stage set,
+//      which is what makes "why did the install fail" answerable;
+//    * the app must hold the platform entitlements (TrollStore build), and the
+//      entitlement check runs before the first install instead of failing deep
+//      inside installd.
+//
+
+import Foundation
+
+import AltStoreCore
+
+final class LocalAppInstaller {
+    static let shared = LocalAppInstaller()
+
+    static let profilesDirectoryURL = URL(fileURLWithPath: "/var/MobileDevice/ProvisioningProfiles", isDirectory: true)
+
+    private let installQueue = DispatchQueue(label: "io.altstore.embedded.installer", qos: .userInitiated)
+    private let profilesQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "io.altstore.embedded.profiles"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    private let fileCoordinator = NSFileCoordinator()
+
+    private init() {}
+
+    // MARK: App installation
+
+    func installApp(at fileURL: URL,
+                    bundleIdentifier: String,
+                    activeProfiles: Set<String>?,
+                    completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        self.installQueue.async {
+            // Profiles must be on disk before installd validates the signature.
+            if let activeProfiles = activeProfiles {
+                self.removeInactiveFreeProfiles(keeping: activeProfiles)
+            }
+
+            let lsApplicationWorkspace = unsafeBitCast(NSClassFromString("LSApplicationWorkspace")!, to: LSApplicationWorkspace.Type.self)
+
+            let options: [String: Any] = [
+                "CFBundleIdentifier": bundleIdentifier,
+                "AllowInstallLocalProvisioned": NSNumber(value: true)
+            ]
+
+            do {
+                try lsApplicationWorkspace.default.installApplication(fileURL, withOptions: options)
+                completionHandler(.success(()))
+            } catch {
+                let nsError = error as NSError
+                let operatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+
+                // iOS 26: -[LSApplicationWorkspace installApplication:withOptions:error:]
+                // returns unimpErr (-4). Fall back to InstallCoordination.
+                guard operatingSystemVersion.majorVersion >= 26,
+                      nsError.domain == NSOSStatusErrorDomain,
+                      nsError.code == -4 else {
+                    DiagnosisRecorder.shared.record(error,
+                                                    operation: "install",
+                                                    app: nil,
+                                                    stageOverride: .installation,
+                                                    extraEvidence: [
+                                                        DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
+                                                        DiagnosisEvidence(key: "install.ipa", value: fileURL.lastPathComponent),
+                                                        DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspace")
+                                                    ])
+                    completionHandler(.failure(error))
+                    return
+                }
+
+                var installCoordinationOptions = options
+                installCoordinationOptions["IsUserInitiated"] = NSNumber(value: true)
+                installCoordinationOptions["PackageType"] = "Developer"
+                installCoordinationOptions["SkipWatchAppInstall"] = NSNumber(value: true)
+
+                let didBeginInstall = ALTBeginInstallWithInstallCoordination(fileURL, installCoordinationOptions) { _, installError in
+                    if let installError = installError {
+                        DiagnosisRecorder.shared.record(installError,
+                                                        operation: "install",
+                                                        app: nil,
+                                                        stageOverride: .installation,
+                                                        extraEvidence: [
+                                                            DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
+                                                            DiagnosisEvidence(key: "install.api", value: "IXAppInstallCoordinator")
+                                                        ])
+                        completionHandler(.failure(installError))
+                    } else {
+                        completionHandler(.success(()))
+                    }
+                }
+
+                if !didBeginInstall {
+                    DiagnosisRecorder.shared.record(error,
+                                                    operation: "install",
+                                                    app: nil,
+                                                    stageOverride: .installation,
+                                                    extraEvidence: [
+                                                        DiagnosisEvidence(key: "install.api", value: "InstallCoordinationUnavailable")
+                                                    ])
+                    completionHandler(.failure(error))
+                }
+            }
+        }
+    }
+
+    func removeApp(forBundleIdentifier bundleIdentifier: String, completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        self.installQueue.async {
+            let lsApplicationWorkspace = unsafeBitCast(NSClassFromString("LSApplicationWorkspace")!, to: LSApplicationWorkspace.Type.self)
+            lsApplicationWorkspace.default.uninstallApplication(bundleIdentifier, withOptions: nil)
+            completionHandler(.success(()))
+        }
+    }
+
+    // MARK: Provisioning profiles
+
+    func install(_ profiles: Set<ALTProvisioningProfile>,
+                 activeProfiles: Set<String>?,
+                 completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        let intent = NSFileAccessIntent.writingIntent(with: Self.profilesDirectoryURL, options: [])
+
+        self.fileCoordinator.coordinate(with: [intent], queue: self.profilesQueue) { error in
+            do {
+                if let error = error { throw error }
+
+                try FileManager.default.createDirectory(at: intent.url,
+                                                        withIntermediateDirectories: true,
+                                                        attributes: nil)
+
+                let installingBundleIDs = Set(profiles.map { $0.bundleIdentifier })
+                let profileURLs = try FileManager.default.contentsOfDirectory(at: intent.url,
+                                                                             includingPropertiesForKeys: nil,
+                                                                             options: [])
+
+                for fileURL in profileURLs {
+                    // Memory-mapped to keep peak memory low, exactly like the daemon.
+                    guard let profile = try? ALTProvisioningProfile(url: fileURL, options: [.mappedIfSafe]) else { continue }
+
+                    if installingBundleIDs.contains(profile.bundleIdentifier)
+                        || (activeProfiles?.contains(profile.bundleIdentifier) == false && profile.isFreeProvisioningProfile) {
+                        try FileManager.default.removeItem(at: fileURL)
+                    }
+                }
+
+                for profile in profiles {
+                    let destinationURL = Self.profilesDirectoryURL.appendingPathComponent(profile.uuid.uuidString.lowercased())
+                    try profile.data.write(to: destinationURL, options: .atomic)
+                }
+
+                completionHandler(.success(()))
+            } catch {
+                DiagnosisRecorder.shared.record(error,
+                                                operation: "installProfiles",
+                                                app: nil,
+                                                stageOverride: .provisioningProfile,
+                                                extraEvidence: [
+                                                    DiagnosisEvidence(key: "profiles.directory", value: Self.profilesDirectoryURL.path),
+                                                    DiagnosisEvidence(key: "profiles.count", value: "\(profiles.count)")
+                                                ])
+                completionHandler(.failure(error))
+            }
+
+            // Notify the system so it does not treat the developer certificate as untrusted.
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 CFNotificationName("MISProvisioningProfileRemoved" as CFString),
+                                                 nil, nil, true)
+        }
+    }
+
+    func removeProvisioningProfiles(forBundleIdentifiers bundleIdentifiers: Set<String>,
+                                    completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        let intent = NSFileAccessIntent.writingIntent(with: Self.profilesDirectoryURL, options: [])
+
+        self.fileCoordinator.coordinate(with: [intent], queue: self.profilesQueue) { error in
+            do {
+                if let error = error { throw error }
+
+                let profileURLs = try FileManager.default.contentsOfDirectory(at: intent.url,
+                                                                             includingPropertiesForKeys: nil,
+                                                                             options: [])
+
+                for fileURL in profileURLs {
+                    guard let profile = ALTProvisioningProfile(url: fileURL) else { continue }
+                    if bundleIdentifiers.contains(profile.bundleIdentifier) {
+                        try FileManager.default.removeItem(at: fileURL)
+                    }
+                }
+
+                completionHandler(.success(()))
+            } catch {
+                DiagnosisRecorder.shared.record(error,
+                                                operation: "removeProfiles",
+                                                app: nil,
+                                                stageOverride: .provisioningProfile)
+                completionHandler(.failure(error))
+            }
+
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 CFNotificationName("MISProvisioningProfileRemoved" as CFString),
+                                                 nil, nil, true)
+        }
+    }
+
+    /// Removes free-provisioning profiles that are no longer active so the
+    /// 3-app limit is respected. Runs synchronously on the install queue.
+    private func removeInactiveFreeProfiles(keeping activeProfiles: Set<String>) {
+        guard let profileURLs = try? FileManager.default.contentsOfDirectory(at: Self.profilesDirectoryURL,
+                                                                            includingPropertiesForKeys: nil,
+                                                                            options: []) else { return }
+
+        for fileURL in profileURLs {
+            guard let profile = try? ALTProvisioningProfile(url: fileURL, options: [.mappedIfSafe]) else { continue }
+            guard profile.isFreeProvisioningProfile, !activeProfiles.contains(profile.bundleIdentifier) else { continue }
+
+            do {
+                try FileManager.default.removeItem(at: fileURL)
+            } catch {
+                // Not fatal: stale profiles only matter when the active-slot limit is hit.
+                DiagnosisRecorder.shared.record(error,
+                                                operation: "pruneProfiles",
+                                                app: nil,
+                                                stageOverride: .provisioningProfile)
+            }
+        }
+    }
+
+    // MARK: Probing (used by the Settings self-test)
+
+    /// Verifies that the app can actually reach the installer, without installing anything.
+    /// Returns nil when the probe cannot be performed on this iOS version.
+    func probeInstallationAPI() -> Bool {
+        guard NSClassFromString("LSApplicationWorkspace") != nil else { return false }
+
+        let lsApplicationWorkspace = unsafeBitCast(NSClassFromString("LSApplicationWorkspace")!, to: LSApplicationWorkspace.Type.self)
+        // `default` is the only symbol we touch; a nil class would have failed above.
+        return lsApplicationWorkspace.default != nil
+    }
+
+    /// Writes and removes a probe file in the profiles directory.
+    func probeProfilesDirectoryWritability() -> Bool {
+        let probeURL = Self.profilesDirectoryURL.appendingPathComponent(".altstore-write-probe")
+
+        do {
+            try FileManager.default.createDirectory(at: Self.profilesDirectoryURL, withIntermediateDirectories: true, attributes: nil)
+            try Data([0x00]).write(to: probeURL, options: .atomic)
+            try FileManager.default.removeItem(at: probeURL)
+            return true
+        } catch {
+            return false
+        }
+    }
+}

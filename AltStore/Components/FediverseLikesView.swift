@@ -99,11 +99,15 @@ struct FediverseLikesView: View
         .overlay {
             if let error
             {
-                ContentUnavailableView("Could Not Load Likes", systemImage: "heart", description: Text(error.localizedDescription))
+                AltContentUnavailableView(title: NSLocalizedString("Could Not Load Likes", comment: ""),
+                                          systemImage: "heart",
+                                          message: error.localizedDescription)
             }
             else if let accounts, accounts.isEmpty
             {
-                ContentUnavailableView("No Likes Yet", systemImage: "heart")
+                AltContentUnavailableView(title: NSLocalizedString("No Likes Yet", comment: ""),
+                                          systemImage: "heart",
+                                          message: nil)
             }
         }
     }

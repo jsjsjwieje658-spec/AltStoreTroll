@@ -1696,7 +1696,10 @@ private extension MyAppsViewController
                         }
                         
                         // Also update installed apps as fallback.
-                        await AppMarketplace.shared.update()
+                        if #available(iOS 17.4, *)
+                        {
+                            await AppMarketplace.shared.update()
+                        }
                     }
                     catch let error as AppManager.FetchSourcesError
                     {

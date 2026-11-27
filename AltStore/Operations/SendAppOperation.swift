@@ -81,10 +81,12 @@ private extension SendAppOperation
             
             var request = PrepareAppRequest(udid: udid, contentSize: appData.count)
             
-            if connection.server.connectionType == .local
+            // Both the AltDaemon XPC service and the in-process server read the
+            // .ipa straight from the file system: the daemon because of its ~6MB
+            // memory cap (iOS 13.5+), the embedded server because streaming bytes
+            // to itself would be pure overhead.
+            if connection.server.connectionType == .local || connection.server.connectionType == .embedded
             {
-                // Background daemons have low memory limit (~6MB as of 13.5),
-                // so send just the file URL rather than the app data itself.
                 request.fileURL = fileURL
             }
             
@@ -94,7 +96,7 @@ private extension SendAppOperation
                 case .failure(let error): completionHandler(.failure(error))
                 case .success:
                     
-                    if connection.server.connectionType == .local
+                    if connection.server.connectionType == .local || connection.server.connectionType == .embedded
                     {
                         // Sent file URL, so don't need to send any more.
                         completionHandler(.success(()))

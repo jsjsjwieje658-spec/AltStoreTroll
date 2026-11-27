@@ -1,0 +1,258 @@
+//
+//  DiagnosisRecorder.swift
+//  AltStore (fork: embedded AltServer + diagnosis logging)
+//
+//  Single entry point for every failure in the app. It replaces the old
+//  "LoggedError in Core Data + flat Error Log list" mechanism:
+//
+//      error  →  FailureInput  →  DiagnosisEngine (root cause + remediation)
+//             →  DiagnosisLogStore (redacted JSONL, capped)
+//
+//  AppManager.log(_:operation:app:) keeps its signature so the ~30 call sites do
+//  not change; only the destination does.
+//
+
+import Foundation
+import os.log
+
+import AltStoreCore
+
+final class DiagnosisRecorder {
+    static let shared = DiagnosisRecorder()
+
+    /// Posted after a report is stored so the Settings header / log screen can refresh.
+    static let didRecordReportNotification = Notification.Name("io.altstore.DiagnosisRecorder.didRecordReport")
+
+    private let engine = DiagnosisEngine()
+    private let store: DiagnosisLogStore
+    private let queue = DispatchQueue(label: "io.altstore.diagnosisRecorder", qos: .utility)
+
+    private let log = OSLog(subsystem: "io.altstore.AltStore", category: "Diagnosis")
+
+    private init() {
+        self.store = DiagnosisLogStore(fileURL: Self.defaultLogURL)
+    }
+
+    static var defaultLogURL: URL {
+        let baseURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return baseURL
+            .appendingPathComponent("Diagnosis", isDirectory: true)
+            .appendingPathComponent("reports.jsonl")
+    }
+
+    // MARK: Recording
+
+    /// Records a failure with full context. Safe to call from any thread.
+    @discardableResult
+    func record(_ error: Error,
+                operation: String?,
+                app: AppProtocol?,
+                stageOverride: DiagnosisStage? = nil,
+                extraEvidence: [DiagnosisEvidence] = []) -> DiagnosisReport {
+        let input = Self.makeFailureInput(from: error,
+                                          operation: operation,
+                                          app: app,
+                                          stageOverride: stageOverride)
+        let environmentCauses = Self.environmentCauses()
+        let evidence = Self.makeEvidence(extra: extraEvidence)
+
+        let report = self.engine.diagnose(input,
+                                          evidence: evidence,
+                                          environmentCauses: environmentCauses)
+
+        self.persist(report)
+        return report
+    }
+
+    /// Records a non-error milestone (server start/stop, self-test results) so the
+    /// timeline in the log explains what the app was doing around a failure.
+    @discardableResult
+    func recordEvent(_ message: String,
+                     stage: DiagnosisStage,
+                     evidence: [DiagnosisEvidence] = []) -> DiagnosisReport {
+        let cause = DiagnosisCause(id: "event",
+                                   title: message,
+                                   explanation: message,
+                                   remediation: [],
+                                   severity: .info,
+                                   stage: stage)
+        let report = DiagnosisReport(stage: stage,
+                                     domain: "io.altstore.Diagnosis.Event",
+                                     code: 0,
+                                     ruleID: "event.\(stage.rawValue)",
+                                     summary: message,
+                                     rootCause: cause,
+                                     contributingCauses: [],
+                                     evidence: Self.makeEvidence(extra: evidence),
+                                     rawDescription: message)
+        self.persist(report)
+        return report
+    }
+
+    // MARK: Reading
+
+    func reports() -> [DiagnosisReport] {
+        self.store.loadAll().sorted { $0.date > $1.date }
+    }
+
+    func recentReports(limit: Int) -> [DiagnosisReport] {
+        Array(self.reports().prefix(limit))
+    }
+
+    var reportCount: Int {
+        self.store.loadAll().count
+    }
+
+    func clear() {
+        self.store.clear()
+        NotificationCenter.default.post(name: Self.didRecordReportNotification, object: self)
+    }
+
+    func exportText() -> String {
+        let reports = self.reports()
+        guard !reports.isEmpty else { return "No diagnosis reports recorded." }
+        return reports.map { $0.textRepresentation() }.joined(separator: "\n\n" + String(repeating: "-", count: 60) + "\n\n")
+    }
+
+    // MARK: Private
+
+    private func persist(_ report: DiagnosisReport) {
+        os_log("Diagnosis: %{public}@", log: self.log, type: .error, report.summary)
+
+        self.queue.async {
+            do {
+                _ = try self.store.append(report)
+            } catch {
+                os_log("Failed to persist diagnosis report: %{public}@", log: self.log, type: .error, error.localizedDescription)
+            }
+
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didRecordReportNotification, object: self)
+            }
+        }
+    }
+
+    static func makeFailureInput(from error: Error,
+                                 operation: String?,
+                                 app: AppProtocol?,
+                                 stageOverride: DiagnosisStage?) -> FailureInput {
+        let nsError = error as NSError
+
+        // An ALTServerError wrapping another error is normal in this codebase;
+        // unwrap it so the rules see the real domain/code.
+        if let serverError = error as? ALTServerError,
+           serverError.code == .underlyingError,
+           let underlyingError = serverError.underlyingError {
+            let underlying = underlyingError as NSError
+            return FailureInput(domain: underlying.domain,
+                                code: underlying.code,
+                                localizedDescription: underlying.localizedDescription,
+                                failureReason: underlying.localizedFailureReason,
+                                underlyingErrors: Self.flatten(underlying),
+                                userInfo: DiagnosisRedactor.redact(userInfo: underlying.userInfo),
+                                stage: stageOverride ?? DiagnosisStageInference.infer(from: underlying.domain,
+                                                                                       code: underlying.code,
+                                                                                       text: underlying.localizedDescription),
+                                operation: operation,
+                                appName: app?.name,
+                                appBundleIdentifier: app?.bundleIdentifier,
+                                serverErrorCode: serverError.code.rawValue)
+        }
+
+        let stage = stageOverride ?? DiagnosisStageInference.infer(from: nsError.domain,
+                                                                    code: nsError.code,
+                                                                    text: nsError.localizedDescription + " " + (nsError.localizedFailureReason ?? ""))
+
+        return FailureInput(domain: nsError.domain,
+                            code: nsError.code,
+                            localizedDescription: nsError.localizedDescription,
+                            failureReason: nsError.localizedFailureReason,
+                            underlyingErrors: Self.flatten(nsError),
+                            userInfo: DiagnosisRedactor.redact(userInfo: nsError.userInfo),
+                            stage: stage,
+                            operation: operation,
+                            appName: app?.name,
+                            appBundleIdentifier: app?.bundleIdentifier,
+                            serverErrorCode: (error as? ALTServerError)?.code.rawValue)
+    }
+
+    /// Flattens NSUnderlyingErrorKey / NSMultipleUnderlyingErrorsKey into a list.
+    static func flatten(_ error: NSError, depth: Int = 0) -> [DiagnosisUnderlyingError] {
+        guard depth < 4 else { return [] }
+
+        var result: [DiagnosisUnderlyingError] = []
+
+        if let underlyingErrors = error.userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] {
+            for underlyingError in underlyingErrors {
+                result.append(DiagnosisUnderlyingError(domain: underlyingError.domain,
+                                                       code: underlyingError.code,
+                                                       localizedDescription: underlyingError.localizedDescription))
+                result.append(contentsOf: flatten(underlyingError, depth: depth + 1))
+            }
+        }
+
+        if let underlyingError = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            result.append(DiagnosisUnderlyingError(domain: underlyingError.domain,
+                                                   code: underlyingError.code,
+                                                   localizedDescription: underlyingError.localizedDescription))
+            result.append(contentsOf: flatten(underlyingError, depth: depth + 1))
+        }
+
+        return result
+    }
+
+    /// Environment evidence that is cheap enough to collect on every failure.
+    static func makeEvidence(extra: [DiagnosisEvidence] = []) -> [DiagnosisEvidence] {
+        var evidence: [DiagnosisEvidence] = []
+
+        evidence.append(DiagnosisEvidence(key: "ios.version", value: ProcessInfo.processInfo.operatingSystemVersionString))
+        evidence.append(DiagnosisEvidence(key: "altstore.version", value: Bundle.main.object(forInfoDictionaryKey: "ALTVersion") as? String ?? "unknown"))
+        evidence.append(DiagnosisEvidence(key: "embeddedServer.state", value: EmbeddedServer.shared.state.lifecycle.rawValue))
+        evidence.append(DiagnosisEvidence(key: "embeddedServer.connections", value: "\(EmbeddedServer.shared.numberOfActiveConnections)"))
+        evidence.append(DiagnosisEvidence(key: "anisette.result", value: LocalAnisetteProvider.shared.lastResult.rawValue))
+        evidence.append(DiagnosisEvidence(key: "entitlements.platform-application", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.platformApplication) ? "present" : "absent"))
+        evidence.append(DiagnosisEvidence(key: "entitlements.no-sandbox", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox) ? "present" : "absent"))
+        evidence.append(DiagnosisEvidence(key: "entitlements.mobileinstall", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.mobileInstallSPI) ? "present" : "absent"))
+        evidence.append(DiagnosisEvidence(key: "profiles.directory", value: LocalAppInstaller.profilesDirectoryURL.path))
+        evidence.append(contentsOf: extra)
+
+        return evidence
+    }
+
+    /// Causes derived from the environment rather than from the error itself.
+    /// These turn "install failed with EPERM" into "install failed because the
+    /// build lost no-sandbox", which is the whole point of this layer.
+    static func environmentCauses() -> [DiagnosisCause] {
+        var causes: [DiagnosisCause] = []
+
+        if !EntitlementReader.hasEntitlement(ReadinessEntitlements.platformApplication) {
+            causes.append(DiagnosisCause(id: "env.platform-application",
+                                         title: "platform-application entitlement missing",
+                                         explanation: "This build was not signed with platform-application, so installd and LaunchServices reject on-device installs.",
+                                         remediation: ["Install this build through TrollStore with the fork's entitlements."],
+                                         severity: .critical,
+                                         stage: .environment))
+        }
+
+        if !EntitlementReader.hasEntitlement(ReadinessEntitlements.mobileInstallSPI) {
+            causes.append(DiagnosisCause(id: "env.mobileinstall-spi",
+                                         title: "mobileinstall SPI entitlement missing",
+                                         explanation: "Installing with AllowInstallLocalProvisioned requires com.apple.private.mobileinstall.allowedSPI.",
+                                         remediation: ["Use the entitlements file shipped in this fork."],
+                                         severity: .critical,
+                                         stage: .environment))
+        }
+
+        if !EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox) {
+            causes.append(DiagnosisCause(id: "env.no-sandbox",
+                                         title: "no-sandbox entitlement missing",
+                                         explanation: "Provisioning profiles live outside the app container; the sandbox denies that write without no-sandbox.",
+                                         remediation: ["Sign with com.apple.private.security.no-sandbox (TrollStore build)."],
+                                         severity: .warning,
+                                         stage: .environment))
+        }
+
+        return causes
+    }
+}

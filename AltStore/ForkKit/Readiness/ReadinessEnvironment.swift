@@ -1,0 +1,141 @@
+//
+//  Readiness/ReadinessEnvironment.swift
+//  AltStore (fork: embedded AltServer)
+//
+//  Snapshot of the device/app state the readiness checks are allowed to look at.
+//  The app adapter (AltStore/Diagnostics/AppReadinessEnvironment.swift) builds it
+//  from real APIs; tests build it by hand. The checks themselves stay pure.
+//
+
+import Foundation
+
+public enum EmbeddedServerLifecycleState: String, Codable, Sendable {
+    case stopped
+    case starting
+    case listening
+    case failed
+
+    public var localizedTitle: String {
+        switch self {
+        case .stopped: return "Stopped"
+        case .starting: return "Starting"
+        case .listening: return "Running"
+        case .failed: return "Failed"
+        }
+    }
+}
+
+public enum AnisetteProbeResult: String, Codable, Sendable {
+    case unknown
+    case succeeded
+    case authKitUnavailable
+    case missingEntitlement
+    case failed
+
+    public var localizedTitle: String {
+        switch self {
+        case .unknown: return "Not tested"
+        case .succeeded: return "Working"
+        case .authKitUnavailable: return "AuthKit unavailable"
+        case .missingEntitlement: return "Missing entitlement"
+        case .failed: return "Failed"
+        }
+    }
+}
+
+public struct ReadinessEnvironment: Sendable {
+    /// Entitlements of the running binary, keyed by entitlement name.
+    public var entitlements: [String: String]
+    public var osVersion: String
+    public var isTrollStoreInstalled: Bool
+    public var isJailbroken: Bool
+
+    public var embeddedServerState: EmbeddedServerLifecycleState
+    public var embeddedServerLastError: String?
+    public var embeddedServerActiveConnections: Int
+
+    /// nil = the probe has not run yet.
+    public var installSPIProbePassed: Bool?
+    public var installCoordinationProbePassed: Bool?
+    public var profilesDirectoryPath: String
+    public var profilesDirectoryWritable: Bool
+
+    public var anisetteLastResult: AnisetteProbeResult
+    public var anisetteLastError: String?
+
+    public var deviceUDID: String?
+    public var deviceUDIDMatchesHardware: Bool
+
+    public var appleIDEmail: String?
+    public var sessionExpirationDate: Date?
+    /// True when AltStore holds a signing certificate + serial in the keychain.
+    public var hasSigningIdentity: Bool
+    /// Soonest provisioning-profile expiration across installed apps.
+    public var earliestAppExpirationDate: Date?
+
+    public var activeAppSlotsUsed: Int
+    public var activeAppSlotsLimit: Int?
+
+    public var freeDiskBytes: Int64
+    public var isBackgroundRefreshEnabled: Bool
+
+    public init(entitlements: [String: String] = [:],
+                osVersion: String = "",
+                isTrollStoreInstalled: Bool = false,
+                isJailbroken: Bool = false,
+                embeddedServerState: EmbeddedServerLifecycleState = .stopped,
+                embeddedServerLastError: String? = nil,
+                embeddedServerActiveConnections: Int = 0,
+                installSPIProbePassed: Bool? = nil,
+                installCoordinationProbePassed: Bool? = nil,
+                profilesDirectoryPath: String = "/var/MobileDevice/ProvisioningProfiles",
+                profilesDirectoryWritable: Bool = false,
+                anisetteLastResult: AnisetteProbeResult = .unknown,
+                anisetteLastError: String? = nil,
+                deviceUDID: String? = nil,
+                deviceUDIDMatchesHardware: Bool = true,
+                appleIDEmail: String? = nil,
+                sessionExpirationDate: Date? = nil,
+                hasSigningIdentity: Bool = false,
+                earliestAppExpirationDate: Date? = nil,
+                activeAppSlotsUsed: Int = 0,
+                activeAppSlotsLimit: Int? = nil,
+                freeDiskBytes: Int64 = 0,
+                isBackgroundRefreshEnabled: Bool = true) {
+        self.entitlements = entitlements
+        self.osVersion = osVersion
+        self.isTrollStoreInstalled = isTrollStoreInstalled
+        self.isJailbroken = isJailbroken
+        self.embeddedServerState = embeddedServerState
+        self.embeddedServerLastError = embeddedServerLastError
+        self.embeddedServerActiveConnections = embeddedServerActiveConnections
+        self.installSPIProbePassed = installSPIProbePassed
+        self.installCoordinationProbePassed = installCoordinationProbePassed
+        self.profilesDirectoryPath = profilesDirectoryPath
+        self.profilesDirectoryWritable = profilesDirectoryWritable
+        self.anisetteLastResult = anisetteLastResult
+        self.anisetteLastError = anisetteLastError
+        self.deviceUDID = deviceUDID
+        self.deviceUDIDMatchesHardware = deviceUDIDMatchesHardware
+        self.appleIDEmail = appleIDEmail
+        self.sessionExpirationDate = sessionExpirationDate
+        self.hasSigningIdentity = hasSigningIdentity
+        self.earliestAppExpirationDate = earliestAppExpirationDate
+        self.activeAppSlotsUsed = activeAppSlotsUsed
+        self.activeAppSlotsLimit = activeAppSlotsLimit
+        self.freeDiskBytes = freeDiskBytes
+        self.isBackgroundRefreshEnabled = isBackgroundRefreshEnabled
+    }
+}
+
+public enum ReadinessEntitlements {
+    public static let platformApplication = "platform-application"
+    public static let mobileInstallSPI = "com.apple.private.mobileinstall.allowedSPI"
+    public static let installCoordination = "com.apple.private.InstallCoordination.allowed"
+    public static let noSandbox = "com.apple.private.security.no-sandbox"
+    public static let authKitClient = "com.apple.authkit.client.private"
+    public static let getTaskAllow = "get-task-allow"
+
+    /// SPI names installd must allow for a local install/refresh.
+    public static let requiredSPIs = ["Install", "Uninstall", "InstallLocalProvisioned"]
+}

@@ -1,0 +1,675 @@
+//
+//  DiagnosisRules.swift
+//  AltStore (fork: embedded AltServer + diagnosis logging)
+//
+//  A deterministic rule table. Every rule maps a concrete (domain, code, text)
+//  failure to a root cause with remediation steps.
+//
+//  Sources for the codes used here:
+//  * AltServerErrorDomain codes: Shared/Categories/NSError+ALTServerError.h in this repo.
+//  * `unimpErr` (-4) from LaunchServices on iOS 26 and the InstallCoordination
+//    fallback: AltDaemon/AppManager.swift + AltDaemon/AltDaemon-Bridging-Header.h
+//    in ichitaso/AltDaemonModern (the fork this feature is modelled on).
+//  * Apple service codes (-22410, -45061, -80046, 1100) and the GSA platform
+//    check: RELEASE_NOTES_1.2.4.md of AltDaemonModern.
+//  * MIInstaller / IX error domains are matched on their documented
+//    `LegacyErrorString` / description text instead of guessing numeric codes.
+//
+
+import Foundation
+
+public struct DiagnosisResolution: Equatable, Sendable {
+    public var ruleID: String
+    public var rootCause: DiagnosisCause
+    public var contributingCauses: [DiagnosisCause]
+    public var stageOverride: DiagnosisStage?
+
+    public init(ruleID: String,
+                rootCause: DiagnosisCause,
+                contributingCauses: [DiagnosisCause] = [],
+                stageOverride: DiagnosisStage? = nil) {
+        self.ruleID = ruleID
+        self.rootCause = rootCause
+        self.contributingCauses = contributingCauses
+        self.stageOverride = stageOverride
+    }
+}
+
+public enum DiagnosisRules {
+    // MARK: Domains
+
+    public static let altServerErrorDomain = "AltServerErrorDomain"
+    public static let altServerInstallationErrorDomain = "AltServerInstallationErrorDomain"
+    public static let altServerConnectionErrorDomain = "AltServerConnectionErrorDomain"
+    public static let cocoaErrorDomain = "NSCocoaErrorDomain"
+    public static let urlErrorDomain = "NSURLErrorDomain"
+    public static let posixErrorDomain = "NSPOSIXErrorDomain"
+    public static let osStatusErrorDomain = "NSOSStatusErrorDomain"
+    public static let miInstallerErrorDomain = "MIInstallerErrorDomain"
+    public static let ixErrorDomain = "IXErrorDomain"
+
+    // MARK: Public entry point
+
+    /// Resolves the failure to a cause chain. Never returns nil: unknown
+    /// failures fall back to a rule that still carries the whole error chain.
+    public static func resolve(_ input: FailureInput) -> DiagnosisResolution {
+        if let resolution = resolveAltServerError(input) { return resolution }
+        if let resolution = resolveAppleServiceError(input) { return resolution }
+        if let resolution = resolveInstallationError(input) { return resolution }
+        if let resolution = resolveFileSystemAndPermissionError(input) { return resolution }
+        if let resolution = resolveNetworkError(input) { return resolution }
+        if let resolution = resolveTransportError(input) { return resolution }
+        return fallback(input)
+    }
+
+    // MARK: AltServerError
+
+    private static func resolveAltServerError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == altServerErrorDomain else { return nil }
+
+        // -1 (underlyingError) is a wrapper: diagnose the wrapped error instead.
+        if input.code == -1, let underlying = input.underlyingErrors.first {
+            var nested = input
+            nested.domain = underlying.domain
+            nested.code = underlying.code
+            nested.localizedDescription = underlying.localizedDescription
+            nested.underlyingErrors = Array(input.underlyingErrors.dropFirst())
+            nested.serverErrorCode = nil
+            var resolution = resolve(nested)
+            resolution.contributingCauses.append(cause(
+                id: "altserver.wrapped",
+                title: "AltServer reported an underlying error",
+                explanation: "The server layer wrapped \(underlying.domain) \(underlying.code); the wrapped error is the real failure.",
+                remediation: [],
+                severity: .info,
+                stage: .transport
+            ))
+            return resolution
+        }
+
+        let code = input.serverErrorCode ?? input.code
+        switch code {
+        case 1: // connectionFailed
+            return DiagnosisResolution(ruleID: "altserver.connectionFailed", rootCause: cause(
+                id: "altserver.connectionFailed",
+                title: "No AltServer connection (embedded server not running or unreachable)",
+                explanation: "AltStore could not open a connection to a server. With the embedded AltServer this means the in-app server is stopped, was suspended, or the app was launched from a path where the loopback listener could not start.",
+                remediation: [
+                    "Keep AltStore in the foreground while installing; the embedded server stops when the app is backgrounded.",
+                    "Open Settings → Server Status and confirm the embedded server shows Running.",
+                    "If you also run AltServer on a computer, make sure both are reachable and retry."
+                ],
+                severity: .error,
+                stage: .transport
+            ))
+
+        case 2: // lostConnection
+            return DiagnosisResolution(ruleID: "altserver.lostConnection", rootCause: cause(
+                id: "altserver.lostConnection",
+                title: "Connection to the embedded server dropped mid-request",
+                explanation: "The loopback connection was closed before the response arrived. This happens when the app is suspended during an install, or when the server side crashed while handling the request.",
+                remediation: [
+                    "Retry while the app stays in the foreground.",
+                    "If it repeats for one specific app, export the diagnosis report: the evidence section records which pipeline stage the server reached."
+                ],
+                severity: .error,
+                stage: .transport
+            ))
+
+        case 3: // deviceNotFound
+            return DiagnosisResolution(ruleID: "altserver.deviceNotFound", rootCause: cause(
+                id: "altserver.deviceNotFound",
+                title: "The server could not find the target device",
+                explanation: "The server resolved no device for the request. On a local server this is almost always a missing or stale ALTDeviceID.",
+                remediation: [
+                    "Run Settings → Server Status → Self-test to verify the device identifier is present and matches this device.",
+                    "Reinstall the app with your own ALTDeviceID if the self-test reports a mismatch."
+                ],
+                severity: .error,
+                stage: .environment
+            ))
+
+        case 4: // deviceWriteFailed
+            return DiagnosisResolution(ruleID: "altserver.deviceWriteFailed", rootCause: cause(
+                id: "altserver.deviceWriteFailed",
+                title: "Writing to the device failed",
+                explanation: "The server could not write the installation payload to the device.",
+                remediation: ["Check free storage in Settings → Server Status, then retry."],
+                severity: .error,
+                stage: .installation
+            ))
+
+        case 5: // invalidRequest
+            return DiagnosisResolution(ruleID: "altserver.invalidRequest", rootCause: cause(
+                id: "altserver.invalidRequest",
+                title: "Invalid request payload",
+                explanation: "The request was rejected before work started, usually a missing file URL or a malformed begin-installation message.",
+                remediation: [
+                    "Retry the operation; if it persists, the staged .ipa may be missing or empty.",
+                    "Export the diagnosis report — the evidence lists the staged file path and size."
+                ],
+                severity: .error,
+                stage: .transport
+            ))
+
+        case 6: // invalidResponse
+            return DiagnosisResolution(ruleID: "altserver.invalidResponse", rootCause: cause(
+                id: "altserver.invalidResponse",
+                title: "The server returned a malformed response",
+                explanation: "The response could not be decoded. This is a protocol mismatch, not a user error.",
+                remediation: ["Reinstall this build of AltStore; if it persists, report it with the exported diagnosis report."],
+                severity: .critical,
+                stage: .transport
+            ))
+
+        case 7: // invalidApp
+            return DiagnosisResolution(ruleID: "altserver.invalidApp", rootCause: cause(
+                id: "altserver.invalidApp",
+                title: "The .ipa is not a valid application bundle",
+                explanation: "The archive is missing Info.plist, Payload/, or a readable executable.",
+                remediation: ["Re-download the app from its source and retry."],
+                severity: .error,
+                stage: .verification
+            ))
+
+        case 8: // installationFailed
+            return DiagnosisResolution(ruleID: "altserver.installationFailed", rootCause: cause(
+                id: "altserver.installationFailed",
+                title: "installd rejected the installation",
+                explanation: "The install was handed to the system installer and refused. The underlying error in this report carries installd's own reason.",
+                remediation: [
+                    "Look at the underlying MIInstallerErrorDomain entry: it names the rejected entitlement or missing profile.",
+                    "Run Settings → Server Status → Self-test to confirm the mobileinstall SPI entitlement is present."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+
+        case 9: // maximumFreeAppLimitReached
+            return DiagnosisResolution(ruleID: "altserver.maximumFreeAppLimit", rootCause: cause(
+                id: "altserver.maximumFreeAppLimit",
+                title: "Free-developer app limit reached (3 active apps)",
+                explanation: "A free Apple ID can only keep three apps active at once.",
+                remediation: ["Deactivate an app in My Apps, then retry."],
+                severity: .warning,
+                stage: .installation
+            ))
+
+        case 10: // unsupportediOSVersion
+            return DiagnosisResolution(ruleID: "altserver.unsupportedOS", rootCause: cause(
+                id: "altserver.unsupportedOS",
+                title: "Unsupported iOS version for this request",
+                explanation: "The server refused because the OS version is outside the supported range.",
+                remediation: ["Update AltStore to a build that supports this iOS version."],
+                severity: .error,
+                stage: .environment
+            ))
+
+        case 11: // unknownRequest
+            return DiagnosisResolution(ruleID: "altserver.unknownRequest", rootCause: cause(
+                id: "altserver.unknownRequest",
+                title: "The server does not implement this request",
+                explanation: "The embedded server intentionally does not implement this operation (for example JIT / developer-disk requests, which belong to AltJIT).",
+                remediation: [
+                    "Enable JIT through AltJIT if that is what you were trying to do.",
+                    "Otherwise export the diagnosis report; an unimplemented request is a bug in the fork."
+                ],
+                severity: .warning,
+                stage: .transport
+            ))
+
+        case 12: // unknownResponse
+            return DiagnosisResolution(ruleID: "altserver.unknownResponse", rootCause: cause(
+                id: "altserver.unknownResponse",
+                title: "Unexpected response type",
+                explanation: "The server replied with a message this build does not understand.",
+                remediation: ["Reinstall this build of AltStore and retry."],
+                severity: .critical,
+                stage: .transport
+            ))
+
+        case 13: // invalidAnisetteData
+            return DiagnosisResolution(ruleID: "altserver.invalidAnisette", rootCause: cause(
+                id: "altserver.invalidAnisette",
+                title: "Anisette data was rejected",
+                explanation: "Apple's identity headers were missing or internally inconsistent, so the request could not be signed for Apple.",
+                remediation: [
+                    "Run Settings → Server Status → Self-test to check the AuthKit anisette path.",
+                    "Make sure the app is signed with com.apple.authkit.client.private (TrollStore install with this fork's entitlements)."
+                ],
+                severity: .error,
+                stage: .anisette
+            ))
+
+        case 14: // pluginNotFound
+            return DiagnosisResolution(ruleID: "altserver.pluginNotFound", rootCause: cause(
+                id: "altserver.pluginNotFound",
+                title: "AltServer plugin missing",
+                explanation: "A required helper plugin was not found.",
+                remediation: ["Reinstall AltStore."],
+                severity: .warning,
+                stage: .environment
+            ))
+
+        case 15: // profileNotFound
+            return DiagnosisResolution(ruleID: "altserver.profileNotFound", rootCause: cause(
+                id: "altserver.profileNotFound",
+                title: "Provisioning profile for this app is missing on the device",
+                explanation: "installd only accepts a locally provisioned build when the matching profile is present in /var/MobileDevice/ProvisioningProfiles. The embedded server could not find it.",
+                remediation: [
+                    "Retry the install so the embedded server can write the profile again.",
+                    "Confirm Settings → Server Status shows the provisioning-profile directory as writable (it requires the no-sandbox entitlement)."
+                ],
+                severity: .error,
+                stage: .provisioningProfile
+            ))
+
+        case 16: // appDeletionFailed
+            return DiagnosisResolution(ruleID: "altserver.appDeletionFailed", rootCause: cause(
+                id: "altserver.appDeletionFailed",
+                title: "Uninstall failed",
+                explanation: "LaunchServices refused to remove the app, usually because it is still installing or the bundle ID is wrong.",
+                remediation: ["Wait for any running install to finish, then retry."],
+                severity: .error,
+                stage: .installation
+            ))
+
+        case 100: // requestedAppNotRunning
+            return DiagnosisResolution(ruleID: "altserver.appNotRunning", rootCause: cause(
+                id: "altserver.appNotRunning",
+                title: "The target app is not running",
+                explanation: "This operation requires the target process to be alive (JIT-style attach).",
+                remediation: ["Launch the target app, keep it in the foreground, retry."],
+                severity: .warning,
+                stage: .installation
+            ))
+
+        case 101: // incompatibleDeveloperDisk
+            return DiagnosisResolution(ruleID: "altserver.developerDisk", rootCause: cause(
+                id: "altserver.developerDisk",
+                title: "Incompatible developer disk image",
+                explanation: "A developer disk image is required and the mounted one does not match this iOS version.",
+                remediation: ["Let AltJIT/AltServer mount a matching disk image."],
+                severity: .error,
+                stage: .environment
+            ))
+
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Apple services (GSA / developer services / anisette)
+
+    private static func resolveAppleServiceError(_ input: FailureInput) -> DiagnosisResolution? {
+        // Apple service codes are surfaced either as raw NSNumber codes or as
+        // codes embedded in GSA JSON, so match on both numeric code and text.
+        func matches(_ value: Int) -> Bool { input.code == value || input.searchableText.contains("\(value)") }
+
+        if matches(-22410) {
+            return DiagnosisResolution(ruleID: "apple.gsa.platformMismatch", rootCause: cause(
+                id: "apple.gsa.platformMismatch",
+                title: "Apple rejected the sign-in because the anisette identity did not match the client platform (-22410)",
+                explanation: "GSA refuses SRP authentication when the platform in X-MMe-Client-Info differs from the platform of the ADI that produced the anisette data. On a device this means the anisette path handed out data produced for another platform.",
+                remediation: [
+                    "Use the on-device (AuthKit) anisette path: Settings → Server Status must show anisette Ready.",
+                    "Do not mix a Mac/Android anisette provider with an iPhone client-info string.",
+                    "Sign out and back in only after the anisette self-test passes."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+        }
+
+        if matches(-45061) {
+            return DiagnosisResolution(ruleID: "apple.anisette.reprovision", rootCause: cause(
+                id: "apple.anisette.reprovision",
+                title: "Anisette identity needs reprovisioning (-45061)",
+                explanation: "Apple invalidated the stored anisette provisioning blob (adi.pb), so identity headers are no longer accepted.",
+                remediation: [
+                    "Clear the stored anisette identity from Server Status, then retry sign-in.",
+                    "If it repeats immediately, the identity is being reused by another install on this device."
+                ],
+                severity: .warning,
+                stage: .anisette
+            ))
+        }
+
+        if matches(-80046) {
+            return DiagnosisResolution(ruleID: "apple.appToken.refused", rootCause: cause(
+                id: "apple.appToken.refused",
+                title: "Xcode app token refused for an iOS identity (-80046)",
+                explanation: "Apple only issues the Xcode app token to a Mac identity. Requesting it with the device's own client-info always fails.",
+                remediation: ["Keep the Mac identity for the app-token request only; this build already does that — report the failure with a diagnosis export."],
+                severity: .error,
+                stage: .authentication
+            ))
+        }
+
+        if matches(1100) {
+            return DiagnosisResolution(ruleID: "apple.developerServices.identity", rootCause: cause(
+                id: "apple.developerServices.identity",
+                title: "developer.apple.com rejected the session identity (1100)",
+                explanation: "The developer-services request used a client identity different from the one that authenticated.",
+                remediation: ["Retry; if it persists the anisette/authentication pair is inconsistent — export the report."],
+                severity: .error,
+                stage: .authentication
+            ))
+        }
+
+        if input.httpStatusCode == 429 {
+            return DiagnosisResolution(ruleID: "apple.http.429", rootCause: cause(
+                id: "apple.http.429",
+                title: "Apple rate-limited the request (HTTP 429)",
+                explanation: "Apple throttles repeated sign-in/refresh attempts from the same identity.",
+                remediation: ["Wait a few minutes before retrying; avoid repeated Refresh All."],
+                severity: .warning,
+                stage: .authentication
+            ))
+        }
+
+        if input.httpStatusCode == 503 {
+            return DiagnosisResolution(ruleID: "apple.http.503", rootCause: cause(
+                id: "apple.http.503",
+                title: "Apple's edge returned HTTP 503",
+                explanation: "GSA answers 503 for some client-info strings (for example macOS;) and during Apple-side incidents.",
+                remediation: ["Retry later; if it always fails, the client-info string is wrong for this anisette identity."],
+                severity: .warning,
+                stage: .authentication
+            ))
+        }
+
+        if input.code == 503 || input.httpStatusCode == 503 {
+            return nil
+        }
+
+        return nil
+    }
+
+    // MARK: Installation (installd / InstallCoordination)
+
+    private static func resolveInstallationError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+
+        // LaunchServices' legacy installer returns unimpErr (-4) on iOS 26; the
+        // embedded server must fall back to InstallCoordination.
+        if input.domain == osStatusErrorDomain && input.code == -4 {
+            return DiagnosisResolution(ruleID: "install.launchServices.unimplemented", rootCause: cause(
+                id: "install.launchServices.unimplemented",
+                title: "LaunchServices installation API is unavailable on this iOS version (unimpErr -4)",
+                explanation: "On iOS 26 -[LSApplicationWorkspace installApplication:withOptions:error:] returns unimpErr. The embedded server must use the InstallCoordination path (IXAppInstallCoordinator + MIInstallOptions) instead.",
+                remediation: [
+                    "This build falls back automatically; seeing this as the root cause means the fallback was also refused.",
+                    "Check that com.apple.private.InstallCoordination.allowed is present in Server Status."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
+
+        if input.domain == miInstallerErrorDomain {
+            if text.localizedCaseInsensitiveContains("ApplicationVerificationFailed")
+                || text.localizedCaseInsensitiveContains("not signed with a valid certificate")
+                || text.localizedCaseInsensitiveContains("code signature") {
+                return DiagnosisResolution(ruleID: "install.signatureRejected", rootCause: cause(
+                    id: "install.signatureRejected",
+                    title: "installd rejected the code signature",
+                    explanation: "The resigned app's signature or the embedded profile did not match what installd accepts. Typical causes: signature made with a different certificate than the installed profile, or the profile expired.",
+                    remediation: [
+                        "Refresh the app so a fresh profile is written, then retry.",
+                        "Confirm the certificate used for signing is the one from your Apple ID team (Settings → Account)."
+                    ],
+                    severity: .error,
+                    stage: .installation
+                ), contributingCauses: [cause(
+                    id: "install.signatureRejected.evidence",
+                    title: "installd detail",
+                    explanation: text,
+                    remediation: [],
+                    severity: .info,
+                    stage: .installation
+                )])
+            }
+
+            if text.localizedCaseInsensitiveContains("MismatchedApplicationIdentifierEntitlement") {
+                return DiagnosisResolution(ruleID: "install.bundleIDMismatch", rootCause: cause(
+                    id: "install.bundleIDMismatch",
+                    title: "The app's application-identifier does not match its bundle ID",
+                    explanation: "The resigned binary declares an application-identifier entitlement for a different bundle ID than the one being installed. This happens when a bundle ID was reused from another team's prefix.",
+                    remediation: ["Refresh the app inside AltStore so it is re-signed with the current team prefix."],
+                    severity: .error,
+                    stage: .installation
+                ))
+            }
+
+            if text.localizedCaseInsensitiveContains("ProfileNotFound")
+                || text.localizedCaseInsensitiveContains("provisioning profile")
+                || text.localizedCaseInsensitiveContains("no valid provisioning profile") {
+                let resolution = DiagnosisResolution(ruleID: "install.profileMissing", rootCause: cause(
+                    id: "install.profileMissing",
+                    title: "No matching provisioning profile on the device",
+                    explanation: "installd requires the profile to be present under /var/MobileDevice/ProvisioningProfiles before a local-provisioned install is allowed.",
+                    remediation: [
+                        "Retry the install so the embedded server writes the profile.",
+                        "Verify the profile directory is writable (Server Status) — this needs the no-sandbox entitlement."
+                    ],
+                    severity: .error,
+                    stage: .provisioningProfile
+                ))
+                return resolution
+            }
+
+            if text.localizedCaseInsensitiveContains("Insufficient space")
+                || text.localizedCaseInsensitiveContains("ENOSPC")
+                || text.localizedCaseInsensitiveContains("not enough disk") {
+                return DiagnosisResolution(ruleID: "install.outOfSpace", rootCause: cause(
+                    id: "install.outOfSpace",
+                    title: "Not enough free storage to install",
+                    explanation: "installd needs roughly the extracted size of the .ipa plus headroom.",
+                    remediation: ["Free up storage and retry; Server Status reports free space."],
+                    severity: .error,
+                    stage: .installation
+                ))
+            }
+
+            if text.localizedCaseInsensitiveContains("DeviceOSVersionTooLow") {
+                return DiagnosisResolution(ruleID: "install.osTooLow", rootCause: cause(
+                    id: "install.osTooLow",
+                    title: "The app requires a newer iOS version",
+                    explanation: "The app's MinimumOSVersion is higher than this device's iOS version.",
+                    remediation: ["Install an older build of the app that supports this iOS version."],
+                    severity: .error,
+                    stage: .installation
+                ))
+            }
+
+            // Unknown MIInstaller error: keep installd's own text as the cause body.
+            return DiagnosisResolution(ruleID: "install.miInstaller.generic", rootCause: cause(
+                id: "install.miInstaller.generic",
+                title: "installd returned an unclassified installation error",
+                explanation: text,
+                remediation: ["Export the diagnosis report; the MIInstaller description above is installd's own reason."],
+                severity: .error,
+                stage: .installation
+            ))
+        }
+
+        if input.domain == ixErrorDomain {
+            return DiagnosisResolution(ruleID: "install.coordination", rootCause: cause(
+                id: "install.coordination",
+                title: "InstallCoordination refused the install",
+                explanation: "The IX coordinator rejected the request (options object, persona, or coordinator type).",
+                remediation: [
+                    "Confirm the InstallCoordination entitlement is present.",
+                    "Retry; if it repeats, export the report — the evidence records which coordinator entry point was used."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
+
+        return nil
+    }
+
+    // MARK: Filesystem / permissions
+
+    private static func resolveFileSystemAndPermissionError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+        let isPermission = (input.domain == posixErrorDomain && (input.code == 1 || input.code == 13))
+            || (input.domain == cocoaErrorDomain && [513, 257, 642].contains(input.code))
+            || text.localizedCaseInsensitiveContains("operation not permitted")
+            || text.localizedCaseInsensitiveContains("permission denied")
+
+        if isPermission {
+            return DiagnosisResolution(ruleID: "fs.permissionDenied", rootCause: cause(
+                id: "fs.permissionDenied",
+                title: "The app is not allowed to touch the file it needs (sandbox / entitlement)",
+                explanation: "The embedded server writes outside its container (provisioning profiles) and installs through private SPI. Without platform-application + no-sandbox + mobileinstall entitlements, the sandbox denies these operations with EPERM/EACCES.",
+                remediation: [
+                    "Reinstall AltStore with the TrollStore entitlements shipped in this fork.",
+                    "Check Settings → Server Status: the Entitlements section lists every missing key."
+                ],
+                severity: .critical,
+                stage: .environment
+            ))
+        }
+
+        if input.domain == posixErrorDomain && input.code == 2 {
+            return DiagnosisResolution(ruleID: "fs.notFound", rootCause: cause(
+                id: "fs.notFound",
+                title: "A required file or directory does not exist",
+                explanation: "The path the server expected was removed or never created (staged .ipa, profiles directory, or app bundle).",
+                remediation: ["Retry the operation; the evidence section records the exact path."],
+                severity: .error,
+                stage: .environment
+            ))
+        }
+
+        if (input.domain == posixErrorDomain && input.code == 28)
+            || (input.domain == cocoaErrorDomain && input.code == 640) {
+            return DiagnosisResolution(ruleID: "fs.outOfSpace", rootCause: cause(
+                id: "fs.outOfSpace",
+                title: "The disk is full",
+                explanation: "Writing the staged .ipa or the installed bundle ran out of space.",
+                remediation: ["Free up storage and retry."],
+                severity: .error,
+                stage: .environment
+            ))
+        }
+
+        return nil
+    }
+
+    // MARK: Network
+
+    private static func resolveNetworkError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == urlErrorDomain else { return nil }
+
+        switch input.code {
+        case -1009:
+            return DiagnosisResolution(ruleID: "network.offline", rootCause: cause(
+                id: "network.offline",
+                title: "The device is offline",
+                explanation: "AltStore needs Apple's servers to authenticate, sign, and fetch profiles.",
+                remediation: ["Connect to Wi-Fi or cellular and retry."],
+                severity: .warning,
+                stage: .authentication,
+                isTransient: true
+            ))
+        case -1001:
+            return DiagnosisResolution(ruleID: "network.timeout", rootCause: cause(
+                id: "network.timeout",
+                title: "Request to Apple timed out",
+                explanation: "The connection was established but no response arrived in time.",
+                remediation: ["Retry; on slow networks the resign + profile fetch can exceed the timeout."],
+                severity: .warning,
+                stage: .authentication,
+                isTransient: true
+            ))
+        case -1200, -1202, -9802:
+            return DiagnosisResolution(ruleID: "network.tls", rootCause: cause(
+                id: "network.tls",
+                title: "TLS handshake with Apple failed",
+                explanation: "Certificate validation failed — either a broken system clock, a proxy intercepting traffic, or a tampered trust store.",
+                remediation: [
+                    "Set the date/time automatically and retry.",
+                    "Disable any MITM proxy or VPN that terminates TLS."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+        case -1004:
+            return DiagnosisResolution(ruleID: "network.connectFailed", rootCause: cause(
+                id: "network.connectFailed",
+                title: "Could not connect to Apple's servers",
+                explanation: "DNS resolved but the TCP connection was refused or reset.",
+                remediation: ["Retry, or switch networks."],
+                severity: .warning,
+                stage: .authentication,
+                isTransient: true
+            ))
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Transport (XPC / loopback)
+
+    private static func resolveTransportError(_ input: FailureInput) -> DiagnosisResolution? {
+        if input.domain == cocoaErrorDomain && input.code == 4097 {
+            return DiagnosisResolution(ruleID: "transport.xpcInterrupted", rootCause: cause(
+                id: "transport.xpcInterrupted",
+                title: "Connection interrupted",
+                explanation: "The loopback server endpoint was torn down while the client waited.",
+                remediation: ["Retry with AltStore in the foreground."],
+                severity: .error,
+                stage: .transport,
+                isTransient: true
+            ))
+        }
+
+        if input.domain == cocoaErrorDomain && input.code == 4099 {
+            return DiagnosisResolution(ruleID: "transport.xpcInvalid", rootCause: cause(
+                id: "transport.xpcInvalid",
+                title: "Connection invalidated",
+                explanation: "The endpoint no longer exists (server stopped, app suspended, or handler crashed).",
+                remediation: ["Open Server Status and start the embedded server again, then retry."],
+                severity: .error,
+                stage: .transport
+            ))
+        }
+
+        return nil
+    }
+
+    // MARK: Fallback
+
+    private static func fallback(_ input: FailureInput) -> DiagnosisResolution {
+        DiagnosisResolution(ruleID: "unknown.fallback", rootCause: cause(
+            id: "unknown.fallback",
+            title: "Unclassified failure",
+            explanation: "No rule matched this error. The original description, failure reason and the full underlying chain are preserved below so the failure can still be located.",
+            remediation: ["Export the diagnosis report and attach it to a bug report."],
+            severity: .error,
+            stage: input.stage
+        ))
+    }
+
+    // MARK: Helpers
+
+    private static func cause(id: String,
+                              title: String,
+                              explanation: String,
+                              remediation: [String],
+                              severity: DiagnosisSeverity,
+                              stage: DiagnosisStage,
+                              isTransient: Bool = false) -> DiagnosisCause {
+        DiagnosisCause(id: id,
+                       title: title,
+                       explanation: explanation,
+                       remediation: remediation,
+                       severity: severity,
+                       stage: stage,
+                       isTransient: isTransient)
+    }
+}

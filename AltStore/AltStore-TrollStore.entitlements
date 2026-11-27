@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- ===================================================================
+	     AltStore-TrollStore.entitlements
+	     ===================================================================
+	     Entitlements for the *TrollStore* distribution of the fork, where the
+	     embedded AltServer lives inside the AltStore process instead of a
+	     separate launchd daemon.
+
+	     TrollStore installs an app with platform privileges (it signs with an
+	     ldid fake signature and, for persistence, uses a CoreTrust bypass). The
+	     keys below are therefore a union of:
+	       * AltDaemon/AltDaemon.entitlements  (from AltDaemonModern) — the
+	         mobileinstall / InstallCoordination / AuthKit privileges that made
+	         daemon-side installs work, and
+	       * AltStore/AltStore.entitlements    (from upstream) — app groups and
+	         keychain sharing that the app itself relies on to find its own
+	         installed copy.
+
+	     Everything here is verified at runtime by
+	     AltStore/Diagnostics/EntitlementReader.swift and reported in
+	     Settings → Diagnosis. If a key is missing (e.g. the app was signed by a
+	     normal free developer account instead of TrollStore) the server refuses
+	     to start with a diagnosis instead of failing later with -22410.
+	     =================================================================== -->
+
+	<key>application-identifier</key>
+	<string>io.altstore.AltStore</string>
+
+	<key>com.apple.developer.team-identifier</key>
+	<string>6XVY5G3U44</string>
+
+	<key>get-task-allow</key>
+	<true/>
+
+	<!-- Required by TrollStore: makes the process a "platform" application, which
+	     is what allows the private mobileinstall SPI to be honoured at all. -->
+	<key>platform-application</key>
+	<true/>
+
+	<!-- Run outside the default data container. Needed to read the staging
+	     directory and the shared provisioning-profile directory. -->
+	<key>com.apple.private.security.no-container</key>
+	<true/>
+	<key>com.apple.private.security.container-required</key>
+	<false/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+	<key>com.apple.private.security.storage.MobileInstallation</key>
+	<true/>
+
+	<!-- Install / remove apps from inside our own process (LSApplicationWorkspace). -->
+	<key>com.apple.private.mobileinstall.allowedSPI</key>
+	<array>
+		<string>Install</string>
+		<string>Uninstall</string>
+		<string>InstallForLaunchServices</string>
+		<string>UninstallForLaunchServices</string>
+		<string>InstallLocalProvisioned</string>
+		<string>Lookup</string>
+		<string>CopyInstalledAppsCache</string>
+		<string>RemoveProfile</string>
+		<string>InstallProvisioningProfile</string>
+	</array>
+
+	<!-- iOS 26 fallback path: IXAppInstallCoordinator via InstallCoordination. -->
+	<key>com.apple.private.InstallCoordination.allowed</key>
+	<true/>
+
+	<!-- Provisioning-profile install/removal (Free-account limit handling). -->
+	<key>com.apple.private.managedprofile.allow</key>
+	<true/>
+	<key>com.apple.private.profile.allow-installation</key>
+	<true/>
+
+	<!-- On-device anisette via AuthKit (LocalAnisetteProvider). -->
+	<key>com.apple.authkit.client.private</key>
+	<true/>
+	<key>com.apple.private.associated-domains</key>
+	<true/>
+
+	<!-- Install over cellular / while locked: the server is not a UI app when the
+	     installation completes, and installing otherwise fails with -22410. -->
+	<key>com.apple.private.security.storage.external-volumes</key>
+	<true/>
+	<key>com.apple.private.MobileGestalt.AllowedProtectedKeys</key>
+	<array>
+		<string>UniqueDeviceID</string>
+	</array>
+
+	<!-- Keeps the signing certificate readable across AltStore self-updates. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>io.altstore.AltStore</string>
+		<string>$(AppIdentifierPrefix)io.altstore.AltStore</string>
+	</array>
+
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.io.altstore.AltStore</string>
+	</array>
+
+	<key>com.apple.developer.icloud-container-environment</key>
+	<string>Production</string>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.io.altstore.AltStore.Sources</string>
+		<string>iCloud.io.altstore.AltStore.Mastodon</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+</dict>
+</plist>

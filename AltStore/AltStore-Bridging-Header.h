@@ -6,3 +6,122 @@
 #import "ALTAppPatcher.h"
 
 #include "fragmentzip.h"
+
+// ---------------------------------------------------------------------------
+// Embedded AltServer support (fork)
+//
+// The embedded server installs already-signed apps from inside the app, exactly
+// like AltDaemon does from its launchd job. The declarations below mirror
+// AltDaemon/AltDaemon-Bridging-Header.h from AltDaemonModern so the iOS 26
+// fallback path is byte-for-byte the same logic that is known to work there.
+// ---------------------------------------------------------------------------
+
+#import <Foundation/Foundation.h>
+#import <dlfcn.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+// LaunchServices (private). Any app may *reference* the class; calling it only
+// works when the process holds the mobileinstall entitlement.
+NS_ASSUME_NONNULL_BEGIN
+
+@interface LSApplicationWorkspace : NSObject
+
+@property (class, readonly) LSApplicationWorkspace *defaultWorkspace;
+
+- (BOOL)installApplication:(NSURL *)fileURL withOptions:(nullable NSDictionary<NSString *, id> *)options error:(NSError *_Nullable *)error;
+- (BOOL)uninstallApplication:(NSString *)bundleIdentifier withOptions:(nullable NSDictionary *)options;
+
+@end
+
+NS_ASSUME_NONNULL_END
+
+typedef void (^ALTInstallCoordinationCompletion)(id _Nullable identity, NSError *_Nullable error);
+
+// MIInstallOptions is private API, so describe only the initializer we use and
+// resolve the class at runtime. This avoids a hard link against MobileInstallation
+// while still giving ARC the correct Objective-C ownership semantics.
+@protocol ALTMIInstallOptionsRuntime <NSObject>
+- (instancetype _Nonnull)initWithLegacyOptionsDictionary:(NSDictionary<NSString *, id> * _Nonnull)dictionary;
+@end
+
+// On iOS 26, -[LSApplicationWorkspace installApplication:withOptions:error:]
+// returns unimpErr (-4). This is the runtime fallback used by AltDaemonModern
+// (AltDaemon/AltDaemon-Bridging-Header.h); the comments below are copied from
+// there because the reasons documented in that file are the reasons this code
+// exists at all.
+static inline BOOL ALTBeginInstallWithInstallCoordination(NSURL * _Nonnull fileURL,
+                                                          NSDictionary<NSString *, id> * _Nonnull options,
+                                                          ALTInstallCoordinationCompletion _Nonnull completion)
+{
+    static void *installCoordinationHandle = NULL;
+    static void *mobileInstallationHandle = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        installCoordinationHandle = dlopen("/System/Library/PrivateFrameworks/InstallCoordination.framework/InstallCoordination",
+                                           RTLD_LAZY | RTLD_LOCAL);
+        mobileInstallationHandle = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation",
+                                          RTLD_LAZY | RTLD_LOCAL);
+    });
+
+    if (installCoordinationHandle == NULL || mobileInstallationHandle == NULL)
+    {
+        return NO;
+    }
+
+    Class coordinatorClass = objc_getClass("IXAppInstallCoordinator");
+    Class installOptionsClass = objc_getClass("MIInstallOptions");
+    SEL selector = sel_registerName("_beginInstallForURL:forPersonaUniqueString:consumeSource:options:progressBlock:completionWithIdentity:");
+    SEL optionsInitializer = sel_registerName("initWithLegacyOptionsDictionary:");
+    if (coordinatorClass == Nil || installOptionsClass == Nil ||
+        ![(id)coordinatorClass respondsToSelector:selector] ||
+        ![installOptionsClass instancesRespondToSelector:optionsInitializer])
+    {
+        return NO;
+    }
+
+    typedef void (*ALTBeginInstallFunction)(id, SEL, NSURL *, NSString *_Nullable, BOOL, id, id _Nullable, ALTInstallCoordinationCompletion);
+    @try
+    {
+        // The private iOS 26 entry point expects MIInstallOptions, not the legacy
+        // NSDictionary accepted by LSApplicationWorkspace. Passing the dictionary
+        // directly causes an asynchronous unrecognized-selector exception.
+        id<ALTMIInstallOptionsRuntime> allocatedOptions = (id<ALTMIInstallOptionsRuntime>)[installOptionsClass alloc];
+        id installOptions = [allocatedOptions initWithLegacyOptionsDictionary:options];
+        if (installOptions == nil)
+        {
+            NSDictionary *userInfo = @{
+                NSLocalizedDescriptionKey: @"The installation options could not be created.",
+            };
+            completion(nil, [NSError errorWithDomain:@"io.altstore.embedded.InstallCoordination"
+                                                 code:2
+                                             userInfo:userInfo]);
+            return YES;
+        }
+
+        // AltStore owns the temporary .ipa, so ask InstallCoordination to copy it
+        // instead of consuming (deleting) the source asynchronously.
+        ((ALTBeginInstallFunction)objc_msgSend)(coordinatorClass, selector, fileURL, nil, NO, installOptions, nil, completion);
+    }
+    @catch (NSException *exception)
+    {
+        NSDictionary *userInfo = @{
+            NSLocalizedDescriptionKey: @"The installation service raised an exception.",
+            NSLocalizedFailureReasonErrorKey: exception.reason ?: exception.name,
+        };
+        completion(nil, [NSError errorWithDomain:@"io.altstore.embedded.InstallCoordination"
+                                             code:1
+                                         userInfo:userInfo]);
+    }
+
+    return YES;
+}
+
+// Security.framework SecTask SPI (used by EntitlementReader to report which
+// entitlements the running binary actually has, instead of guessing).
+typedef struct __SecTask *ALTSecTaskRef;
+
+ALTSecTaskRef _Nullable ALTSecTaskCreateFromSelf(CFAllocatorRef _Nullable allocator);
+CFTypeRef _Nullable ALTSecTaskCopyValueForEntitlement(ALTSecTaskRef _Nonnull task,
+                                                      CFStringRef _Nonnull entitlement,
+                                                      CFErrorRef _Nullable *_Nullable error);

@@ -10,6 +10,10 @@ import Foundation
 
 import MarketplaceKit
 
+// AppleItemID is a MarketplaceKit type (iOS 17.4+). This DTO is only used by the
+// marketplace flow, so annotate it instead of dragging the whole file out of the
+// iOS 16 build.
+@available(iOS 17.4, *)
 public struct PendingAppInstall: Codable
 {
     public var appleItemID: AppleItemID

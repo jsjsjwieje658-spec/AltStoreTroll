@@ -85,6 +85,8 @@ extension ServerManager
             switch server.connectionType
             {
             case .local: self.connectToLocalServer(server, completion: finish(_:))
+            case .embedded:
+                EmbeddedServer.connect(finish(_:))
             case .wired:
                 guard let incomingConnectionsSemaphore = self.incomingConnectionsSemaphore else { return finish(.failure(ALTServerError(.connectionFailed))) }
                 
@@ -95,7 +97,7 @@ extension ServerManager
                 switch server.connectionType
                 {
                 case .wired: CFNotificationCenterPostNotification(notificationCenter, .wiredServerConnectionStartRequest, nil, nil, true)
-                case .local, .wireless: break
+                case .local, .wireless, .embedded: break
                 }
                 
                 _ = incomingConnectionsSemaphore.wait(timeout: .now() + 10.0)

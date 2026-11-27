@@ -1,0 +1,47 @@
+{
+  "": {
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/master.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/AltStoreBundleIdentifierTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/AltStoreBundleIdentifierTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/AltStoreBundleIdentifierTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/AltStoreBundleIdentifierTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/AltStoreBundleIdentifierTests.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/DiagnosisLogStoreTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisLogStoreTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisLogStoreTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisLogStoreTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisLogStoreTests.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/DiagnosisStageInferenceTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisStageInferenceTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisStageInferenceTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisStageInferenceTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisStageInferenceTests.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/DiagnosisTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/DiagnosisTests.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/LoopbackChannelTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/LoopbackChannelTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/LoopbackChannelTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/LoopbackChannelTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/LoopbackChannelTests.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/ReadinessEngineTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/ReadinessEngineTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/ReadinessEngineTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/ReadinessEngineTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/ReadinessEngineTests.swiftdeps"
+  },
+  "/home/user/AltStoreTroll/Tests/ForkKitTests/SelfInstallStagerTests.swift": {
+    "dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/SelfInstallStagerTests.d",
+    "object": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/SelfInstallStagerTests.swift.o",
+    "swiftmodule": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/SelfInstallStagerTests~partial.swiftmodule",
+    "swift-dependencies": "/home/user/AltStoreTroll/.build/x86_64-unknown-linux-gnu/debug/AltStoreForkKitTests.build/SelfInstallStagerTests.swiftdeps"
+  }
+}

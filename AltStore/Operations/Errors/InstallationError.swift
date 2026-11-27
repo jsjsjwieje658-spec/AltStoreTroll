@@ -9,6 +9,7 @@
 import Foundation
 import MarketplaceKit
 
+@available(iOS 17.4, *)
 struct InstallationError: CustomNSError
 {
     let error: MarketplaceKitError

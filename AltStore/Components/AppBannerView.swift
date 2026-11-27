@@ -316,7 +316,17 @@ extension AppBannerView
                     else if let amount = storeApp.pledgeAmount, let currencyCode = storeApp.pledgeCurrency, !storeApp.prefersCustomPledge, #available(iOS 15, *)
                     {
                         let countryCode: String
-                        if currencyCode.uppercased() == "USD" && AppMarketplace.shared.catalogRegion?.uppercased() == "BR"
+                        let isBrazilianCatalog: Bool
+                        if #available(iOS 17.4, *)
+                        {
+                            isBrazilianCatalog = (currencyCode.uppercased() == "USD" && AppMarketplace.shared.catalogRegion?.uppercased() == "BR")
+                        }
+                        else
+                        {
+                            isBrazilianCatalog = false
+                        }
+
+                        if isBrazilianCatalog
                         {
                             // Append "US" before price for Brazilian users to clarify this isn't Brazilian real ($).
                             countryCode = "US"

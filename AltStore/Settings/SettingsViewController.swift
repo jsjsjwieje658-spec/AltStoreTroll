@@ -115,6 +115,16 @@ class SettingsViewController: UITableViewController
         
         NotificationCenter.default.addObserver(self, selector: #selector(SettingsViewController.openPatreonSettings(_:)), name: AppDelegate.openPatreonSettingsDeepLinkNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(SettingsViewController.openErrorLog(_:)), name: ToastView.openErrorLogNotification, object: nil)
+
+        // Embedded AltServer status card (see Diagnostics/SettingsReadinessHeaderView.swift).
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(SettingsViewController.refreshReadinessHeader),
+                                               name: EmbeddedServer.stateDidChangeNotification,
+                                               object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(SettingsViewController.refreshReadinessHeader),
+                                               name: DiagnosisRecorder.didRecordReportNotification,
+                                               object: nil)
     }
     
     override func viewDidLoad()
@@ -162,6 +172,8 @@ class SettingsViewController: UITableViewController
         }
         
         self.tableView.contentInset.bottom = 20
+
+        self.installReadinessHeader()
         
         self.update()
         
@@ -209,6 +221,13 @@ class SettingsViewController: UITableViewController
         }
     }
     
+    override func viewDidLayoutSubviews()
+    {
+        super.viewDidLayoutSubviews()
+
+        self.layoutReadinessHeader()
+    }
+
     override func viewWillAppear(_ animated: Bool)
     {
         super.viewWillAppear(animated)
@@ -1008,5 +1027,56 @@ extension SettingsViewController: INUIAddVoiceShortcutViewControllerDelegate
         }
         
         controller.dismiss(animated: true, completion: nil)
+    }
+}
+
+
+// MARK: - Embedded server readiness card
+
+private extension SettingsViewController
+{
+    var readinessHeaderView: SettingsReadinessHeaderView? {
+        return self.tableView.tableHeaderView as? SettingsReadinessHeaderView
+    }
+
+    /// Adds the "can this AltStore install apps right now?" card at the top of Settings.
+    /// Done in code (not the storyboard) so the settings scene keeps working unchanged.
+    func installReadinessHeader()
+    {
+        guard self.readinessHeaderView == nil else {
+            self.refreshReadinessHeader()
+            return
+        }
+
+        let headerView = SettingsReadinessHeaderView(frame: CGRect(x: 0, y: 0, width: self.tableView.bounds.width, height: 88))
+        self.tableView.tableHeaderView = headerView
+        self.refreshReadinessHeader()
+    }
+
+    @objc func refreshReadinessHeader()
+    {
+        guard let headerView = self.readinessHeaderView else { return }
+
+        let report = ReadinessEngine().evaluate(AppReadinessEnvironment.make())
+        headerView.update(with: report)
+        self.layoutReadinessHeader()
+    }
+
+    func layoutReadinessHeader()
+    {
+        guard let headerView = self.readinessHeaderView else { return }
+
+        let width = self.tableView.bounds.width
+        guard width > 0 else { return }
+
+        let height = headerView.fittingHeight(forWidth: width)
+        guard abs(headerView.frame.height - height) > 0.5 else { return }
+
+        var frame = headerView.frame
+        frame.size.height = height
+        headerView.frame = frame
+
+        // Re-assigning is the supported way to make UITableView pick up a new header height.
+        self.tableView.tableHeaderView = headerView
     }
 }

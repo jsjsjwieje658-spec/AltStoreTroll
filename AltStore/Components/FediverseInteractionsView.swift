@@ -14,8 +14,10 @@ import AltStoreCore
 
 import NukeUI
 
-@Observable
-class FediverseInteractionsView: UIView
+// iOS 16 has no Observation framework, so this view is a plain ObservableObject.
+// It publishes nothing itself (children only read it as an environment object),
+// which is exactly what the old @Observable provided here.
+class FediverseInteractionsView: UIView, ObservableObject
 {
     var shareHandler: ((URL) -> UIViewController?)?
     
@@ -53,7 +55,7 @@ private extension FediverseInteractionsView
             if let item, !UserDefaults.shared.fediverseInteractionsDisabled
             {
                 FediverseInteractions(federatedItem: item, isOpaque: isOpaque)
-                    .environment(self)
+                    .environmentObject(self)
                     .tint(Color(uiColor: self.tintColor))
             }
             else
@@ -90,8 +92,8 @@ struct FediverseInteractions: View
     @Namespace
     private var unionNamespace
     
-    @Environment(FediverseInteractionsView.self)
-    private var fediverseInteractionsView
+    @EnvironmentObject
+    private var fediverseInteractionsView: FediverseInteractionsView
     
     private let preferredHeight: CGFloat = 30
     private let maximumAvatars: Int = 5
@@ -279,19 +281,19 @@ struct FediverseInteractions: View
             likesCount = Int(federatedItem.likesCount)
             accounts = federatedItem.likes.compactMap { $0.account }
         }
-        .onChange(of: federatedItem.isLiked) { oldValue, newValue in
+        .onChange(of: federatedItem.isLiked) { newValue in
             isLiked = newValue
         }
-        .onChange(of: federatedItem.likesCount) { oldValue, newValue in
+        .onChange(of: federatedItem.likesCount) { newValue in
             likesCount = Int(newValue)
         }
-        .onChange(of: federatedItem._likes) { oldValue, newValue in
+        .onChange(of: federatedItem._likes) { newValue in
             accounts = federatedItem.likes.compactMap { $0.account }
         }
-        .onChange(of: accounts) { oldValue, newValue in
+        .onChange(of: accounts) { newValue in
             updateSlots()
         }
-        .onChange(of: isLiked) { oldValue, newValue in
+        .onChange(of: isLiked) { newValue in
             updateSlots()
         }
     }

@@ -63,7 +63,13 @@ class FindServerOperation: ResultOperation<Server>, @unchecked Sendable
         
         // Wait for either callback or timeout.
         DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {
-            if let machServiceName = self.localServerMachServiceName
+            if EmbeddedServer.shared.isRunning {
+                // The in-process server is always the closest one: no network, no
+                // daemon, and it is guaranteed to run with this app's entitlements.
+                Logger.sideload.notice("Found embedded AltServer!")
+                self.finish(.success(Server(connectionType: .embedded)))
+            }
+            else if let machServiceName = self.localServerMachServiceName
             {
                 Logger.sideload.notice("Found AltDaemon!")
                 

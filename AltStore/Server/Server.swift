@@ -15,6 +15,11 @@ extension Server
         case wireless
         case wired
         case local
+
+        /// In-process server shipped with this fork. It uses the same wire
+        /// protocol as `local` (AltDaemon XPC) but never leaves the app, and it
+        /// only exists while AltStore is in the foreground.
+        case embedded
     }
 }
 

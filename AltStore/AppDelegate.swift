@@ -91,14 +91,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
                 
         self.prepareForBackgroundFetch()
-        
+
+        // Start the embedded AltServer immediately: installs must work the moment
+        // the app is opened, without waiting for the first foreground transition.
+        EmbeddedServer.shared.start()
+
         return true
     }
     
     func applicationDidEnterBackground(_ application: UIApplication)
     {
         // Make sure to update SceneDelegate.sceneDidEnterBackground() as well.
-        
+
+        // Requirement of this fork: the server exists only while the app is open.
+        EmbeddedServer.shared.stop()
+
         ServerManager.shared.stopDiscovering()
                 
         guard let oneMonthAgo = Calendar.current.date(byAdding: .month, value: -1, to: Date()) else { return }
@@ -117,6 +124,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     {
         AppManager.shared.update()
         ServerManager.shared.startDiscovering()
+        EmbeddedServer.shared.start()
         
         PatreonAPI.shared.refreshPatreonAccount()
     }

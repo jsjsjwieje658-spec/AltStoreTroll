@@ -46,7 +46,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate
         
         AppManager.shared.update()
         ServerManager.shared.startDiscovering()
-        
+        EmbeddedServer.shared.start()
+
         PatreonAPI.shared.refreshPatreonAccount()
     }
     
@@ -60,6 +61,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate
         
         // Make sure to update AppDelegate.applicationDidEnterBackground() as well.
         
+        EmbeddedServer.shared.stop()
         ServerManager.shared.stopDiscovering()
         
         guard let oneMonthAgo = Calendar.current.date(byAdding: .month, value: -1, to: Date()) else { return }
@@ -201,6 +203,17 @@ private extension SceneDelegate
             
             do
             {
+                // MarketplaceKit (and therefore AppMarketplace) only exists on
+                // iOS 17.4+. On iOS 16 the promo simply is not redeemable.
+                guard #available(iOS 17.4, *) else {
+                    let alertController = UIAlertController(title: NSLocalizedString("Not Available", comment: ""),
+                                                            message: NSLocalizedString("PAL promos require iOS 17.4 or later.", comment: ""),
+                                                            preferredStyle: .alert)
+                    alertController.addAction(.ok)
+                    rootViewController.present(alertController, animated: true)
+                    return
+                }
+
                 try await AppMarketplace.shared.redeemPALPromo(session: session, emailAddress: emailAddress)
                 
                 let alertController = UIAlertController(title: NSLocalizedString("Redeemed PAL Promo", comment: ""), message: NSLocalizedString("You've received 1 month of free access to our “Early Adopter” Patreon tier!\n\nMake sure you have joined our Patreon campaign as a free member and connected your Patreon account in Settings.", comment: ""), preferredStyle: .alert)
@@ -233,6 +246,7 @@ private extension SceneDelegate
     }
 }
 
+@available(iOS 17.4, *)
 extension SceneDelegate: MarketplaceSceneDelegate
 {
     func scene(_ scene: UIWindowScene, askedToDisplay option: MarketplaceDisplayOption) 
