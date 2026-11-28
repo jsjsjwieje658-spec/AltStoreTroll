@@ -240,12 +240,6 @@ class SettingsViewController: UITableViewController
         }
     }
     
-    override func viewDidLayoutSubviews()
-    {
-        super.viewDidLayoutSubviews()
-
-        self.layoutReadinessHeader()
-    }
 
     override func viewWillAppear(_ animated: Bool)
     {
@@ -923,6 +917,8 @@ extension SettingsViewController
 
         switch settingsSection
         {
+        case .fork: break  // handled above
+
         case .signIn: 
             self.signIn()
             

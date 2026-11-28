@@ -129,13 +129,14 @@ struct OperationError: ALTLocalizedError
     var sourceFile: String?
     var sourceLine: UInt?
     
-    private init(code: Code, failureReason: String? = nil, appName: String? = nil, sourceName: String? = nil, requiredAppIDs: Int? = nil, availableAppIDs: Int? = nil, expirationDate: Date? = nil,
+    private init(code: Code, failureReason: String? = nil, appName: String? = nil, bundleIdentifier: String? = nil, sourceName: String? = nil, requiredAppIDs: Int? = nil, availableAppIDs: Int? = nil, expirationDate: Date? = nil,
                  sourceFile: String? = nil, sourceLine: UInt? = nil)
     {
         self.code = code
         self._failureReason = failureReason
         
         self.appName = appName
+        self.bundleIdentifier = bundleIdentifier
         self.sourceName = sourceName
         self.requiredAppIDs = requiredAppIDs
         self.availableAppIDs = availableAppIDs
