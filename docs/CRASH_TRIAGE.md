@@ -531,3 +531,34 @@ the invalidated cache on the next appearance (`viewWillAppear` also clears the c
 a static table view; only `reloadData()` and `cellForRow`-level work are safe. The fork section
 exists precisely because the storyboard cannot grow, so UIKit's update machinery cannot know about
 it.
+
+### Case 10, follow-up — ips `AltStore-2026-11-28-133342` (crash when tapping the Settings tab)
+
+The first fix (update the visible cell instead of `reloadRows`) removed the *reload* path but the
+app still died in the same UIKit method — this time while **drawing**:
+
+```
+UIKitCore  -[UITableViewDataSource tableView:indentationLevelForRowAtIndexPath:]   ← threw
+UIKitCore  -[UITableView _configureCellForDisplay:forIndexPath:]
+UIKitCore  -[UITableView _updateVisibleCellsNow:]
+UIKitCore  -[UITableView layoutSubviews]
+QuartzCore CA::Transaction::commit()
+```
+
+That proved the diagnosis was incomplete: the problem was never the reload API, it was that a
+**code-injected section inside a static table view** produces index paths the static store cannot
+answer, and `indentationLevelForRowAtIndexPath:` is asked for *every* cell UIKit configures — so
+opening the Settings tab was enough to crash.
+
+Final fix (commit after `1e115fe`):
+
+* The four rows are now **static cells in `Settings.storyboard`**
+  (`IBUITableViewCellStyleSubtitle` + `InsetGroupTableViewCell`, styles top/middle/middle/bottom,
+  section `fk14-sec-t0p`, four cells `fkC-e0-001…004`).
+* `Section.fork` is the **first case** of the `Section` enum, so enum order == storyboard order and
+  every index path goes to `super` unchanged. The `sectionOrder` remap and all `section - 1`
+  arithmetic are gone.
+* `cellForRowAt` obtains the storyboard cell from `super` and only fills `textLabel` /
+  `detailTextLabel`; `refreshStatusRow()` does the same for the on-screen cell.
+* Tall readiness card stays gone (as requested in round 14): the section is a normal Settings
+  section with a "STATUS & SIGNING" header.

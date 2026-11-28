@@ -18,6 +18,10 @@ extension SettingsViewController
 {
     enum Section: Int, CaseIterable
     {
+        // Round 14: `fork` is a *real* storyboard section (four static cells added to
+        // Settings.storyboard), so the enum order below is exactly the storyboard order and
+        // every section index can be passed straight to `super`.
+        case fork
         case signIn
         case account
         case patreon
@@ -29,11 +33,6 @@ extension SettingsViewController
         case support
         case macDirtyCow
         case debug
-        // Round 14. Not a storyboard section: this one is built entirely in code (see
-        // `ForkRow`) and is displayed *first*, above the storyboard's static sections.
-        // The raw values above must keep matching the storyboard's section order, so `fork`
-        // deliberately sits last in the enum and is moved to the front by `sectionOrder`.
-        case fork
     }
 
     /// Round 14: the four rows that replaced the tall `SettingsReadinessHeaderView` card.
@@ -45,8 +44,6 @@ extension SettingsViewController
         case exportCertificate
     }
 
-    /// Display order for Settings. `fork` first, everything from the storyboard after it.
-    static let sectionOrder: [Section] = [.fork] + Section.allCases.filter { $0 != .fork }
     
     fileprivate enum AccountRow: Int, CaseIterable
     {
@@ -739,8 +736,7 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int
     {
-        // `section` is a *display* index; storyboard sections live one slot lower.
-        let settingsSection = Self.sectionOrder[section]
+        let settingsSection = Section.allCases[section]
         switch settingsSection
         {
         case _ where isSectionHidden(settingsSection): return 0
@@ -756,22 +752,21 @@ extension SettingsViewController
         #endif
             
         case .appRefresh: return AppRefreshRow.allCases.count
-        default: return super.tableView(tableView, numberOfRowsInSection: section - 1)
+        default: return super.tableView(tableView, numberOfRowsInSection: section)
         }
     }
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
     {
-        let settingsSection = Self.sectionOrder[indexPath.section]
+        let settingsSection = Section.allCases[indexPath.section]
 
-        // Built in code: a static (storyboard) table view cannot host our extra rows.
+        let cell = super.tableView(tableView, cellForRowAt: indexPath)
+
         if settingsSection == .fork
         {
-            return self.forkCell(for: indexPath)
+            self.configure(forkCell: cell, at: indexPath)
+            return cell
         }
-
-        let storyboardIndexPath = IndexPath(row: indexPath.row, section: indexPath.section - 1)
-        let cell = super.tableView(tableView, cellForRowAt: storyboardIndexPath)
         
         switch settingsSection
         {
@@ -788,7 +783,7 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?
     {
-        let settingsSection = Self.sectionOrder[section]
+        let settingsSection = Section.allCases[section]
         switch settingsSection
         {
         case _ where isSectionHidden(settingsSection): return nil
@@ -812,7 +807,7 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView?
     {
-        let settingsSection = Self.sectionOrder[section]
+        let settingsSection = Section.allCases[section]
         switch settingsSection
         {
         case _ where isSectionHidden(settingsSection): return nil
@@ -834,12 +829,9 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat
     {
-        let settingsSection = Self.sectionOrder[indexPath.section]
+        let settingsSection = Section.allCases[indexPath.section]
         switch settingsSection
         {
-        case .fork:
-            return UITableView.automaticDimension
-
         case .account:
             let row = AccountRow.allCases[indexPath.row]
             switch row
@@ -855,12 +847,12 @@ extension SettingsViewController
         default: break
         }
         
-        return super.tableView(tableView, heightForRowAt: IndexPath(row: indexPath.row, section: indexPath.section - 1))
+        return super.tableView(tableView, heightForRowAt: indexPath)
     }
 
     override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat
     {
-        let settingsSection = Self.sectionOrder[section]
+        let settingsSection = Section.allCases[section]
         switch settingsSection
         {
         case _ where isSectionHidden(settingsSection): return 1.0
@@ -883,7 +875,7 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat
     {
-        let settingsSection = Self.sectionOrder[section]
+        let settingsSection = Section.allCases[section]
         switch settingsSection
         {
         case _ where isSectionHidden(settingsSection): return 1.0
@@ -911,7 +903,7 @@ extension SettingsViewController
 {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
     {
-        let settingsSection = Self.sectionOrder[indexPath.section]
+        let settingsSection = Section.allCases[indexPath.section]
 
         if settingsSection == .fork
         {
@@ -1090,64 +1082,53 @@ extension SettingsViewController
         return report
     }
 
-    func forkCell(for indexPath: IndexPath) -> UITableViewCell
+    /// Fills one of the four `fork` rows.
+    ///
+    /// The cells themselves are **static cells in Settings.storyboard** (`style=Subtitle`,
+    /// `customClass=InsetGroupTableViewCell`), so `textLabel` / `detailTextLabel` already exist and
+    /// UIKit never has to be asked about an index path it does not know. Round 14 first tried to
+    /// build these rows in code inside a code-only section; that crashed UIKit
+    /// (`-tableview:indentationLevelForRowAtIndexPath:` throws for a static table view — ips
+    /// 2026-11-28-130953 and -133342), so the rows moved into the storyboard instead.
+    func configure(forkCell cell: UITableViewCell, at indexPath: IndexPath)
     {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        self.configure(forkCell: cell, at: indexPath, layoutOnly: false)
-        return cell
-    }
-
-    /// Fills (or re-fills) one fork cell. `layoutOnly` skips the appearance properties so an
-    /// in-place refresh of an on-screen cell cannot fight with the table's own configuration.
-    func configure(forkCell cell: UITableViewCell, at indexPath: IndexPath, layoutOnly: Bool)
-    {
-        if !layoutOnly
-        {
-            cell.textLabel?.font = UIFont.preferredFont(forTextStyle: .body)
-            cell.textLabel?.adjustsFontForContentSizeCategory = true
-            cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .footnote)
-            cell.detailTextLabel?.numberOfLines = 2
-            cell.accessoryType = .disclosureIndicator
-        }
-
-        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.accessoryType = .disclosureIndicator
 
         let row = ForkRow.allCases[indexPath.row]
         switch row
         {
         case .serverStatus:
             let report = self.cachedReadinessReport
-            cell.textLabel?.text = NSLocalizedString("Status", comment: "")
-            cell.imageView?.image = UIImage(systemName: Self.symbol(for: report.overall))
-            cell.imageView?.tintColor = Self.color(for: report.overall)
+            cell.textLabel?.text = NSLocalizedString("Status", comment: "") + " — " + report.overall.localizedTitle
             cell.detailTextLabel?.text = report.headline
+            cell.detailTextLabel?.textColor = Self.color(for: report.overall)
 
         case .signingAccount:
+            cell.detailTextLabel?.textColor = nil
             let snapshot = SigningAccountSnapshotStore().load()
             cell.textLabel?.text = NSLocalizedString("Apple ID", comment: "")
-            cell.imageView?.image = UIImage(systemName: "person.crop.circle")
             cell.detailTextLabel?.text = snapshot?.settingsRowDetail(now: Date())
                 ?? NSLocalizedString("App IDs, certificates, devices and expiry dates", comment: "")
 
         case .certificates:
+            cell.detailTextLabel?.textColor = nil
             let snapshot = SigningAccountSnapshotStore().load()
             cell.textLabel?.text = NSLocalizedString("Certificates", comment: "")
-            cell.imageView?.image = UIImage(systemName: "checkmark.seal")
             if let snapshot
             {
-                cell.detailTextLabel?.text = String(format: NSLocalizedString("%d of %d certificates used — tap to view or revoke", comment: ""),
+                cell.detailTextLabel?.text = String(format: NSLocalizedString("%d of %d used — tap to view or revoke", comment: ""),
                                                     snapshot.certificates.count,
                                                     SigningAccountSnapshot.freeCertificateLimit)
             }
             else
             {
-                cell.detailTextLabel?.text = NSLocalizedString("View and revoke the certificates registered for this Apple ID", comment: "")
+                cell.detailTextLabel?.text = NSLocalizedString("View and revoke the certificates of this Apple ID", comment: "")
             }
 
         case .exportCertificate:
+            cell.detailTextLabel?.textColor = nil
             cell.textLabel?.text = NSLocalizedString("Export Signing Certificate…", comment: "")
-            cell.imageView?.image = UIImage(systemName: "square.and.arrow.up")
-            cell.detailTextLabel?.text = NSLocalizedString("Hand the current certificate to LiveContainer so it can install apps in JIT-Less mode", comment: "")
+            cell.detailTextLabel?.text = NSLocalizedString("Hand it to LiveContainer (JIT-Less mode)", comment: "")
         }
     }
 
@@ -1183,54 +1164,38 @@ extension SettingsViewController
     {
         // Main-thread hazard (round 13): `EmbeddedServer.stop()` posts `stateDidChangeNotification`
         // from a background queue, and touching UIKit from there raises
-        // NSInternalInconsistencyException ("Modifications to the layout engine must not be
-        // performed from a background thread") and terminates the app.
+        // NSInternalInconsistencyException and terminates the app.
         guard !MainThread.deferToMainIfNeeded({ [weak self] in self?.refreshStatusRow() }) else { return }
 
         self._cachedReadinessReport = nil
 
-        // CRASH FIX (round 14, ips AltStore-2026-11-28-130953).
-        // This used to be `tableView.reloadRows(at:with:)`, which crashed every time the embedded
-        // server changed state while Settings was open:
+        // CRASH FIX (round 14, second iteration).
         //
-        //   SettingsViewController.refreshStatusRow
-        //     -[UITableView _updateRowsAtIndexPaths:...]
-        //       -[UITableViewDataSource tableView:indentationLevelForRowAtIndexPath:]  ← threw
+        // `reloadRows(at:with:)` crashed (ips 2026-11-28-130953) because UIKit re-measures a
+        // reloaded row through `-[UITableViewDataSource tableView:indentationLevelForRowAtIndexPath:]`.
+        // Replacing reloadRows with an in-place update was not enough (ips -133342 crashed in the
+        // very same UIKit method while *drawing* the section), because the rows were not real
+        // storyboard rows at all: the section was injected into a static table view, so every
+        // index path it produced was unknown to UIKit's static store.
         //
-        // The reason is structural, not a bad index path: `reloadRows` asks UIKit to re-measure the
-        // row through the data source, and for a *static* table view that question is answered by
-        // UIKit's internal static store, which knows nothing about the code-built `fork` section.
-        // Round 14's `cellForRowAt` never goes through that path (it returns our own cell), which
-        // is why drawing the section worked and reloading it did not.
-        //
-        // The row only needs refreshing while it is on screen, so update the visible cell in place
-        // and let `cellForRowAt` rebuild it when it scrolls back in (the cached report was just
-        // invalidated).
+        // Now the four rows are static cells in Settings.storyboard (see `ForkRow`), the section
+        // indices match the storyboard one-to-one, and the only thing left to do here is re-fill
+        // the visible cell's labels. No reloadRows, no insertRows, no index remapping.
         guard self.isViewLoaded, self.view.window != nil else { return }
-        guard let forkSection = Self.sectionOrder.firstIndex(of: .fork),
-              forkSection < self.tableView.numberOfSections else { return }
+
+        let forkSection = Section.allCases.firstIndex(of: .fork) ?? 0
+        guard forkSection < self.tableView.numberOfSections else { return }
 
         let indexPath = IndexPath(row: ForkRow.serverStatus.rawValue, section: forkSection)
         guard let cell = self.tableView.cellForRow(at: indexPath) else { return }
 
-        self.configure(forkCell: cell, at: indexPath, layoutOnly: true)
+        self.configure(forkCell: cell, at: indexPath)
     }
 
     @discardableResult
     func exportSigningCertificateForLiveContainer() -> Bool
     {
         SigningCertificateExporter.present(from: self)
-    }
-
-    static func symbol(for status: ReadinessStatus) -> String
-    {
-        switch status
-        {
-        case .ready: return "checkmark.circle.fill"
-        case .warning: return "exclamationmark.triangle.fill"
-        case .blocked: return "xmark.octagon.fill"
-        case .unknown: return "questionmark.circle.fill"
-        }
     }
 
     static func color(for status: ReadinessStatus) -> UIColor
