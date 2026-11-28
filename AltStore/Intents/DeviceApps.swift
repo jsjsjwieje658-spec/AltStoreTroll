@@ -38,7 +38,8 @@ enum DeviceApps
     {
         guard let workspaceClass = LocalAppInstaller.launchServicesWorkspaceClass() else { return [] }
 
-        let workspace = workspaceClass.defaultWorkspace
+        // iOS 15+ renames the class property `defaultWorkspace` to `default` in Swift.
+        let workspace = workspaceClass.default
         guard let proxies = workspace.allInstalledApplications() as? [LSApplicationProxy] else { return [] }
 
         var apps: [DeviceApp] = []

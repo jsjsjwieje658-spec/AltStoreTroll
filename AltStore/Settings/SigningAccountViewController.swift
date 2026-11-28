@@ -22,6 +22,7 @@
 //
 
 import UIKit
+import Security
 
 import CoreData
 import AltStoreCore
@@ -244,7 +245,11 @@ final class SigningAccountViewController: UITableViewController
                                               serialNumber: certificate.serialNumber,
                                               machineName: certificate.machineName,
                                               isActive: certificate.serialNumber == signingSerialNumber,
-                                              expirationDate: certificate.expirationDate)
+                                              // `ALTCertificate` carries no expiry date (checked against
+                                              // AltSign d882f6b: name/serial/machineName/data/p12Data
+                                              // only), so it is read from the DER certificate when Apple
+                                              // returned one. nil, not a guess, when it did not.
+                                              expirationDate: Self.expirationDate(of: certificate))
                 },
                 devices: (devices ?? []).map { device in
                     SigningDeviceSummary(name: device.name,
@@ -278,6 +283,22 @@ final class SigningAccountViewController: UITableViewController
                 }
             }
         }
+    }
+
+    /// NotAfter of a certificate Apple returned, read from the DER blob in
+    /// `ALTCertificate.data`. Returns nil when Apple returned no certificate data (the listing call
+    /// does not always include it), in which case the UI simply shows no date.
+    static func expirationDate(of certificate: ALTCertificate) -> Date?
+    {
+        guard let data = certificate.data,
+              let secCertificate = SecCertificateCreateWithData(nil, data as CFData) else { return nil }
+
+        let keys = [kSecOIDX509V1ValidityNotAfter] as CFArray
+        guard let values = SecCertificateCopyValues(secCertificate, keys, nil) as? [CFString: Any],
+              let entry = values[kSecOIDX509V1ValidityNotAfter] as? [CFString: Any],
+              let interval = entry[kSecPropertyKeyValue] as? TimeInterval else { return nil }
+
+        return Date(timeIntervalSince1970: interval)
     }
 
     /// Profiles that are currently on this device, i.e. the ones with a 7-day clock.

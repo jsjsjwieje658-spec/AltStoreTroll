@@ -19,6 +19,7 @@
 //
 
 import Foundation
+import CoreData
 import Intents
 
 import AltStoreCore

@@ -34,6 +34,12 @@ final class JITController {
         static func call(_ pid: pid_t, _ ops: UInt32, _ useraddr: UnsafeMutableRawPointer?, _ usersize: Int) -> Int32
     }
 
+    /// `ptrace(2)`. Swift's Darwin module does not export `<sys/ptrace.h>`, so the symbol is
+    /// declared here instead of relying on a bridging header (this file also compiles for the
+    /// extension targets where that header does not exist).
+    @_silgen_name("ptrace")
+    private static func ptraceCall(_ request: CInt, _ pid: pid_t, _ address: UnsafeMutableRawPointer?, _ data: CInt) -> CInt
+
     /// Current `CS_OPS_STATUS` flags, or nil when csops refused (sandboxed build).
     var codeSigningFlags: UInt32? {
         var flags: UInt32 = 0
@@ -144,7 +150,7 @@ final class JITController {
         guard ProcessInfo.processInfo.environment[JITSupport.selfAttachMarker] == "1" else { return false }
 
         // Child: ask the parent (the real AltStore process) to trace us.
-        _ = ptrace(JITSupport.ptTraceMe, 0, nil, nil)
+        _ = JITController.ptraceCall(JITSupport.ptTraceMe, 0, nil, 0)
 
         // Stay alive just long enough for the parent to observe CS_DEBUGGED, then leave without
         // running any UIKit code.
