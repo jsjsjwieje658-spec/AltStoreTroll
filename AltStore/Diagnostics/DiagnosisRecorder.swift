@@ -114,6 +114,10 @@ final class DiagnosisRecorder {
                                    severity: .critical,
                                    stage: stage)
 
+        let summary = evidence.first(where: { $0.key == "journal.diedFromSignal" })?.value == "yes"
+            ? "App crashed during the \"\(phase)\" step (\(evidence.first(where: { $0.key == "journal.signalName" })?.value ?? "signal") — see journal.backtrace)."
+            : "App was killed during the \"\(phase)\" step (no error was reported, so this was exit() or jetsam)."
+
         var allEvidence = Self.makeEvidence(extra: evidence)
         if !journalTail.isEmpty {
             allEvidence.append(DiagnosisEvidence(key: "journal.tail", value: journalTail.joined(separator: " ⏎ ")))
@@ -125,7 +129,7 @@ final class DiagnosisRecorder {
                                      domain: "io.altstore.OperationJournal",
                                      code: 0,
                                      ruleID: "crash.unfinishedPhase",
-                                     summary: "App was killed during the \"\(phase)\" step (no error was reported, so this was exit() or jetsam).",
+                                     summary: summary,
                                      rootCause: cause,
                                      contributingCauses: [],
                                      evidence: allEvidence,

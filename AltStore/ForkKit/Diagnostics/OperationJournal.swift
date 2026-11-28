@@ -44,6 +44,11 @@ public struct JournalEntry: Codable, Equatable, Sendable {
         case note
         /// Written from a signal handler: the process is dying right now.
         case crash
+        /// Written immediately after `crash`: the call stack at the trap, one frame per
+        /// element of `frames`. A trap that prints nothing (Swift `fatalError` compiled
+        /// without the message, `__builtin_trap()`, libdispatch/malloc assertions) is
+        /// undiagnosable without it.
+        case backtrace
     }
 
     public var kind: Kind
@@ -55,21 +60,29 @@ public struct JournalEntry: Codable, Equatable, Sendable {
     /// memory" distinguishable from "exit(-1)".
     public var residentBytes: Int64?
     public var detail: String?
+    /// Only on `crash` entries: the signal that killed the process.
+    public var signal: Int?
+    /// Only on `backtrace` entries: "image +0xoffset symbol" per frame.
+    public var frames: [String]?
 
     public init(kind: Kind,
                 phase: String,
                 timestamp: Date = Date(),
                 residentBytes: Int64? = nil,
-                detail: String? = nil) {
+                detail: String? = nil,
+                signal: Int? = nil,
+                frames: [String]? = nil) {
         self.kind = kind
         self.phase = phase
         self.timestamp = timestamp
         self.residentBytes = residentBytes
         self.detail = detail
+        self.signal = signal
+        self.frames = frames
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, phase, timestamp, residentBytes, detail, signo
+        case kind, phase, timestamp, residentBytes, detail, signo, frames
     }
 
     /// Lenient on purpose: the `crash` line is written by a signal handler that only
@@ -84,10 +97,12 @@ public struct JournalEntry: Codable, Equatable, Sendable {
         self.residentBytes = try container.decodeIfPresent(Int64.self, forKey: .residentBytes)
 
         var detail = try container.decodeIfPresent(String.self, forKey: .detail)
-        if let signo = try container.decodeIfPresent(Int.self, forKey: .signo) {
+        self.signal = try container.decodeIfPresent(Int.self, forKey: .signo)
+        if let signo = self.signal {
             detail = detail.map { "\($0) (signal \(signo))" } ?? "signal \(signo)"
         }
         self.detail = detail
+        self.frames = try container.decodeIfPresent([String].self, forKey: .frames)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -98,6 +113,8 @@ public struct JournalEntry: Codable, Equatable, Sendable {
         try container.encode(self.timestamp, forKey: .timestamp)
         try container.encodeIfPresent(self.residentBytes, forKey: .residentBytes)
         try container.encodeIfPresent(self.detail, forKey: .detail)
+        try container.encodeIfPresent(self.signal, forKey: .signo)
+        try container.encodeIfPresent(self.frames, forKey: .frames)
     }
 }
 
@@ -110,17 +127,25 @@ public enum JournalAnalysis {
         public var residentBytes: Int64?
         public var notes: [String]
         public var diedFromSignal: Bool
+        /// Signal that ended the process, when the handler caught one.
+        public var signal: Int?
+        /// Call stack captured inside the signal handler ("image +0x… symbol").
+        public var backtrace: [String]
 
         public init(phase: String,
                     startedAt: Date,
                     residentBytes: Int64? = nil,
                     notes: [String] = [],
-                    diedFromSignal: Bool = false) {
+                    diedFromSignal: Bool = false,
+                    signal: Int? = nil,
+                    backtrace: [String] = []) {
             self.phase = phase
             self.startedAt = startedAt
             self.residentBytes = residentBytes
             self.notes = notes
             self.diedFromSignal = diedFromSignal
+            self.signal = signal
+            self.backtrace = backtrace
         }
     }
 
@@ -142,23 +167,32 @@ public enum JournalAnalysis {
                     stack.removeSubrange(index...)
                 }
 
-            case .note:
+            case .note, .backtrace:
                 continue
 
             case .crash:
+                // The handler always writes the backtrace line right after the crash
+                // line; it describes the same moment, so pull it in here.
+                let frames = entries.drop(while: { $0 != entry })
+                    .first(where: { $0.kind == .backtrace })?.frames ?? []
+
                 guard let innermost = stack.last ?? entries.last(where: { $0.kind == .begin }) else {
                     return UnfinishedPhase(phase: entry.phase,
                                            startedAt: entry.timestamp,
                                            residentBytes: entry.residentBytes,
                                            notes: entry.detail.map { [$0] } ?? [],
-                                           diedFromSignal: true)
+                                           diedFromSignal: true,
+                                           signal: entry.signal,
+                                           backtrace: frames)
                 }
 
                 return UnfinishedPhase(phase: innermost.phase,
                                        startedAt: innermost.timestamp,
                                        residentBytes: entry.residentBytes ?? innermost.residentBytes,
                                        notes: stack.map { "\($0.phase) started" } + (entry.detail.map { [$0] } ?? []),
-                                       diedFromSignal: true)
+                                       diedFromSignal: true,
+                                       signal: entry.signal,
+                                       backtrace: frames)
             }
         }
 
@@ -208,10 +242,56 @@ public enum JournalAnalysis {
 
         var text = "The app stopped while running the \"\(unfinished.phase)\" step "
         text += String(format: "(it started %.0f seconds before the app disappeared, resident memory %@). ", seconds, memory)
-        text += unfinished.diedFromSignal
-            ? "A crash signal was caught in that step. "
-            : "No error was reported for that step, so the process was terminated from inside it — either C code called exit() (ldid does this when it rejects a binary: `_assert` compiles to exit(-1)) or iOS killed the app for memory (jetsam). "
+        if unfinished.diedFromSignal {
+            text += Self.explainSignal(unfinished.signal) + " "
+        } else {
+            text += "No error was reported for that step, so the process was terminated from inside it — either C code called exit() (ldid does this when it rejects a binary: `_assert` compiles to exit(-1)) or iOS killed the app for memory (jetsam). "
+        }
+
+        if !unfinished.backtrace.isEmpty {
+            let frames = unfinished.backtrace.prefix(6).joined(separator: " ← ")
+            text += "Crash stack (innermost first): \(frames)."
+        } else if unfinished.diedFromSignal {
+            text += "No stack was captured (the handler could not unwind) — the next build reports one."
+        }
         return text
+    }
+
+    /// Turns a raw signal number into the sentence a user can act on.
+    public static func explainSignal(_ signal: Int?) -> String {
+        switch signal {
+        case 5:
+            return "The process trapped (SIGTRAP). That is what Swift throws for fatalError/precondition failures, force-unwrapped nil, an out-of-range index, a failed `as!` cast and a double-resumed `CheckedContinuation` — and what C code throws for `__builtin_trap()` and most `assert()`-style checks. It is never a memory-pressure kill."
+        case 6:
+            return "The process aborted (SIGABRT) — typically an uncaught Objective-C exception or a failed `assert()` in release C code."
+        case 4:
+            return "The process died on an illegal instruction (SIGILL), which on arm64 is the same family as a Swift trap."
+        case 10, 11:
+            return "The process hit an invalid memory access (SIGBUS/SIGSEGV) — a bad pointer, a stack overflow or a corrupted heap."
+        case 8:
+            return "The process raised SIGFPE (arithmetic trap)."
+        case 9:
+            return "The process was killed (SIGKILL) without a chance to report — jetsam, watchdog or a force-quit."
+        case let signal?:
+            return "The process died from signal \(signal)."
+        case nil:
+            return "A crash signal was caught in that step."
+        }
+    }
+
+    /// Short name for the report evidence (`SIGTRAP`, `SIGABRT`, …).
+    public static func signalName(_ signal: Int?) -> String {
+        switch signal {
+        case 4: return "SIGILL"
+        case 5: return "SIGTRAP"
+        case 6: return "SIGABRT"
+        case 8: return "SIGFPE"
+        case 9: return "SIGKILL"
+        case 10: return "SIGBUS"
+        case 11: return "SIGSEGV"
+        case let signal?: return "signal \(signal)"
+        case nil: return "none"
+        }
     }
 
     /// Decodes a JSON-lines journal, skipping truncated/garbage lines (a process that

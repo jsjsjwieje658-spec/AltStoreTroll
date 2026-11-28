@@ -98,13 +98,27 @@ class Operation: RSTOperation, ProgressReporting, @unchecked Sendable
         
         let name = "com.altstore." + NSStringFromClass(type(of: self))
         self.backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            guard let backgroundTask = self?.backgroundTaskID else { return }
-            
-            self?.cancel()
-            
+            guard let self = self, let backgroundTask = self.backgroundTaskID else { return }
+
+            // Do NOT cancel here.
+            //
+            // This handler runs when the app is about to be suspended (the user switched
+            // apps — reading a 2FA code is exactly that). Cancelling at this point turns
+            // "suspended, will resume" into a guaranteed failure: the device log of
+            // 2026-11-28 shows the whole sideload dying with nothing but
+            // `Sideloaded app at …LiveContainer.ipa with result: failure(Swift.CancellationError())`,
+            // because this handler cancelled every operation in the group.
+            //
+            // Ending the task is still required (not doing so gets the process killed),
+            // so: end it, record that it happened, and let the operation continue — iOS
+            // suspends the process and resumes it with the work intact, and if it really
+            // cannot finish, the crash journal reports the step honestly instead of a
+            // cancellation with no cause.
+            OperationJournalRecorder.shared.note(self.journalPhaseName, "background task expired — suspending instead of cancelling")
+
             UIApplication.shared.endBackgroundTask(backgroundTask)
-            self?.backgroundTaskID = .invalid
-        }        
+            self.backgroundTaskID = .invalid
+        }
     }
     
     override func finish()

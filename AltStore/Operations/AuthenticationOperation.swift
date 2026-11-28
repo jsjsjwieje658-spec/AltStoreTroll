@@ -263,15 +263,22 @@ class AuthenticationOperation: ResultOperation<(ALTTeam, ALTCertificate, ALTAppl
                 Keychain.shared.signingCertificate = altCertificate.p12Data()
                 Keychain.shared.signingCertificatePassword = altCertificate.machineIdentifier
                 
-                self.showInstructionsIfNecessary() { (didShowInstructions) in
-                    
-                    let signer = ALTSigner(team: altTeam, certificate: altCertificate)
-                    // Refresh screen must go last since a successful refresh will cause the app to quit.
-                    self.showRefreshScreenIfNecessary(signer: signer, session: session) { (didShowRefreshAlert) in
-                        super.finish(result)
-                        
-                        DispatchQueue.main.async {
-                            self.navigationController.dismiss(animated: true, completion: nil)
+                // Everything below presents UI and starts the next operations, so it must
+                // not run on this Core Data queue: it used to, which put the entire
+                // post-authentication pipeline (and `ALTApplication`'s profile parsing)
+                // on a private background context queue, and left the crash reports ending
+                // exactly at the last line that path logs.
+                DispatchQueue.main.async {
+                    self.showInstructionsIfNecessary() { (didShowInstructions) in
+
+                        let signer = ALTSigner(team: altTeam, certificate: altCertificate)
+                        // Refresh screen must go last since a successful refresh will cause the app to quit.
+                        self.showRefreshScreenIfNecessary(signer: signer, session: session) { (didShowRefreshAlert) in
+                            super.finish(result)
+
+                            DispatchQueue.main.async {
+                                self.navigationController.dismiss(animated: true, completion: nil)
+                            }
                         }
                     }
                 }

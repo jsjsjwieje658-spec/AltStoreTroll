@@ -60,6 +60,14 @@ final class OperationJournalRecorder {
     /// Set once at launch, before any handler can fire. Async-signal-safe to read.
     private static let phaseScratch = UnsafeMutablePointer<CChar>.allocate(capacity: 96)
     private static let lineScratch = UnsafeMutablePointer<CChar>.allocate(capacity: 192)
+    /// 32 frames × up to ~120 bytes of text is more than 2 KB; the writer stops before
+    /// overflowing and the JSON stays valid because it only truncates whole frames…
+    /// which is why the buffer is generous (4 KB) and frames are written atomically.
+    static let backtraceScratchSize = 4096
+    private static let backtraceScratch = UnsafeMutablePointer<CChar>.allocate(capacity: 4096)
+    private static let frameBuffer = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 32)
+    /// Static hex digits: `Array("0123456789abcdef".utf8)` would allocate per frame.
+    static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
     private static var signalFD: Int32 = -1
 
     // MARK: Lifecycle
@@ -83,6 +91,12 @@ final class OperationJournalRecorder {
         } catch {
             os_log("Cannot open operation journal: %{public}@", log: self.log, type: .error, error.localizedDescription)
         }
+
+        // Resolve `backtrace`/`dladdr` now: those are lazy `static let`s, and letting the
+        // first access happen inside the signal handler would take a lock (`swift_once`)
+        // in the crash path — the classic way a crash handler turns a crash into a hang.
+        _ = Self.backtraceFunction
+        _ = Self.dladdrFunction
 
         self.installSignalHandlers()
     }
@@ -203,10 +217,26 @@ final class OperationJournalRecorder {
             DiagnosisEvidence(key: "journal.phase", value: unfinished.phase),
             DiagnosisEvidence(key: "journal.started", value: Self.iso(unfinished.startedAt)),
             DiagnosisEvidence(key: "journal.diedFromSignal", value: unfinished.diedFromSignal ? "yes" : "no"),
+            DiagnosisEvidence(key: "journal.signal", value: unfinished.signal.map { "\($0)" } ?? "none"),
+            DiagnosisEvidence(key: "journal.signalName", value: JournalAnalysis.signalName(unfinished.signal)),
             DiagnosisEvidence(key: "journal.resident", value: unfinished.residentBytes.map { "\($0)" } ?? "unknown"),
             DiagnosisEvidence(key: "journal.residentHuman", value: unfinished.residentBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .memory) } ?? "unknown"),
             DiagnosisEvidence(key: "journal.openPhases", value: unfinished.notes.joined(separator: " | "))
         ]
+
+        if !unfinished.backtrace.isEmpty {
+            // The frames are what make a silent trap actionable: they name the binary,
+            // the offset inside it and (when the symbol table survives) the function.
+            evidence.append(DiagnosisEvidence(key: "journal.backtrace",
+                                              value: unfinished.backtrace.prefix(16).joined(separator: " ← ")))
+            evidence.append(DiagnosisEvidence(key: "journal.backtraceFrames",
+                                              value: "\(unfinished.backtrace.count)"))
+        }
+
+        if unfinished.signal == 5 {
+            evidence.append(DiagnosisEvidence(key: "journal.hint",
+                                              value: "SIGTRAP is a Swift/C trap, never a memory kill: fatalError, precondition, force-unwrapped nil, index out of range, `as!`, double-resumed CheckedContinuation, or __builtin_trap()/assert in C. Read journal.backtrace top-down."))
+        }
 
         if !stderrTail.isEmpty {
             evidence.append(DiagnosisEvidence(key: "stderr.tail", value: stderrTail))
@@ -296,7 +326,15 @@ final class OperationJournalRecorder {
     }
 
     /// Called from a signal handler. Must not allocate, lock, or call into Swift runtime
-    /// machinery; the only calls are write(2)/strlen/memcpy, then the default handler.
+    /// machinery; the only calls are write(2)/backtrace/dladdr/strlen/memcpy, then the
+    /// default handler.
+    ///
+    /// The crash line alone was not enough: every report from build `2fa-registration`
+    /// said "App terminated during <phase> | signal 5" with **no message on stderr**, so
+    /// the trap could not be located at all. A SIGTRAP with no text is one of
+    /// `fatalError`/`precondition`, a force-unwrapped nil, an out-of-range index, a failed
+    /// `as!`, a double-resumed `CheckedContinuation`, `__builtin_trap()`, or a libdispatch/
+    /// malloc assertion — and the call stack is the only thing that separates them.
     fileprivate static func handleFatalSignal(_ signo: Int32) {
         let fd = Self.signalFD
         if fd >= 0 {
@@ -324,11 +362,132 @@ final class OperationJournalRecorder {
 
             _ = write(fd, line, offset)
             _ = fsync(fd)
+
+            Self.writeBacktrace(fd: fd)
         }
 
         // Re-raise with the default action so iOS still writes a crash report the user
         // can find in Settings → Privacy & Security → Analytics Data.
         signal(signo, SIG_DFL)
         raise(signo)
+    }
+
+    // MARK: Crash stack
+
+    /// Layout of Darwin's `Dl_info` (dlfcn.h) and of glibc's, which is identical.
+    /// Declared here instead of using the imported struct because `backtrace`/`dladdr`
+    /// are resolved with `dlsym`: that removes any dependency on the SDK exposing
+    /// `execinfo.h`/`dlfcn.h` to Swift, and lets the same code be exercised on Linux.
+    struct CrashDlInfo {
+        var dliFname: UnsafePointer<CChar>?
+        var dliFbase: UnsafeMutableRawPointer?
+        var dliSname: UnsafePointer<CChar>?
+        var dliSaddr: UnsafeMutableRawPointer?
+    }
+
+    typealias BacktraceFunction = @convention(c) (UnsafeMutablePointer<UnsafeMutableRawPointer?>?, Int32) -> Int32
+    /// The struct argument is passed as a raw pointer: a struct containing C pointers is
+    /// not "representable in Objective-C", so it cannot appear in a `@convention(c)`
+    /// signature directly.
+    typealias DladdrFunction = @convention(c) (UnsafeRawPointer?, UnsafeMutableRawPointer?) -> Int32
+
+    /// `backtrace` is in libSystem/libc but not always visible to Swift; `dlsym` always is.
+    static let backtraceFunction: BacktraceFunction? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "backtrace") else { return nil }
+        return unsafeBitCast(symbol, to: BacktraceFunction.self)
+    }()
+
+    static let dladdrFunction: DladdrFunction? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "dladdr") else { return nil }
+        return unsafeBitCast(symbol, to: DladdrFunction.self)
+    }()
+
+    /// Writes `{"kind":"backtrace","phase":"…","frames":["image +0x… symbol", …]}`.
+    ///
+    /// This is the instrument the previous build was missing: every crash report from
+    /// `2fa-registration` said "App terminated during <phase> | signal 5" with **no text
+    /// on stderr**, which makes the trap unfindable by inspection. Nothing here
+    /// allocates: pre-allocated buffers, a static hex table, `write(2)`.
+    private static func writeBacktrace(fd: Int32) {
+        guard let backtrace = Self.backtraceFunction else { return }
+
+        let count = backtrace(Self.frameBuffer, 32)
+        guard count > 0 else { return }
+
+        let line = Self.backtraceScratch
+
+        func put(_ cursor: Int, _ text: UnsafePointer<CChar>) -> Int {
+            let length = strlen(text)
+            guard cursor + length < Self.backtraceScratchSize else { return cursor }
+            memcpy(line + cursor, text, length)
+            return cursor + length
+        }
+
+        func putHex(_ cursor: Int, _ value: UInt, digitsLimit: Int) -> Int {
+            let table = Self.hexDigits
+            var cursor = cursor
+            var started = false
+            var shift = (digitsLimit - 1) * 4
+            while shift >= 0 {
+                let nibble = Int((value >> UInt(shift)) & 0xF)
+                if nibble != 0 || started || shift == 0 {
+                    started = true
+                    guard cursor < Self.backtraceScratchSize - 2 else { return cursor }
+                    line[cursor] = CChar(bitPattern: table[nibble])
+                    cursor += 1
+                }
+                shift -= 4
+            }
+            return cursor
+        }
+
+        var cursor = put(0, "{\"kind\":\"backtrace\",\"phase\":\"")
+        cursor = put(cursor, UnsafePointer(Self.phaseScratch))
+        cursor = put(cursor, "\",\"frames\":[")
+
+        for index in 0 ..< Int(count) {
+            if index > 0 { cursor = put(cursor, ",") }
+            cursor = put(cursor, "\"")
+
+            let address = Self.frameBuffer[index]
+            var resolved = false
+            if let dladdr = Self.dladdrFunction {
+                var info = CrashDlInfo()
+                let resolvedPointer = withUnsafeMutablePointer(to: &info) { pointer in
+                    dladdr(address, UnsafeMutableRawPointer(pointer))
+                }
+                if resolvedPointer != 0, let image = info.dliFname {
+                    cursor = put(cursor, image)
+                    let base = UInt(bitPattern: address) &- UInt(bitPattern: info.dliFbase)
+                    cursor = put(cursor, " +0x")
+                    cursor = putHex(cursor, base, digitsLimit: 12)
+                    if let symbol = info.dliSname {
+                        cursor = put(cursor, " ")
+                        cursor = put(cursor, symbol)
+                    }
+                    resolved = true
+                }
+            }
+
+            if !resolved {
+                cursor = put(cursor, "0x")
+                cursor = putHex(cursor, UInt(bitPattern: address), digitsLimit: 16)
+            }
+
+            guard cursor < Self.backtraceScratchSize - 4 else { break }
+            line[cursor] = CChar(34)  // closing quote keeps the JSON valid up to here
+            cursor += 1
+        }
+
+        guard cursor < Self.backtraceScratchSize - 4 else { return }
+        line[cursor] = CChar(93)  // ]
+        cursor += 1
+        line[cursor] = CChar(125)  // }
+        cursor += 1
+        line[cursor] = CChar(10)  // newline
+        cursor += 1
+
+        _ = write(fd, line, cursor)
+        _ = fsync(fd)
     }
 }
