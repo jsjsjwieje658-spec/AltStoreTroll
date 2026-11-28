@@ -483,3 +483,51 @@ install | attempt 1/2: mode=apple-signed — Apple-signed bundle with its embedd
 If that attempt succeeds, the app is installed and launchable with the ordinary developer trust.
 If it fails, the rule that fires is now the real reason — and `install.attempts` shows whether the
 Apple rung was even reached.
+
+## Case 10 — SIGABRT when Settings is open: `reloadRows` on the static Settings table
+
+Report: `AltStore-2026-11-28-130953.ips.json` (iOS 16.7.16, build 87, 13:09:53 +0700),
+`EXC_CRASH / SIGABRT`, uncaught `NSException` turned into `std::terminate` (dispatch block on the
+main queue).
+
+```
+libobjc                        objc_exception_throw
+UIKitCore                      -[UITableViewDataSource tableView:indentationLevelForRowAtIndexPath:]
+UIKitCore                      -[UITableView _configureCellForDisplay:forIndexPath:]
+UIKitCore                      -[UITableView _heightForRowAtIndexPath:]
+UIKitCore                      -[_UITableViewUpdateSupport _faultInRealHeightsOfNeededElements]
+UIKitCore                      -[UITableView _endCellAnimationsWithContext:]
+UIKitCore                      -[UITableView _updateRowsAtIndexPaths:withUpdateAction:…]
+UIKitCore                      -[UITableView reloadRowsAtIndexPaths:withRowAnimation:]
+AltStore                       SettingsViewController.refreshStatusRow()
+CoreFoundation                 __CFNOTIFICATIONCENTER_IS_CALLING_OUT_TO_AN_OBSERVER__
+AltStore                       closure #1 in EmbeddedServer.setState(_:)
+```
+
+### Cause (introduced by round 14, not a pre-existing bug)
+
+Round 14 replaced the readiness card with a code-built Settings section (`Section.fork`), because
+`Settings.storyboard` is a **static** table view. The section draws correctly — `cellForRowAt`
+returns our own `UITableViewCell` and never asks the storyboard store — but
+`refreshStatusRow()` called `reloadRows(at:with:)`. A row-level reload asks UIKit to *re-measure*
+the row through `tableView:indentationLevelForRowAtIndexPath:`, and for a static table that
+question is answered by UIKit's internal static store, which does not contain the fork section →
+`NSException` → `abort()`.
+
+Trigger: any `EmbeddedServer` state change (`start()`/`stop()` posts
+`stateDidChangeNotification`), i.e. every install/refresh while Settings is in front.
+
+### Fix
+
+`refreshStatusRow()` no longer performs any table update. It invalidates the cached readiness
+report, and — only when the row is actually on screen (`isViewLoaded && view.window != nil` and
+`cellForRow(at:)` returns a cell) — rewrites that one cell's labels in place via
+`configure(forkCell:at:layoutOnly:)`. When the row is off screen, `cellForRowAt` rebuilds it from
+the invalidated cache on the next appearance (`viewWillAppear` also clears the cache).
+
+### Rule for the future
+
+**Never call `reloadRows`/`insertRows`/`deleteRows` on `SettingsViewController.tableView`.** It is
+a static table view; only `reloadData()` and `cellForRow`-level work are safe. The fork section
+exists precisely because the storyboard cannot grow, so UIKit's update machinery cannot know about
+it.

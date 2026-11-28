@@ -246,6 +246,10 @@ class SettingsViewController: UITableViewController
         super.viewWillAppear(animated)
         
         self.update()
+
+        // The Status row caches its report; it is rebuilt through `cellForRowAt` on every
+        // appearance, so just drop the cache (never `reloadRows`, see `refreshStatusRow`).
+        self._cachedReadinessReport = nil
     }
 }
 
@@ -1089,12 +1093,24 @@ extension SettingsViewController
     func forkCell(for indexPath: IndexPath) -> UITableViewCell
     {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.textLabel?.font = UIFont.preferredFont(forTextStyle: .body)
-        cell.textLabel?.adjustsFontForContentSizeCategory = true
-        cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .footnote)
+        self.configure(forkCell: cell, at: indexPath, layoutOnly: false)
+        return cell
+    }
+
+    /// Fills (or re-fills) one fork cell. `layoutOnly` skips the appearance properties so an
+    /// in-place refresh of an on-screen cell cannot fight with the table's own configuration.
+    func configure(forkCell cell: UITableViewCell, at indexPath: IndexPath, layoutOnly: Bool)
+    {
+        if !layoutOnly
+        {
+            cell.textLabel?.font = UIFont.preferredFont(forTextStyle: .body)
+            cell.textLabel?.adjustsFontForContentSizeCategory = true
+            cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .footnote)
+            cell.detailTextLabel?.numberOfLines = 2
+            cell.accessoryType = .disclosureIndicator
+        }
+
         cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.detailTextLabel?.numberOfLines = 2
-        cell.accessoryType = .disclosureIndicator
 
         let row = ForkRow.allCases[indexPath.row]
         switch row
@@ -1133,8 +1149,6 @@ extension SettingsViewController
             cell.imageView?.image = UIImage(systemName: "square.and.arrow.up")
             cell.detailTextLabel?.text = NSLocalizedString("Hand the current certificate to LiveContainer so it can install apps in JIT-Less mode", comment: "")
         }
-
-        return cell
     }
 
     func perform(forkRow row: ForkRow)
@@ -1167,17 +1181,39 @@ extension SettingsViewController
 
     @objc func refreshStatusRow()
     {
-        // Same main-thread hazard as the old header refresh: `EmbeddedServer.stop()` posts
-        // `stateDidChangeNotification` from a background queue and reloading rows from there
-        // raises NSInternalInconsistencyException inside UIKit.
+        // Main-thread hazard (round 13): `EmbeddedServer.stop()` posts `stateDidChangeNotification`
+        // from a background queue, and touching UIKit from there raises
+        // NSInternalInconsistencyException ("Modifications to the layout engine must not be
+        // performed from a background thread") and terminates the app.
         guard !MainThread.deferToMainIfNeeded({ [weak self] in self?.refreshStatusRow() }) else { return }
 
         self._cachedReadinessReport = nil
 
-        guard let forkSection = Self.sectionOrder.firstIndex(of: .fork) else { return }
-        guard forkSection < self.tableView.numberOfSections else { return }
-        self.tableView.reloadRows(at: [IndexPath(row: ForkRow.serverStatus.rawValue, section: forkSection)],
-                                  with: .none)
+        // CRASH FIX (round 14, ips AltStore-2026-11-28-130953).
+        // This used to be `tableView.reloadRows(at:with:)`, which crashed every time the embedded
+        // server changed state while Settings was open:
+        //
+        //   SettingsViewController.refreshStatusRow
+        //     -[UITableView _updateRowsAtIndexPaths:...]
+        //       -[UITableViewDataSource tableView:indentationLevelForRowAtIndexPath:]  ← threw
+        //
+        // The reason is structural, not a bad index path: `reloadRows` asks UIKit to re-measure the
+        // row through the data source, and for a *static* table view that question is answered by
+        // UIKit's internal static store, which knows nothing about the code-built `fork` section.
+        // Round 14's `cellForRowAt` never goes through that path (it returns our own cell), which
+        // is why drawing the section worked and reloading it did not.
+        //
+        // The row only needs refreshing while it is on screen, so update the visible cell in place
+        // and let `cellForRowAt` rebuild it when it scrolls back in (the cached report was just
+        // invalidated).
+        guard self.isViewLoaded, self.view.window != nil else { return }
+        guard let forkSection = Self.sectionOrder.firstIndex(of: .fork),
+              forkSection < self.tableView.numberOfSections else { return }
+
+        let indexPath = IndexPath(row: ForkRow.serverStatus.rawValue, section: forkSection)
+        guard let cell = self.tableView.cellForRow(at: indexPath) else { return }
+
+        self.configure(forkCell: cell, at: indexPath, layoutOnly: true)
     }
 
     @discardableResult
