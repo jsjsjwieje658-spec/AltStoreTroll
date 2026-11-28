@@ -178,7 +178,19 @@ final class EmbeddedServer {
         self._state = state
         self.stateLock.unlock()
 
-        NotificationCenter.default.post(name: EmbeddedServer.stateDidChangeNotification, object: self)
+        // Posted on the main thread on purpose: observers are UI (the Settings readiness
+        // card, the Server Status screen). Delivering on the posting background queue made
+        // them touch UIKit off-main, which raises NSInternalInconsistencyException from the
+        // layout engine and kills the process (2026-11-28 crash, stack: stop() → setState →
+        // SettingsViewController.refreshReadinessHeader → autolayout).
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: EmbeddedServer.stateDidChangeNotification, object: self)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                NotificationCenter.default.post(name: EmbeddedServer.stateDidChangeNotification, object: self)
+            }
+        }
     }
 
     private func didOpenConnection(_ connection: Connection) {

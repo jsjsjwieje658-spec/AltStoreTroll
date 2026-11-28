@@ -59,6 +59,9 @@ public struct ReadinessEnvironment: Sendable {
     public var installCoordinationProbePassed: Bool?
     public var profilesDirectoryPath: String
     public var profilesDirectoryWritable: Bool
+    /// True when the bundled ldid entry point is usable, i.e. the app can fake-sign a
+    /// bundle and install it without any provisioning profile (TrollStore path).
+    public var fakesignAvailable: Bool
     /// Why the write probe failed, straight from Foundation (nil when writable).
     public var profilesDirectoryProbeError: String?
 
@@ -96,6 +99,7 @@ public struct ReadinessEnvironment: Sendable {
                 installCoordinationProbePassed: Bool? = nil,
                 profilesDirectoryPath: String = "/var/MobileDevice/ProvisioningProfiles",
                 profilesDirectoryWritable: Bool = false,
+                fakesignAvailable: Bool = false,
                 profilesDirectoryProbeError: String? = nil,
                 anisetteLastResult: AnisetteProbeResult = .unknown,
                 anisetteLastError: String? = nil,
@@ -122,6 +126,7 @@ public struct ReadinessEnvironment: Sendable {
         self.installCoordinationProbePassed = installCoordinationProbePassed
         self.profilesDirectoryPath = profilesDirectoryPath
         self.profilesDirectoryWritable = profilesDirectoryWritable
+        self.fakesignAvailable = fakesignAvailable
         self.profilesDirectoryProbeError = profilesDirectoryProbeError
         self.anisetteLastResult = anisetteLastResult
         self.anisetteLastError = anisetteLastError

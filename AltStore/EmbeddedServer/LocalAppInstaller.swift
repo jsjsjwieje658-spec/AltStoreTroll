@@ -56,8 +56,34 @@ final class LocalAppInstaller {
             OperationJournalRecorder.shared.begin("install", detail: bundleIdentifier)
             defer { OperationJournalRecorder.shared.end("install") }
 
-            // Profiles must be on disk before installd validates the signature.
-            if let activeProfiles = activeProfiles {
+            let environment = Self.trollStoreEnvironment
+            let useFakesign = environment.canInstallWithoutProvisioningProfile
+
+            var installURL = fileURL
+            if useFakesign {
+                // TrollStore path: no Apple signing, no profile, so the unwritable
+                // /var/MobileDevice/ProvisioningProfiles stops being a blocker.
+                do {
+                    installURL = try self.fakesignedIPA(from: fileURL)
+                } catch {
+                    OperationJournalRecorder.shared.note("install", "fakesign failed: \(error.localizedDescription)")
+                    DiagnosisRecorder.shared.record(error,
+                                                    operation: "install",
+                                                    app: nil,
+                                                    stageOverride: .installation,
+                                                    extraEvidence: [
+                                                        DiagnosisEvidence(key: "install.mode", value: "trollstore-fakesign"),
+                                                        DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
+                                                        DiagnosisEvidence(key: "trollstore.environment", value: environment.summary),
+                                                        DiagnosisEvidence(key: "stderr.tail", value: OperationJournalRecorder.stderrTail())
+                                                    ])
+                    completionHandler(.failure(error))
+                    return
+                }
+            } else if let activeProfiles = activeProfiles {
+                // Apple path only: profiles must be on disk before installd validates the
+                // signature. On TrollStore this directory cannot exist (uid mobile vs root),
+                // so staging it would fail every install.
                 self.removeInactiveFreeProfiles(keeping: activeProfiles)
             }
 
@@ -78,10 +104,18 @@ final class LocalAppInstaller {
                 return
             }
 
-            let options: [String: Any] = [
-                "CFBundleIdentifier": bundleIdentifier,
-                "AllowInstallLocalProvisioned": NSNumber(value: true)
+            var options: [String: Any] = [
+                "CFBundleIdentifier": bundleIdentifier
             ]
+            if !useFakesign {
+                // Tells installd the profile only lives inside the app bundle. Meaningless
+                // (and rejected) for a fake-signed app, which carries no profile at all.
+                options["AllowInstallLocalProvisioned"] = NSNumber(value: true)
+            }
+
+            OperationJournalRecorder.shared.note("install",
+                                                 "mode=" + (useFakesign ? "trollstore-fakesign" : "apple-signed")
+                                                 + " file=" + installURL.lastPathComponent)
 
             // Private-framework calls can raise NSException (not NSError); without the
             // guard the process is killed before the catch block below ever runs.
@@ -89,7 +123,7 @@ final class LocalAppInstaller {
             var installError: Error?
             let didInstall = ALTPerformGuardedBOOL({
                 do {
-                    try lsApplicationWorkspace.default.installApplication(fileURL, withOptions: options)
+                    try lsApplicationWorkspace.default.installApplication(installURL, withOptions: options)
                     return true
                 } catch {
                     installError = error
@@ -216,6 +250,58 @@ final class LocalAppInstaller {
 
             completionHandler(.success(()))
         }
+    }
+
+    // MARK: TrollStore
+
+    /// Detected once per launch; cheap (three file-existence checks + one dlsym).
+    static let trollStoreEnvironment: TrollStoreEnvironment = {
+        let bundleURL = Bundle.main.bundleURL
+        let markerPresent = TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL) { path in
+            FileManager.default.fileExists(atPath: path)
+        }
+
+        // TrollStore.app / TrollStoreLite.app live either in /Applications or in the
+        // container tree; the marker check above already covers "installed by TrollStore".
+        let trollStoreAppPresent = ["/Applications/TrollStore.app", "/Applications/TrollStoreLite.app"]
+            .contains { FileManager.default.fileExists(atPath: $0) }
+
+        return TrollStoreEnvironment.make(isInstalledByTrollStore: markerPresent,
+                                          trollStoreAppInstalled: trollStoreAppPresent,
+                                          fakesignToolAvailable: LocalFakesigner.shared.isAvailable)
+    }()
+
+    /// Unzips `ipaURL`, fake-signs the bundle, and returns a new .ipa.
+    ///
+    /// This is what makes installs possible on this device at all: installd accepts a
+    /// coretrust-bypass (fake) signature without any provisioning profile, while an
+    /// Apple-signed app would need `embedded.mobileprovision` *and* the system-wide copy in
+    /// /var/MobileDevice/ProvisioningProfiles, which this app can never write.
+    private func fakesignedIPA(from ipaURL: URL) throws -> URL {
+        let workDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Fakesign-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
+
+        OperationJournalRecorder.shared.begin("fakesign-unzip", detail: ipaURL.lastPathComponent)
+        let appBundleURL: URL
+        do {
+            guard let unzipped = try FileManager.default.unzipAppBundle(at: ipaURL, toDirectory: workDirectory) else {
+                OperationJournalRecorder.shared.end("fakesign-unzip", detail: "no app bundle in archive")
+                throw LocalFakesigner.FakesignError.noExecutable(ipaURL.lastPathComponent)
+            }
+            appBundleURL = unzipped
+        } catch {
+            OperationJournalRecorder.shared.end("fakesign-unzip", detail: "threw: \(error.localizedDescription)")
+            throw error
+        }
+        OperationJournalRecorder.shared.end("fakesign-unzip")
+
+        let entitlements = LocalFakesigner.shared.entitlements(ofAppBundleAt: appBundleURL)
+        try LocalFakesigner.shared.fakesign(appBundleURL: appBundleURL, entitlements: entitlements)
+
+        OperationJournalRecorder.shared.begin("fakesign-zip")
+        defer { OperationJournalRecorder.shared.end("fakesign-zip") }
+        return try FileManager.default.zipAppBundle(at: appBundleURL)
     }
 
     /// Resolves LSApplicationWorkspace without force-unwrapping: a nil class used to be

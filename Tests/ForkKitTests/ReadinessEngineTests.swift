@@ -176,6 +176,32 @@ final class ReadinessEngineTests: XCTestCase {
         XCTAssertTrue(item?.detail.contains("permission") == true)
     }
 
+    /// Device log 2026-11-28: /var/MobileDevice/ProvisioningProfiles returned EPERM on an
+    /// install path that no longer needs it (TrollStore fakesign). Reporting "needs
+    /// attention" there sent the diagnosis in the wrong direction, so the item must be
+    /// ready and must say why the directory is irrelevant.
+    func testProfilesDirectoryIsNotABlockerWhenFakesignIsAvailable() {
+        var environment = self.readyEnvironment()
+        environment.profilesDirectoryWritable = false
+        environment.profilesDirectoryProbeError = "Error Domain=NSPOSIXErrorDomain Code=1 \"Operation not permitted\""
+        environment.fakesignAvailable = true
+
+        let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
+        XCTAssertEqual(item?.status, .ready)
+        XCTAssertTrue(item?.detail.contains("fake-sign") == true)
+        XCTAssertEqual(item?.remediation, [])
+    }
+
+    func testProfilesDirectoryWarningExplainsRootOwnership() {
+        var environment = self.readyEnvironment()
+        environment.profilesDirectoryWritable = false
+        environment.fakesignAvailable = false
+
+        let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
+        XCTAssertEqual(item?.status, .warning)
+        XCTAssertTrue(item?.remediation.joined().contains("uid mobile") == true)
+    }
+
     func testServerCategorySortsFirst() {
         let report = self.engine.evaluate(self.readyEnvironment())
         XCTAssertEqual(report.categories.first, .server)

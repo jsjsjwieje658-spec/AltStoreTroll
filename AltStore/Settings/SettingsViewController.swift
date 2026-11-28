@@ -1055,6 +1055,14 @@ private extension SettingsViewController
 
     @objc func refreshReadinessHeader()
     {
+        // CRASH FIX (2026-11-28). This runs as a NotificationCenter observer, i.e. on the
+        // thread that posted — `EmbeddedServer.stop()` posts from a background queue. The
+        // body mutates the table header and the layout engine, which raises
+        // NSInternalInconsistencyException ("Modifications to the layout engine must not be
+        // performed from a background thread") and terminates the app. That exception is
+        // invisible to Swift and killed AltStore during every install/refresh.
+        guard !MainThread.deferToMainIfNeeded({ [weak self] in self?.refreshReadinessHeader() }) else { return }
+
         guard let headerView = self.readinessHeaderView else { return }
 
         let report = ReadinessEngine().evaluate(AppReadinessEnvironment.make())

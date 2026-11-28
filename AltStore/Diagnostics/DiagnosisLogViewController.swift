@@ -65,6 +65,10 @@ final class DiagnosisLogViewController: UITableViewController {
     }
 
     @objc private func reloadReports() {
+        // DiagnosisRecorder posts from a utility queue; reloading a table view there is the
+        // same off-main UIKit mutation that killed the app from the readiness header.
+        guard !MainThread.deferToMainIfNeeded({ [weak self] in self?.reloadReports() }) else { return }
+
         self.reports = DiagnosisRecorder.shared.reports()
         self.tableView.reloadData()
         self.refreshControl?.endRefreshing()

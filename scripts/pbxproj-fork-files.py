@@ -37,6 +37,7 @@ SOURCES = [
     "AltStore/EmbeddedServer/LoopbackConnection.swift",
     "AltStore/EmbeddedServer/EmbeddedServerRequestHandler.swift",
     "AltStore/EmbeddedServer/LocalAppInstaller.swift",
+    "AltStore/EmbeddedServer/LocalFakesigner.swift",
     "AltStore/EmbeddedServer/LocalAnisetteProvider.swift",
     "AltStore/EmbeddedServer/AnisetteV3Client.swift",
     "AltStore/Diagnostics/DiagnosisRecorder.swift",
@@ -67,6 +68,8 @@ SOURCES = [
     "AltStore/ForkKit/Support/AltStoreBundleIdentifier.swift",
     "AltStore/ForkKit/Support/AltSignAppleAPIErrorCodes.swift",
     "AltStore/ForkKit/Support/DeviceUDID.swift",
+    "AltStore/ForkKit/Support/MainThread.swift",
+    "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
 ]
 

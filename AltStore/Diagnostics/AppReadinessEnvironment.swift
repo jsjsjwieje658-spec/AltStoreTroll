@@ -24,7 +24,8 @@ enum AppReadinessEnvironment {
         var environment = ReadinessEnvironment(
             entitlements: EntitlementReader.stringValues(),
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            isTrollStoreInstalled: EntitlementReader.isLikelyTrollStoreInstalled,
+            isTrollStoreInstalled: LocalAppInstaller.trollStoreEnvironment.isInstalledByTrollStore
+                || LocalAppInstaller.trollStoreEnvironment.trollStoreAppInstalled,
             isJailbroken: UIDevice.current.isJailbroken,
             embeddedServerState: EmbeddedServer.shared.state.lifecycle,
             embeddedServerLastError: EmbeddedServer.shared.lastErrorDescription,
@@ -37,6 +38,9 @@ enum AppReadinessEnvironment {
             // LocalAppInstaller.probeProfilesDirectoryWritability).
             profilesDirectoryWritable: LocalAppInstaller.shared.probeProfilesDirectoryWritability(),
             profilesDirectoryProbeError: LocalAppInstaller.lastProfilesProbeErrorDescription,
+            // With fakesigning available the profile directory is not part of the install
+            // path, so the readiness card must not flag it (see TrollStoreEnvironment).
+            fakesignAvailable: LocalAppInstaller.trollStoreEnvironment.canInstallWithoutProvisioningProfile,
             anisetteLastResult: LocalAnisetteProvider.shared.lastResult,
             anisetteLastError: LocalAnisetteProvider.shared.lastErrorDescription,
             anisetteProvider: LocalAnisetteProvider.shared.lastProvider?.rawValue

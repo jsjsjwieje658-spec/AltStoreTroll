@@ -20,7 +20,11 @@ enum ForkBuildStamp {
     /// `crash-journal`: every pipeline step is journaled with fsync, stderr is captured,
     /// fatal signals are recorded and re-raised, and the Objective-C exception guard is in
     /// place. If the app still dies, the export names the step it died in.
-    static let identifier = "2026-11-27-crash-journal"
+    ///
+    /// `mainthread-fakesign`: the off-main UIKit crash is fixed (the actual reason the app
+    /// vanished — evidence in docs/CRASH_TRIAGE.md), and installs use the TrollStore
+    /// fake-sign path so /var/MobileDevice/ProvisioningProfiles is no longer required.
+    static let identifier = "2026-11-28-mainthread-fakesign"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

@@ -108,3 +108,41 @@ With the journal saying `sign`, the next question is always the same: does ldid 
 specific Mach-O? Extract the app bundle that `ResignApp` was working on and run the same
 `ldid` from the repo over it on a Mac: if it fails there too, the IPA is the problem and
 the fallback is the fakesign + TrollStore-entitlements path (see `DECISIONS.md`, D12).
+
+## 6. SOLVED (2026-11-28): the crash was UIKit off the main thread
+
+The journal + stderr capture from the previous build caught it on the first run. The
+captured stderr ends with:
+
+```
+*** Terminating app due to uncaught exception 'NSInternalInconsistencyException',
+reason: 'Modifications to the layout engine must not be performed from a background thread
+after it has been accessed from the main thread.'
+Stack:
+  5 AltStore  SettingsViewController.layoutReadinessHeader(…)
+  6 AltStore  SettingsViewController.refreshReadinessHeader(…)
+ 13 AltStore  EmbeddedServer.setState(…)
+ 14 AltStore  EmbeddedServer.stop()
+```
+
+and the journal's last line is `{"kind":"crash","phase":"Authentication","signo":6}` — SIGABRT
+during authentication, which is when the embedded server is stopped and restarted.
+
+Chain: `EmbeddedServer.stop()` (background queue) → `setState` → `NotificationCenter.post`
+→ `SettingsViewController.refreshReadinessHeader` (runs on the **posting** thread) →
+`UITableView.tableHeaderView = …` → layout engine → NSException → process killed.
+
+Nothing could report it: `NSInternalInconsistencyException` cannot be caught by Swift, and
+the app died before any operation result existed. It was not ldid, not jetsam, not the UDID.
+
+Fixes:
+
+* `ForkKit/Support/MainThread.swift` — `MainThread.run` / `deferToMainIfNeeded`.
+* `SettingsViewController.refreshReadinessHeader` and
+  `DiagnosisLogViewController.reloadReports` hop to main before touching UIKit.
+* `EmbeddedServer.setState` posts its notification on the main thread, so any future
+  observer is safe by default.
+
+`OperationJournal`, stderr capture and the signal handler stayed: they are what turned a
+silent kill into a named phase plus an exception reason, and they will do it again for the
+next failure.

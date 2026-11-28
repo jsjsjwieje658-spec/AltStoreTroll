@@ -568,6 +568,9 @@
 		F0BD294D110E25EB9C3CA4DA /* DeviceUDID.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08745CF40260CE838D7BF22 /* DeviceUDID.swift */; };
 		F00742B0496944CB887A9E65 /* OperationJournalRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AE8509963BD8B455343CDB /* OperationJournalRecorder.swift */; };
 		F06B746B27A5D96EBA4942AD /* OperationJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F674B99EA40E4296DAEAB5 /* OperationJournal.swift */; };
+		F0A687919820529D2C5AFA91 /* LocalFakesigner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05E88E16659AFCF096C3614 /* LocalFakesigner.swift */; };
+		F067670D92BC4AFBDBC1A31D /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = F038B99CC815209E15D8E40B /* MainThread.swift */; };
+		F0846F50E21D120878581734 /* TrollStoreEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1313,6 +1316,9 @@
 		F08745CF40260CE838D7BF22 /* DeviceUDID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceUDID.swift; path = AltStore/ForkKit/Support/DeviceUDID.swift; sourceTree = SOURCE_ROOT; };
 		F0AE8509963BD8B455343CDB /* OperationJournalRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OperationJournalRecorder.swift; path = AltStore/Diagnostics/OperationJournalRecorder.swift; sourceTree = SOURCE_ROOT; };
 		F0F674B99EA40E4296DAEAB5 /* OperationJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OperationJournal.swift; path = AltStore/ForkKit/Diagnostics/OperationJournal.swift; sourceTree = SOURCE_ROOT; };
+		F05E88E16659AFCF096C3614 /* LocalFakesigner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalFakesigner.swift; path = AltStore/EmbeddedServer/LocalFakesigner.swift; sourceTree = SOURCE_ROOT; };
+		F038B99CC815209E15D8E40B /* MainThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MainThread.swift; path = AltStore/ForkKit/Support/MainThread.swift; sourceTree = SOURCE_ROOT; };
+		F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreEnvironment.swift; path = AltStore/ForkKit/Support/TrollStoreEnvironment.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1437,6 +1443,7 @@
 				F0DFE4BA84C5E4B7AD0DF214 /* LoopbackConnection.swift */,
 				F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */,
 				F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */,
+				F05E88E16659AFCF096C3614 /* LocalFakesigner.swift */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
 				F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */,
 				F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */,
@@ -1467,11 +1474,14 @@
 				F0B1FF1B13C45068693FF8D6 /* AltStoreBundleIdentifier.swift */,
 				F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */,
 				F08745CF40260CE838D7BF22 /* DeviceUDID.swift */,
+				F038B99CC815209E15D8E40B /* MainThread.swift */,
+				F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3578,6 +3588,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0A687919820529D2C5AFA91 /* LocalFakesigner.swift in Sources */,
+				F067670D92BC4AFBDBC1A31D /* MainThread.swift in Sources */,
+				F0846F50E21D120878581734 /* TrollStoreEnvironment.swift in Sources */,
 				F00742B0496944CB887A9E65 /* OperationJournalRecorder.swift in Sources */,
 				F06B746B27A5D96EBA4942AD /* OperationJournal.swift in Sources */,
 				F093D0C5ACBFF39E27805AD7 /* DeviceIdentity.swift in Sources */,
