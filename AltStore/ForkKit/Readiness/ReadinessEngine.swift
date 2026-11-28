@@ -169,28 +169,20 @@ public struct ReadinessEngine: Sendable {
                                        remediation: ["Run the self-test."]))
         }
 
-        if !environment.profilesDirectoryWritable && environment.fakesignAvailable {
-            // TrollStore path: the install never stages a profile, so an unwritable
-            // /var/MobileDevice is irrelevant. Saying "needs attention" here sent three
-            // rounds of diagnosis in the wrong direction.
+        if !environment.profilesDirectoryWritable {
+            // Round 13: this directory is *never* a precondition for an install. installd
+            // installs the profile that travels inside the bundle
+            // (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`) when the install
+            // carries AllowInstallLocalProvisioned, so an unwritable /var/MobileDevice (root's,
+            // uid mobile here) only means free-account profile *cleanup* cannot happen here.
+            // Reporting it as a blocker sent two rounds of diagnosis in the wrong direction.
+            let reason = environment.profilesDirectoryProbeError.map { " Probe: \($0)" } ?? ""
             items.append(ReadinessItem(id: "install.profiles-directory",
                                        title: "Provisioning profile directory",
                                        category: .installation,
                                        status: .ready,
-                                       detail: "\(environment.profilesDirectoryPath) is root-owned and not writable by this app (uid mobile). Not required: installs use the TrollStore fake-sign path, which needs no provisioning profile.",
+                                       detail: "\(environment.profilesDirectoryPath) is root-owned and not writable by this app (uid mobile). Not required for installs: AltSign embeds the profile in the bundle (embedded.mobileprovision) and installd installs it from there when the install carries AllowInstallLocalProvisioned. The directory only matters for AltDaemon-style cleanup of free-account profiles.\(reason)",
                                        remediation: []))
-        } else if !environment.profilesDirectoryWritable {
-            let reason = environment.profilesDirectoryProbeError.map { " Reason: \($0)" } ?? ""
-            items.append(ReadinessItem(id: "install.profiles-directory",
-                                       title: "Provisioning profile directory",
-                                       category: .installation,
-                                       status: .warning,
-                                       detail: "\(environment.profilesDirectoryPath) could not be created/written, so Apple-signed installs cannot stage a provisioning profile.\(reason)",
-                                       remediation: [
-                                        "This directory is created by installd, AltServer (over AFC) or AltDaemon (as root). An app running as uid mobile cannot create it — no entitlement changes that, so ignore the earlier advice to check no-sandbox.",
-                                        "Fake-sign installs (TrollStore) do not need it: if this build reports 'fakesign unavailable', the bundled ldid symbol is missing and only that needs fixing.",
-                                        "Otherwise install once through SideStore/AltServer on another machine, which creates the directory, then retry."
-                                       ]))
         } else {
             items.append(ReadinessItem(id: "install.profiles-directory",
                                        title: "Provisioning profile directory",

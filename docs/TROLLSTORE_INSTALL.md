@@ -37,6 +37,25 @@ installd only trusts a free development certificate when the *same* profile is i
 system-wide (`MISProvisioningProfileRemoved` + `AllowInstallLocalProvisioned`), and this
 app cannot put it there.
 
+> **Correction, round 13 (log.zip-8).** The last sentence is wrong, and it sent a whole
+> round of work in the wrong direction. `AllowInstallLocalProvisioned` means *"the profile
+> for this bundle lives inside the bundle"*: installd installs it itself, as root, during
+> verification —
+>
+> ```
+> installd: -[MIInstallableBundle _installEmbeddedProfileInBundle:]:
+>           Could not install embedded profile: 0xe8008012 (Unsupported device)
+> ```
+>
+> — so a system-wide copy under `/var/MobileDevice/ProvisioningProfiles` is **not** a
+> precondition. What is true is only this: *this app* cannot create that directory itself,
+> which matters for AltDaemon-style free-account profile *cleanup*, not for installing.
+> AltDaemon (`AltDaemon/AppManager.swift`) and SideStore (`installation_proxy Install` with
+> `PackageType = "Developer"` over minimuxer) both install Apple-signed bundles without the
+> app writing that directory. Round 13 therefore restored the Apple-signed path as the
+> second rung of the install ladder (`ForkKit/Support/InstallStrategyPlan.swift`) and made
+> fake-signing the last resort. See `docs/CRASH_TRIAGE.md` Case 9.
+
 ## 2. What TrollStore does instead: fake-sign, no profile
 
 `opa334/TrollStore` does not use Apple signing at all. It re-signs the bundle with a
@@ -68,14 +87,19 @@ No provisioning profile, no certificate, no 7-day expiry — the whole Apple ide
    `isAvailable` false, which the readiness card reports.
    Entitlements are read from the bundle itself (`ldid -e`), i.e. the app keeps exactly the
    entitlements it shipped with — the same rule TrollStore applies.
-3. **Installs without staging profiles** — `LocalAppInstaller.installApp` unzips → fake-signs
-   → re-zips → `installApplication:withOptions:` **without** `AllowInstallLocalProvisioned`
-   and **without** touching `/var/MobileDevice`. Journal phases: `fakesign-unzip`,
-   `fakesign`, `fakesign-zip`, `install` (with `mode=trollstore-fakesign` in the note line).
-4. **Stops calling it a blocker** — `ReadinessEngine`: when fakesigning is available the
-   profile-directory item is `ready` with the explanation that it is root-owned and not
-   needed; when it is not available, the remediation now says the truth (uid mobile vs
-   root, only AltServer/AltDaemon/installd can create it).
+3. **Installs through an ordered ladder** (`InstallStrategyPlan`, round 13) instead of always
+   fake-signing: `trollstore-helper` (when the helper exists) → `apple-signed` (the .ipa as
+   AltSign signed it, with `AllowInstallLocalProvisioned`; installd installs the profile from
+   the bundle) → `trollstore-fakesign` (only for an .ipa without a profile). The .ipa's ZIP
+   index is read first (`IPAZipIndex`) to find `embedded.mobileprovision`. Journal: `plan=…`,
+   `plan: …` notes, `ipa: … entries, embedded profile: …`, `attempt 1/3: mode=…`.
+   The fakesign rungs keep their phases: `fakesign-unzip`, `fakesign`, `fakesign-zip`.
+4. **Stops calling the profile directory a blocker** — `ReadinessEngine`: the
+   `/var/MobileDevice/ProvisioningProfiles` item is always `ready` now, with the explanation
+   that installd installs the embedded profile, so an unwritable directory only costs
+   free-account profile cleanup. A permission denial when staging profiles is journaled and
+   skipped (`ProvisioningProfileStaging`), because it can never succeed as uid mobile and is
+   not needed for the install.
 
 ## 4. How to read the next log
 

@@ -54,7 +54,17 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
-    static let identifier = "2026-11-28-coretrust-helper"
+    /// `apple-signed-first`: log.zip-8 proved the previous ordering wrong. Every install ran
+    /// `mode=trollstore-fakesign (TrollStore helper missing)` — decided from the *device* — and
+    /// installd answered 0xe800801c, while the Apple-signed bundle AltSign had just produced sat
+    /// inside the same .ipa, never offered to installd. `InstallStrategyPlan` now decides
+    /// per-artefact (helper → Apple-signed → fakesign), reads the .ipa's ZIP index
+    /// (`IPAZipIndex`) for embedded.mobileprovision, installs the Apple-signed bundle with
+    /// AllowInstallLocalProvisioned (AltDaemon/SideStore do exactly this) and only fake-signs as
+    /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
+    /// precondition: installd installs the profile from the bundle
+    /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
+    static let identifier = "2026-11-28-apple-signed-first"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

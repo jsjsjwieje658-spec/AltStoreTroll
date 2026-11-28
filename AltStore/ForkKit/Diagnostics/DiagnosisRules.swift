@@ -603,6 +603,27 @@ public enum DiagnosisRules {
         ))
     }
 
+    // MARK: Install strategy ladder
+
+    /// `InstallStrategyPlan` leaves the app with nothing it can try (no helper, no profile in
+    /// the .ipa, no ldid in-process). Reported explicitly instead of as a generic failure.
+    private static func resolveInstallStrategyError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == "io.altstore.embedded.InstallStrategy" else { return nil }
+
+        return DiagnosisResolution(ruleID: "install.noUsableStrategy", rootCause: cause(
+            id: "install.noUsableStrategy",
+            title: "No install strategy can work with this .ipa on this device",
+            explanation: "The install ladder is built from three facts: does TrollStore.app/trollstorehelper exist (ldid + CoreTrust bypass), does the .ipa contain Payload/App.app/embedded.mobileprovision (Apple-signed, verifiable by installd), and is ldid available in-process (fake signature). All three were unavailable or the plan was empty, so the .ipa was never handed to installd. install.plan in the evidence holds the exact combination that was observed.",
+            remediation: [
+                "If the .ipa came from Files, retry the import: it has to be re-signed with your certificate first (ResignApp), which is what writes embedded.mobileprovision into the bundle.",
+                "If signing failed before the install, fix that first — the journal shows the ResignApp/Sign step right before install.",
+                "Without a profile and without TrollStore there is no way to install on this device: use AltServer on a computer."
+            ],
+            severity: .error,
+            stage: .installation
+        ))
+    }
+
     // MARK: Install via TrollStore's helper
 
     /// Failures of `TrollStore.app/trollstorehelper install <ipa>` (see
@@ -616,7 +637,7 @@ public enum DiagnosisRules {
             return DiagnosisResolution(ruleID: "install.trollstoreHelperMissing", rootCause: cause(
                 id: "install.trollstoreHelperMissing",
                 title: "TrollStore's helper (trollstorehelper) is not installed, so the app cannot be signed for installd",
-                explanation: "This build installs by handing the .ipa to TrollStore's own setuid helper, because that helper is what produces the signature installd accepts: ldid ad-hoc signing followed by the CoreTrust bypass (fake root certificate as a second signer), plus System registration so FrontBoard will launch the app. No TrollStore.app/trollstorehelper was found in /Applications or under /var/containers/Bundle/Application, so the fork fell back to its in-process ldid path, which cannot satisfy installd on a stock device (0xe800801c).",
+                explanation: "This build installs by handing the .ipa to TrollStore's own setuid helper, because that helper is what produces the signature installd accepts: ldid ad-hoc signing followed by the CoreTrust bypass (fake root certificate as a second signer), plus System registration so FrontBoard will launch the app. No TrollStore.app/trollstorehelper was found in /Applications or under /var/containers/Bundle/Application, so the fork moved to the next strategy in install.plan: the Apple-signed .ipa (when it carries embedded.mobileprovision), and only after that an in-process ldid fake signature, which cannot satisfy installd on a stock device (0xe800801c).",
                 remediation: [
                     "Install TrollStore.app (or reinstall it if it was removed) and open it once so its helper is registered.",
                     "Keep the helper in place: it is installed setuid root inside TrollStore.app and is what performs the fake-root-certificate signing.",
@@ -663,6 +684,37 @@ public enum DiagnosisRules {
         let text = input.searchableText
 
         if let resolution = resolveTrollStoreHelperError(input) { return resolution }
+        if let resolution = resolveInstallStrategyError(input) { return resolution }
+
+        // installd verified the profile and the signature but found an entitlement the
+        // profile does not permit (0xE8008016, LibMISErrorNumber -402620394):
+        //
+        //   installd: entitlement 'beta-reports-active' has value not permitted by
+        //   provisioning profile
+        //   … : 0xe8008016 (Entitlements found that are not permitted by provisioning profile)
+        //
+        // This is *not* a CoreTrust problem: the signature chain was accepted, so the Apple
+        // path works and the bundle itself needs a narrower entitlement set (a free profile
+        // only permits what the App ID enables).
+        let entitlementsNotPermitted = text.localizedCaseInsensitiveContains("0xe8008016")
+            || text.localizedCaseInsensitiveContains("-402620394")
+            || text.localizedCaseInsensitiveContains("not permitted by provisioning profile")
+            || text.localizedCaseInsensitiveContains("Entitlements found that are not permitted")
+
+        if entitlementsNotPermitted {
+            return DiagnosisResolution(ruleID: "install.entitlementsNotPermittedByProfile", rootCause: cause(
+                id: "install.entitlementsNotPermittedByProfile",
+                title: "The app asks for entitlements the provisioning profile does not allow (0xE8008016)",
+                explanation: "installd accepted the certificate chain and the profile, then compared the bundle's entitlements with the profile's. At least one entitlement in the signed bundle (for example aps-environment, an app group, or a *-reports-active key) is not enabled for this App ID in the developer team, so the profile cannot authorise it. The Apple-signed path itself is working — this is the last check before the bundle is copied in, and it fails on the bundle's content, not on the device.",
+                remediation: [
+                    "Refresh the app inside AltStore: the App ID and profile are re-fetched, and free profiles only carry the capabilities the App ID declares.",
+                    "If the app needs a capability the resolver does not enable (push, app groups), sign it with a paid team / a profile that enables it — a free account cannot authorise those entitlements.",
+                    "Export the Diagnosis Log: install.attempts shows whether the Apple-signed attempt was the one that failed (it always is for 0xE8008016 — fake signatures fail earlier with 0xe800801c)."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
 
         // This fork used to fake-sign with ldid and hand the result straight to
         // LSApplicationWorkspace. ldid succeeds and installd still refuses, because an
@@ -686,11 +738,11 @@ public enum DiagnosisRules {
             return DiagnosisResolution(ruleID: "install.coretrustFakesignNotTrusted", rootCause: cause(
                 id: "install.coretrustFakesignNotTrusted",
                 title: "installd found no signature it trusts (0xe800801c) — the app was only fake-signed with ldid",
-                explanation: "installd verifies every bundle with libmis/CoreTrust before copying it. An ldid ad-hoc signature is structurally valid but has no certificate chain, so verification reports \"No code signature found\" (MIInstallerErrorDomain 13, LegacyErrorString ApplicationVerificationFailed, LibMISErrorNumber -402620388). This is exactly the step TrollStore adds on top of ldid: after signing the bundle it applies the CoreTrust bypass, inserting a fake root certificate as an extra signer (multiple signers are what the AMFI/CoreTrust bug mis-verifies). Without that bypass no tool — installer, helper or this app — can install an unsigned/ad-hoc app on a stock device.",
+                explanation: "installd verifies every bundle with libmis/CoreTrust before copying it. An ldid ad-hoc signature is structurally valid but has no certificate chain, so verification reports \"No code signature found\" (MIInstallerErrorDomain 13, LegacyErrorString ApplicationVerificationFailed, LibMISErrorNumber -402620388). This is exactly the step TrollStore adds on top of ldid: after signing the bundle it applies the CoreTrust bypass, inserting a fake root certificate as an extra signer (multiple signers are what the AMFI/CoreTrust bug mis-verifies). This report now means the install ladder reached its *last* strategy: the .ipa carried no embedded.mobileprovision (so installd had no profile to verify) and TrollStore.app/trollstorehelper was not found. install.plan in the evidence lists what was tried, in order.",
                 remediation: [
-                    "Install TrollStore.app on this device and keep its bundled ldid installed (TrollStore → Settings → Install ldid): this build delegates the install to TrollStore's own helper, which performs ldid + CoreTrust bypass + System registration.",
-                    "If TrollStore.app is present but was removed from /Applications, reinstall it so TrollStore.app/trollstorehelper exists again; Server Status → Environment now shows whether the helper was found.",
-                    "Without TrollStore, use AltServer on a computer (Apple-signed install) — a fake signature can never satisfy installd on a non-jailbroken device."
+                    "Check install.plan in the evidence: if \"apple-signed\" is missing, the .ipa has no embedded profile — re-import/refresh it so it is re-signed with your certificate (that step writes embedded.mobileprovision).",
+                    "If \"apple-signed\" is in the plan, the profile-only path was refused earlier and its error is the one to fix; this 0xe800801c line is then just the end of the ladder.",
+                    "Install TrollStore.app and keep its bundled ldid installed (TrollStore → Settings → Install ldid) only if you want to install unsigned builds: its helper applies ldid + CoreTrust bypass + System registration."
                 ],
                 severity: .error,
                 stage: .installation
@@ -753,11 +805,12 @@ public enum DiagnosisRules {
                 || text.localizedCaseInsensitiveContains("no valid provisioning profile") {
                 let resolution = DiagnosisResolution(ruleID: "install.profileMissing", rootCause: cause(
                     id: "install.profileMissing",
-                    title: "No matching provisioning profile on the device",
-                    explanation: "installd requires the profile to be present under /var/MobileDevice/ProvisioningProfiles before a local-provisioned install is allowed.",
+                    title: "installd could not find a provisioning profile it can use",
+                    explanation: "installd looks for the profile in two places: inside the bundle (embedded.mobileprovision, which it installs itself during verification when the install carries AllowInstallLocalProvisioned) and in the system-wide store at /var/MobileDevice/ProvisioningProfiles. It found neither a bundle profile that covers this device nor a system copy. On a non-jailbroken device only the first can exist, because that directory belongs to root — so this error means the bundle AltSign produced has no usable profile: the resign step did not write it, or the profile is for another App ID/team.",
                     remediation: [
-                        "Retry the install so the embedded server writes the profile.",
-                        "Verify the profile directory is writable (Server Status) — this needs the no-sandbox entitlement."
+                        "Refresh the app inside AltStore so it is re-signed and a fresh profile is embedded (ResignApp → Sign → embedded.mobileprovision).",
+                        "Check Server Status → Signing: the profile must name this app's bundle ID and list this device's UDID.",
+                        "If the profile was revoked in the developer portal, sign out and back in so AltStore fetches a new one."
                     ],
                     severity: .error,
                     stage: .provisioningProfile

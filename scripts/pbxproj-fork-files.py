@@ -41,6 +41,11 @@ SOURCES = [
     # Runs TrollStore's setuid helper (ldid + CoreTrust bypass + System registration), which
     # is the only signature installd accepts on a stock device.
     "AltStore/EmbeddedServer/TrollStoreHelperRunner.swift",
+    # Reads an .ipa's ZIP central directory (no unzip) so the installer knows whether the
+    # bundle carries embedded.mobileprovision before choosing a strategy.
+    "AltStore/ForkKit/Support/IPAZipIndex.swift",
+    # The install ladder: TrollStore helper → Apple-signed bundle → in-process fakesign.
+    "AltStore/ForkKit/Support/InstallStrategyPlan.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).
     "AltStore/EmbeddedServer/LdidCallGuard.cpp",
     "AltStore/EmbeddedServer/LocalAnisetteProvider.swift",

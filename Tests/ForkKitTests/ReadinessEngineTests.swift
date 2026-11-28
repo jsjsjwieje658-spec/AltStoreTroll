@@ -172,14 +172,16 @@ final class ReadinessEngineTests: XCTestCase {
         environment.profilesDirectoryProbeError = "You don’t have permission to save the file (path: /var/MobileDevice/ProvisioningProfiles)."
 
         let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
-        XCTAssertEqual(item?.status, .warning)
+        // Round 13: the directory is not required for an install, so the probe error is
+        // surfaced as information (ready), never as a blocker.
+        XCTAssertEqual(item?.status, .ready)
         XCTAssertTrue(item?.detail.contains("permission") == true)
+        XCTAssertTrue(item?.detail.contains("embedded.mobileprovision") == true)
     }
 
     /// Device log 2026-11-28: /var/MobileDevice/ProvisioningProfiles returned EPERM on an
-    /// install path that no longer needs it (TrollStore fakesign). Reporting "needs
-    /// attention" there sent the diagnosis in the wrong direction, so the item must be
-    /// ready and must say why the directory is irrelevant.
+    /// install path that does not need it. Reporting "needs attention" there sent the
+    /// diagnosis in the wrong direction, so the item must be ready and must say why.
     func testProfilesDirectoryIsNotABlockerWhenFakesignIsAvailable() {
         var environment = self.readyEnvironment()
         environment.profilesDirectoryWritable = false
@@ -188,18 +190,19 @@ final class ReadinessEngineTests: XCTestCase {
 
         let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
         XCTAssertEqual(item?.status, .ready)
-        XCTAssertTrue(item?.detail.contains("fake-sign") == true)
+        XCTAssertTrue(item?.detail.contains("embedded.mobileprovision") == true)
         XCTAssertEqual(item?.remediation, [])
     }
 
-    func testProfilesDirectoryWarningExplainsRootOwnership() {
+    func testProfilesDirectoryExplainsRootOwnershipWithoutBlocking() {
         var environment = self.readyEnvironment()
         environment.profilesDirectoryWritable = false
         environment.fakesignAvailable = false
 
         let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
-        XCTAssertEqual(item?.status, .warning)
-        XCTAssertTrue(item?.remediation.joined().contains("uid mobile") == true)
+        XCTAssertEqual(item?.status, .ready)
+        XCTAssertTrue(item?.detail.contains("uid mobile") == true)
+        XCTAssertTrue(item?.detail.contains("AllowInstallLocalProvisioned") == true)
     }
 
     func testServerCategorySortsFirst() {

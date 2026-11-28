@@ -6,17 +6,22 @@
 //  (AltDaemon/AppManager.swift) so it can run *inside* the AltStore process
 //  instead of in a launchd daemon:
 //
-//    * install:   LSApplicationWorkspace installApplication:withOptions: with
-//                 AllowInstallLocalProvisioned, plus the iOS 26 fallback to
+//    * install:   an ordered ladder of strategies, decided per-artefact (see
+//                 ForkKit/Support/InstallStrategyPlan.swift):
+//                   1. TrollStore's setuid helper, when it exists — ldid + CoreTrust bypass.
+//                   2. the Apple-signed .ipa as AltSign produced it, installed with
+//                      `AllowInstallLocalProvisioned` so installd verifies the profile that
+//                      travels inside the bundle (what AltDaemon and SideStore do).
+//                   3. in-process ldid fake-signing, last resort only.
+//                 LaunchServices is used first, with the iOS 26 fallback to
 //                 InstallCoordination (LaunchServices returns unimpErr -4 there).
-//    * TrollStore builds: the .ipa is handed to TrollStore's own setuid helper instead,
-//                 because only it can add the fake root certificate (CoreTrust bypass /
-//                 multi-signer bug) that installd and FrontBoard require. See
-//                 ForkKit/Support/TrollStoreHelperPlan.swift and docs/CRASH_TRIAGE.md Case 7.
 //    * uninstall: LSApplicationWorkspace uninstallApplication:withOptions:.
 //    * profiles:  write/remove files in /var/MobileDevice/ProvisioningProfiles
 //                 under an NSFileCoordinator, then post
-//                 MISProvisioningProfileRemoved so iOS doesn't untrust the cert.
+//                 MISProvisioningProfileRemoved so iOS doesn't untrust the cert. On a
+//                 non-jailbroken device this directory belongs to root, so the write is a
+//                 best-effort no-op: installd installs the profile embedded in the bundle
+//                 itself (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
 //
 //  Differences from the daemon version (documented in docs/EMBEDDED_SERVER.md):
 //    * no ~6MB memory ceiling, so the .ipa never has to be streamed to a peer;
@@ -52,6 +57,25 @@ final class LocalAppInstaller {
 
     // MARK: App installation
 
+    /// Everything one install needs, carried down the strategy ladder.
+    private struct InstallContext {
+        let ipaURL: URL
+        let bundleIdentifier: String
+        let activeProfiles: Set<String>?
+        let environment: TrollStoreEnvironment
+        let plan: InstallStrategyPlan
+    }
+
+    /// One failed attempt, kept so the report can show the whole ladder.
+    private struct AttemptFailure {
+        let strategy: InstallStrategy
+        let error: Error
+
+        var summary: String {
+            "\(self.strategy.journalMode): " + LocalAppInstaller.describe(self.error)
+        }
+    }
+
     func installApp(at fileURL: URL,
                     bundleIdentifier: String,
                     activeProfiles: Set<String>?,
@@ -61,126 +85,302 @@ final class LocalAppInstaller {
             defer { OperationJournalRecorder.shared.end("install") }
 
             let environment = Self.trollStoreEnvironment
-            let useFakesign = environment.canInstallWithoutProvisioningProfile
 
-            // TrollStore path first: TrollStore's own setuid helper is the only thing on
-            // this device that can sign a bundle the way installd accepts it (ldid ad-hoc
-            // **plus** the fake-root-certificate CoreTrust bypass), and its default
-            // "custom" method registers the app as a System app so FrontBoard will launch
-            // it. See ForkKit/Support/TrollStoreHelperPlan.swift for the sources.
-            if useFakesign, let helperURL = TrollStoreHelperRunner.locateHelper() {
-                self.installWithTrollStoreHelper(ipaURL: fileURL,
-                                                 helperURL: helperURL,
-                                                 bundleIdentifier: bundleIdentifier,
-                                                 completionHandler: completionHandler)
+            // The strategy is decided by *what the artefact is*, not only by what the device
+            // looks like. Log 2026-11-28 (log.zip-8) shows the opposite order: every .ipa was
+            // fake-signed because the environment probe said "TrollStore-capable", and the
+            // Apple-signed bundle inside it was never offered to installd, so every install
+            // ended at 0xe800801c. See ForkKit/Support/InstallStrategyPlan.swift.
+            let profile = Self.provisioningProfileKnowledge(inIPAAt: fileURL)
+            let plan = InstallStrategyPlan.plan(profile: profile,
+                                                helperAvailable: environment.canInstallViaTrollStoreHelper,
+                                                fakeSignAvailable: environment.fakesignToolAvailable)
+
+            OperationJournalRecorder.shared.note("install",
+                                                 "plan=" + plan.summary
+                                                 + " file=" + fileURL.lastPathComponent
+                                                 + " env=[" + environment.summary + "]")
+            for note in plan.notes {
+                OperationJournalRecorder.shared.note("install", "plan: " + note)
+            }
+
+            let context = InstallContext(ipaURL: fileURL,
+                                         bundleIdentifier: bundleIdentifier,
+                                         activeProfiles: activeProfiles,
+                                         environment: environment,
+                                         plan: plan)
+
+            guard !plan.isEmpty else {
+                let error = NSError(domain: "io.altstore.embedded.InstallStrategy", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "There is no way to install this app on this device.",
+                    NSLocalizedFailureReasonErrorKey: "The .ipa has no embedded provisioning profile, TrollStore's helper is not installed and ldid is unavailable, so installd has nothing it would accept."
+                ])
+                self.recordFinalFailure(error, attempts: [], context: context, completionHandler: completionHandler)
                 return
             }
 
-            var installURL = fileURL
-            if useFakesign {
-                // No TrollStore.app: fall back to the in-process ldid fakesign. On a stock
-                // device this is not enough — installd answers 0xe800801c — so the journal
-                // records why we took this path, and DiagnosisRules turns the resulting
-                // error into `install.coretrustFakesignNotTrusted`.
-                OperationJournalRecorder.shared.note("install",
-                                                     "mode=trollstore-fakesign (TrollStore helper missing)")
-                do {
-                    installURL = try self.fakesignedIPA(from: fileURL)
-                } catch {
-                    OperationJournalRecorder.shared.note("install", "fakesign failed: \(error.localizedDescription)")
-                    DiagnosisRecorder.shared.record(error,
-                                                    operation: "install",
-                                                    app: nil,
-                                                    stageOverride: .installation,
-                                                    extraEvidence: [
-                                                        DiagnosisEvidence(key: "install.mode", value: "trollstore-fakesign"),
-                                                        DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
-                                                        DiagnosisEvidence(key: "trollstore.environment", value: environment.summary),
-                                                        DiagnosisEvidence(key: "stderr.tail", value: OperationJournalRecorder.stderrTail())
-                                                    ])
-                    completionHandler(.failure(error))
-                    return
-                }
-            } else if let activeProfiles = activeProfiles {
-                // Apple path only: profiles must be on disk before installd validates the
-                // signature. On TrollStore this directory cannot exist (uid mobile vs root),
-                // so staging it would fail every install.
-                self.removeInactiveFreeProfiles(keeping: activeProfiles)
-            }
+            self.runStrategies(plan.strategies,
+                               at: 0,
+                               context: context,
+                               failures: [],
+                               completionHandler: completionHandler)
+        }
+    }
 
-            guard let lsApplicationWorkspace = Self.launchServicesWorkspaceClass() else {
-                let error = NSError(domain: "io.altstore.embedded.LaunchServices", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "LSApplicationWorkspace is not available in this process.",
-                    NSLocalizedFailureReasonErrorKey: "LaunchServices was not loaded, or the class was renamed. The app has no way to install anything without it."
-                ])
-                DiagnosisRecorder.shared.record(error,
-                                                operation: "install",
-                                                app: nil,
-                                                stageOverride: .installation,
-                                                extraEvidence: [
-                                                    DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
-                                                    DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspaceUnavailable")
-                                                ])
+    /// Tries `strategies[index]`, and moves on to the next one when it fails.
+    private func runStrategies(_ strategies: [InstallStrategy],
+                               at index: Int,
+                               context: InstallContext,
+                               failures: [AttemptFailure],
+                               completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        guard index < strategies.count else {
+            let lastError = failures.last?.error ?? NSError(domain: "io.altstore.embedded.InstallStrategy", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Every install strategy failed."
+            ])
+            self.recordFinalFailure(lastError, attempts: failures, context: context, completionHandler: completionHandler)
+            return
+        }
+
+        let strategy = strategies[index]
+        OperationJournalRecorder.shared.note("install",
+                                             "attempt \(index + 1)/\(strategies.count): mode="
+                                             + strategy.journalMode + " — " + strategy.title)
+
+        self.attempt(strategy, context: context) { result in
+            switch result {
+            case .success:
+                OperationJournalRecorder.shared.note("install",
+                                                     "installed " + context.bundleIdentifier
+                                                     + " via " + strategy.journalMode)
+                completionHandler(.success(()))
+
+            case .failure(let error):
+                OperationJournalRecorder.shared.note("install",
+                                                     "attempt " + strategy.journalMode
+                                                     + " failed: " + Self.describe(error))
+                let nextFailures = failures + [AttemptFailure(strategy: strategy, error: error)]
+                self.runStrategies(strategies,
+                                   at: index + 1,
+                                   context: context,
+                                   failures: nextFailures,
+                                   completionHandler: completionHandler)
+            }
+        }
+    }
+
+    /// Performs one strategy. Everything asynchronous completes through `completionHandler`
+    /// on the install queue.
+    private func attempt(_ strategy: InstallStrategy,
+                         context: InstallContext,
+                         completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        switch strategy {
+        case .trollStoreHelper:
+            guard let helperURL = TrollStoreHelperRunner.locateHelper() else {
+                let error = NSError(domain: TrollStoreHelperPlan.errorDomain,
+                                    code: Int(TrollStoreHelperPlan.OwnCode.helperMissing.rawValue),
+                                    userInfo: [NSLocalizedDescriptionKey: "TrollStore.app/trollstorehelper is not installed."])
                 completionHandler(.failure(error))
                 return
             }
+            self.attemptTrollStoreHelper(context: context,
+                                         helperURL: helperURL,
+                                         completionHandler: completionHandler)
 
-            var options: [String: Any] = [
-                "CFBundleIdentifier": bundleIdentifier
-            ]
-            if !useFakesign {
-                // Tells installd the profile only lives inside the app bundle. Meaningless
-                // (and rejected) for a fake-signed app, which carries no profile at all.
+        case .appleSigned, .fakeSigned:
+            var installURL = context.ipaURL
+
+            if strategy.needsFakesign {
+                do {
+                    installURL = try self.fakesignedIPA(from: context.ipaURL)
+                } catch {
+                    completionHandler(.failure(error))
+                    return
+                }
+            } else if let activeProfiles = context.activeProfiles {
+                // Best-effort: free-account profile hygiene. This directory belongs to root,
+                // so on this device it is a no-op that must not fail the install — installd
+                // installs the *embedded* profile itself during verification
+                // (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
+                self.removeInactiveFreeProfiles(keeping: activeProfiles)
+            }
+
+            var options: [String: Any] = ["CFBundleIdentifier": context.bundleIdentifier]
+            if strategy.allowsLocalProvisionedInstall {
+                // "The profile for this bundle lives inside the bundle." Without it installd
+                // only looks at /var/MobileDevice/ProvisioningProfiles, which this process
+                // (uid mobile) can never write.
                 options["AllowInstallLocalProvisioned"] = NSNumber(value: true)
             }
 
             OperationJournalRecorder.shared.note("install",
-                                                 "mode=" + (useFakesign ? "trollstore-fakesign" : "apple-signed")
+                                                 "mode=" + strategy.journalMode
                                                  + " file=" + installURL.lastPathComponent)
-
-            // Private-framework calls can raise NSException (not NSError); without the
-            // guard the process is killed before the catch block below ever runs.
-            var exceptionDescription: NSString?
-            var installError: Error?
-            let didInstall = ALTPerformGuardedBOOL({
-                do {
-                    try lsApplicationWorkspace.default.installApplication(installURL, withOptions: options)
-                    return true
-                } catch {
-                    installError = error
-                    return false
-                }
-            }, &exceptionDescription)
-
-            if let exceptionDescription = exceptionDescription {
-                let error = NSError(domain: "io.altstore.embedded.Exception", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "The installer raised an Objective-C exception.",
-                    NSLocalizedFailureReasonErrorKey: exceptionDescription as String
-                ])
-                DiagnosisRecorder.shared.record(error,
-                                                operation: "install",
-                                                app: nil,
-                                                stageOverride: .installation,
-                                                extraEvidence: [
-                                                    DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
-                                                    DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspace"),
-                                                    DiagnosisEvidence(key: "install.exception", value: exceptionDescription as String)
-                                                ])
-                completionHandler(.failure(error))
-                return
-            }
-
-            if didInstall {
-                completionHandler(.success(()))
-            } else if let error = installError {
-                self.handleInstallFailure(error,
-                                          fileURL: fileURL,
-                                          bundleIdentifier: bundleIdentifier,
+            self.installViaLaunchServices(installURL: installURL,
                                           options: options,
+                                          bundleIdentifier: context.bundleIdentifier,
+                                          strategy: strategy,
                                           completionHandler: completionHandler)
+        }
+    }
+
+    /// `-[LSApplicationWorkspace installApplication:withOptions:error:]`, with the Objective-C
+    /// exception boundary (a raised NSException would otherwise kill the process) and the
+    /// iOS 26 InstallCoordination fallback.
+    private func installViaLaunchServices(installURL: URL,
+                                          options: [String: Any],
+                                          bundleIdentifier: String,
+                                          strategy: InstallStrategy,
+                                          completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        guard let lsApplicationWorkspace = Self.launchServicesWorkspaceClass() else {
+            let error = NSError(domain: "io.altstore.embedded.LaunchServices", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "LSApplicationWorkspace is not available in this process.",
+                NSLocalizedFailureReasonErrorKey: "LaunchServices was not loaded, or the class was renamed. The app has no way to install anything without it."
+            ])
+            completionHandler(.failure(error))
+            return
+        }
+
+        var exceptionDescription: NSString?
+        var installError: Error?
+        let didInstall = ALTPerformGuardedBOOL({
+            do {
+                try lsApplicationWorkspace.default.installApplication(installURL, withOptions: options)
+                return true
+            } catch {
+                installError = error
+                return false
+            }
+        }, &exceptionDescription)
+
+        if let exceptionDescription = exceptionDescription {
+            let error = NSError(domain: "io.altstore.embedded.Exception", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The installer raised an Objective-C exception.",
+                NSLocalizedFailureReasonErrorKey: exceptionDescription as String
+            ])
+            completionHandler(.failure(error))
+            return
+        }
+
+        if didInstall {
+            completionHandler(.success(()))
+            return
+        }
+
+        guard let error = installError else {
+            completionHandler(.success(()))
+            return
+        }
+
+        self.installViaInstallCoordinationIfNeeded(error: error,
+                                                  installURL: installURL,
+                                                  options: options,
+                                                  bundleIdentifier: bundleIdentifier,
+                                                  strategy: strategy,
+                                                  completionHandler: completionHandler)
+    }
+
+    /// iOS 26 returns unimpErr (-4) from LaunchServices; retry through InstallCoordination.
+    /// Only the Apple-signed strategy can use it — InstallCoordination checks the profile too.
+    private func installViaInstallCoordinationIfNeeded(error: Error,
+                                                       installURL: URL,
+                                                       options: [String: Any],
+                                                       bundleIdentifier: String,
+                                                       strategy: InstallStrategy,
+                                                       completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        let nsError = error as NSError
+        let operatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+
+        guard strategy.allowsLocalProvisionedInstall,
+              operatingSystemVersion.majorVersion >= 26,
+              nsError.domain == NSOSStatusErrorDomain,
+              nsError.code == -4 else {
+            completionHandler(.failure(error))
+            return
+        }
+
+        var installCoordinationOptions = options
+        installCoordinationOptions["IsUserInitiated"] = NSNumber(value: true)
+        installCoordinationOptions["PackageType"] = "Developer"
+        installCoordinationOptions["SkipWatchAppInstall"] = NSNumber(value: true)
+
+        OperationJournalRecorder.shared.note("install", "mode=install-coordination (LaunchServices returned unimpErr)")
+
+        let didBeginInstall = ALTBeginInstallWithInstallCoordination(installURL, installCoordinationOptions) { _, installError in
+            if let installError = installError {
+                completionHandler(.failure(installError))
             } else {
                 completionHandler(.success(()))
             }
+        }
+
+        if !didBeginInstall {
+            completionHandler(.failure(error))
+        }
+    }
+
+    /// Records the ladder in the diagnosis and hands the *informative* failure back.
+    ///
+    /// The Apple-signed failure is preferred when it happened: `0xE8008015` means the profile
+    /// does not cover this device, `0xE8008016` means the entitlements are not permitted by
+    /// it — both say what must change. The fakesign failure (`0xe800801c`) only says "ldid
+    /// produced an ad-hoc signature", which is expected and cannot be fixed from here.
+    private func recordFinalFailure(_ error: Error,
+                                    attempts: [AttemptFailure],
+                                    context: InstallContext,
+                                    completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        let reportedError = attempts.first(where: { $0.strategy == .appleSigned })?.error ?? error
+
+        var evidence: [DiagnosisEvidence] = [
+            DiagnosisEvidence(key: "install.plan", value: context.plan.summary),
+            DiagnosisEvidence(key: "install.strategy", value: attempts.last?.strategy.journalMode ?? "none"),
+            DiagnosisEvidence(key: "install.attempts", value: attempts.isEmpty ? "none" : attempts.map(\.summary).joined(separator: " | ")),
+            DiagnosisEvidence(key: "install.bundleIdentifier", value: context.bundleIdentifier),
+            DiagnosisEvidence(key: "install.ipa", value: context.ipaURL.lastPathComponent),
+            DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspace"),
+            DiagnosisEvidence(key: "install.profile", value: Self.provisioningProfileKnowledge(inIPAAt: context.ipaURL).journalValue),
+            DiagnosisEvidence(key: "trollstore.environment", value: context.environment.summary)
+        ]
+
+        let stderrTail = OperationJournalRecorder.stderrTail()
+        if !stderrTail.isEmpty {
+            evidence.append(DiagnosisEvidence(key: "stderr.tail", value: stderrTail))
+        }
+
+        DiagnosisRecorder.shared.record(reportedError,
+                                        operation: "install",
+                                        app: nil,
+                                        stageOverride: .installation,
+                                        extraEvidence: evidence)
+        completionHandler(.failure(reportedError))
+    }
+
+    /// `"AltServer.ServerError -1 (…)"` — compact, for journals and evidence.
+    static func describe(_ error: Error) -> String {
+        let nsError = error as NSError
+        return "\(nsError.domain) \(nsError.code) (\(nsError.localizedDescription))"
+    }
+
+    /// Reads the .ipa's ZIP index to find out whether it carries a provisioning profile.
+    /// Never throws: an unreadable archive is `.unknown`, which makes the plan try the Apple
+    /// path first (its error is the informative one) instead of silently fake-signing.
+    static func provisioningProfileKnowledge(inIPAAt url: URL) -> ProvisioningProfileKnowledge {
+        let fileManager = FileManager.default
+
+        // Direct bundle installs (TrollStore staging, App Bundle payloads).
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            let profileURL = url.appendingPathComponent(IPAZipIndex.embeddedProvisioningProfileName)
+            return fileManager.fileExists(atPath: profileURL.path) ? .embedded : .absent
+        }
+
+        do {
+            let index = try IPAZipIndex.read(from: url)
+            OperationJournalRecorder.shared.note("install", "ipa: " + index.summary)
+            return index.hasEmbeddedProvisioningProfile ? .embedded : .absent
+        } catch {
+            OperationJournalRecorder.shared.note("install",
+                                                 "ipa inspection failed: " + Self.describe(error as NSError))
+            return .unknown
         }
     }
 
@@ -196,40 +396,21 @@ final class LocalAppInstaller {
     /// Exit codes 182/184 are TrollStore *warnings* (developer mode needed, some extra
     /// binaries still encrypted): the app is installed, so they are journaled and treated
     /// as success rather than failing the operation.
-    private func installWithTrollStoreHelper(ipaURL: URL,
-                                             helperURL: URL,
-                                             bundleIdentifier: String,
-                                             completionHandler: @escaping (Result<Void, Error>) -> Void) {
-        OperationJournalRecorder.shared.begin("trollstore-install", detail: bundleIdentifier)
+    private func attemptTrollStoreHelper(context: InstallContext,
+                                         helperURL: URL,
+                                         completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        OperationJournalRecorder.shared.begin("trollstore-install", detail: context.bundleIdentifier)
         defer { OperationJournalRecorder.shared.end("trollstore-install") }
 
         OperationJournalRecorder.shared.note("install",
-                                             "mode=trollstore-helper file=" + ipaURL.lastPathComponent
+                                             "mode=trollstore-helper file=" + context.ipaURL.lastPathComponent
                                              + " helper=" + helperURL.path)
 
         func plan(force: Bool) throws -> TrollStoreHelperPlan {
-            try TrollStoreHelperPlan(helperURL: helperURL, ipaURL: ipaURL, method: .custom, force: force)
-        }
-
-        func fail(_ error: Error, exitCode: Int?, output: String?) {
-            var evidence: [DiagnosisEvidence] = [
-                DiagnosisEvidence(key: "install.mode", value: "trollstore-helper"),
-                DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
-                DiagnosisEvidence(key: "install.helper", value: helperURL.path),
-                DiagnosisEvidence(key: "trollstore.environment", value: Self.trollStoreEnvironment.summary)
-            ]
-            if let exitCode = exitCode {
-                evidence.append(DiagnosisEvidence(key: "install.helperExitCode", value: String(exitCode)))
-            }
-            if let output = output, !output.isEmpty {
-                evidence.append(DiagnosisEvidence(key: "install.helperOutput", value: output))
-            }
-            DiagnosisRecorder.shared.record(error,
-                                            operation: "install",
-                                            app: nil,
-                                            stageOverride: .installation,
-                                            extraEvidence: evidence)
-            completionHandler(.failure(error))
+            try TrollStoreHelperPlan(helperURL: helperURL,
+                                     ipaURL: context.ipaURL,
+                                     method: .custom,
+                                     force: force)
         }
 
         do {
@@ -239,7 +420,6 @@ final class LocalAppInstaller {
                 OperationJournalRecorder.shared.note("trollstore-install", "warning: \(outcome.meaning)")
             }
 
-            OperationJournalRecorder.shared.note("trollstore-install", "installed \(bundleIdentifier)")
             completionHandler(.success(()))
         } catch let error as TrollStoreHelperRunner.RunError {
             // 171 = "same identifier, different app name". TrollStore's own UI offers
@@ -254,82 +434,19 @@ final class LocalAppInstaller {
                     }
                     completionHandler(.success(()))
                     return
-                } catch let retryError as TrollStoreHelperRunner.RunError {
-                    fail(retryError, exitCode: retryError.errorCode, output: nil)
-                    return
                 } catch {
-                    fail(error, exitCode: nil, output: nil)
+                    completionHandler(.failure(error))
                     return
                 }
             }
 
-            var output: String?
-            if case .failed(let outcome) = error { output = outcome.output }
-            fail(error, exitCode: error.errorCode, output: output)
+            if case .failed(let outcome) = error, !outcome.output.isEmpty {
+                OperationJournalRecorder.shared.note("trollstore-install", "output: \(outcome.output)")
+            }
+            completionHandler(.failure(error))
         } catch {
-            fail(error, exitCode: nil, output: nil)
+            completionHandler(.failure(error))
         }
-    }
-
-    /// Fallback path: iOS 26 returns unimpErr (-4) from LSApplicationWorkspace, so the
-    /// install is retried through InstallCoordination.
-    private func handleInstallFailure(_ error: Error,
-                                      fileURL: URL,
-                                      bundleIdentifier: String,
-                                      options: [String: Any],
-                                      completionHandler: @escaping (Result<Void, Error>) -> Void) {
-                let nsError = error as NSError
-                let operatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
-
-                // iOS 26: -[LSApplicationWorkspace installApplication:withOptions:error:]
-                // returns unimpErr (-4). Fall back to InstallCoordination.
-                guard operatingSystemVersion.majorVersion >= 26,
-                      nsError.domain == NSOSStatusErrorDomain,
-                      nsError.code == -4 else {
-                    DiagnosisRecorder.shared.record(error,
-                                                    operation: "install",
-                                                    app: nil,
-                                                    stageOverride: .installation,
-                                                    extraEvidence: [
-                                                        DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
-                                                        DiagnosisEvidence(key: "install.ipa", value: fileURL.lastPathComponent),
-                                                        DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspace")
-                                                    ])
-                    completionHandler(.failure(error))
-                    return
-                }
-
-                var installCoordinationOptions = options
-                installCoordinationOptions["IsUserInitiated"] = NSNumber(value: true)
-                installCoordinationOptions["PackageType"] = "Developer"
-                installCoordinationOptions["SkipWatchAppInstall"] = NSNumber(value: true)
-
-                let didBeginInstall = ALTBeginInstallWithInstallCoordination(fileURL, installCoordinationOptions) { _, installError in
-                    if let installError = installError {
-                        DiagnosisRecorder.shared.record(installError,
-                                                        operation: "install",
-                                                        app: nil,
-                                                        stageOverride: .installation,
-                                                        extraEvidence: [
-                                                            DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
-                                                            DiagnosisEvidence(key: "install.api", value: "IXAppInstallCoordinator")
-                                                        ])
-                        completionHandler(.failure(installError))
-                    } else {
-                        completionHandler(.success(()))
-                    }
-                }
-
-                if !didBeginInstall {
-                    DiagnosisRecorder.shared.record(error,
-                                                    operation: "install",
-                                                    app: nil,
-                                                    stageOverride: .installation,
-                                                    extraEvidence: [
-                                                        DiagnosisEvidence(key: "install.api", value: "InstallCoordinationUnavailable")
-                                                    ])
-                    completionHandler(.failure(error))
-                }
     }
 
     func removeApp(forBundleIdentifier bundleIdentifier: String, completionHandler: @escaping (Result<Void, Error>) -> Void) {
@@ -382,10 +499,10 @@ final class LocalAppInstaller {
 
     /// Unzips `ipaURL`, fake-signs the bundle, and returns a new .ipa.
     ///
-    /// This is what makes installs possible on this device at all: installd accepts a
-    /// coretrust-bypass (fake) signature without any provisioning profile, while an
-    /// Apple-signed app would need `embedded.mobileprovision` *and* the system-wide copy in
-    /// /var/MobileDevice/ProvisioningProfiles, which this app can never write.
+    /// Last resort only. An ldid ad-hoc signature has no certificate chain, so installd
+    /// answers 0xe800801c unless it is running under TrollStore's CoreTrust bypass — which is
+    /// why `InstallStrategyPlan` offers the Apple-signed .ipa first and keeps this path for
+    /// archives that carry no profile at all.
     private func fakesignedIPA(from ipaURL: URL) throws -> URL {
         let workDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Fakesign-\(UUID().uuidString)", isDirectory: true)
@@ -461,13 +578,27 @@ final class LocalAppInstaller {
 
                 completionHandler(.success(()))
             } catch {
+                // Round 13: a permission denial here is expected on a non-jailbroken device
+                // (the directory belongs to root) and is *not* an install blocker — installd
+                // installs the profile embedded in the bundle. Failing the operation here made
+                // RefreshAppOperation fail after a successful resign, which reads like a
+                // signing problem. Real errors (ENOSPC, EIO) still fail.
+                if ProvisioningProfileStaging.isIgnorable(error) {
+                    OperationJournalRecorder.shared.note("profiles-write",
+                                                         "skipped: " + Self.describe(error)
+                                                         + " — " + ProvisioningProfileStaging.rationale)
+                    completionHandler(.success(()))
+                    return
+                }
+
                 DiagnosisRecorder.shared.record(error,
                                                 operation: "installProfiles",
                                                 app: nil,
                                                 stageOverride: .provisioningProfile,
                                                 extraEvidence: [
                                                     DiagnosisEvidence(key: "profiles.directory", value: Self.profilesDirectoryURL.path),
-                                                    DiagnosisEvidence(key: "profiles.count", value: "\(profiles.count)")
+                                                    DiagnosisEvidence(key: "profiles.count", value: "\(profiles.count)"),
+                                                    DiagnosisEvidence(key: "profiles.staging", value: ProvisioningProfileStaging.rationale)
                                                 ])
                 completionHandler(.failure(error))
             }
@@ -517,6 +648,13 @@ final class LocalAppInstaller {
 
                 completionHandler(.success(()))
             } catch {
+                // Same rule as above: nothing to clean up when the directory is root-owned.
+                if ProvisioningProfileStaging.isIgnorable(error) {
+                    OperationJournalRecorder.shared.note("profiles-remove", "skipped: " + Self.describe(error))
+                    completionHandler(.success(()))
+                    return
+                }
+
                 DiagnosisRecorder.shared.record(error,
                                                 operation: "removeProfiles",
                                                 app: nil,

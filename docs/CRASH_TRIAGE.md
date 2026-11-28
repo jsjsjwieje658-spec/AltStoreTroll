@@ -417,3 +417,69 @@ the app is wrong; the App ID → certificate → profile chain simply cannot run
 `authentication`): sign out/in, reset anisette, check that developer.apple.com loads for the same
 account, then wait if Apple is throttling. The rule is matched before the generic Apple-service
 rules but only on HTML-specific text, so normal plist errors are untouched.
+
+## Case 9 — every install runs `mode=trollstore-fakesign` and dies at `0xe800801c`, although the .ipa was Apple-signed
+
+Log 8 (`log.zip-8`, build `2026-11-28-coretrust-helper`, iPhone10,5 / iOS 16.7.16). The helper
+round did what it promised — the journal names the missing helper instead of guessing:
+
+```
+install | mode=trollstore-fakesign (TrollStore helper missing)
+fakesign-unzip → fakesign (entitlements: 742 bytes) → fakesign-zip
+install | mode=trollstore-fakesign file=App.ipa
+MIInstallerErrorDomain 13 … 0xe800801c (No code signature found.) LibMISErrorNumber=-402620388
+```
+
+That journal is the finding: **`trollstore-fakesign` was not a fallback, it was the only strategy
+the build ever tried**, and it was chosen from the *device*, not from the artefact:
+
+```swift
+let useFakesign = environment.canInstallWithoutProvisioningProfile   // before round 13
+```
+
+`canInstallWithoutProvisioningProfile` is `(marker || TrollStore.app) && ldid` — a property of the
+device. The .ipa that arrives here has just been through `ResignApp` → `Sign`, so it contains
+`Payload/App.app/embedded.mobileprovision` and a real certificate chain (AltSign:
+`ALTSigner.mm` `prepareApp` writes `profile.data` to `embedded.mobileprovision`). The Apple-signed
+bundle was **thrown away** and replaced with an ldid ad-hoc signature, which installd can only
+accept under TrollStore's CoreTrust bypass — and this device has no helper.
+
+Why the Apple path works on a stock device (the claim round 5 got wrong):
+
+| Evidence | What it shows |
+| --- | --- |
+| `installd: -[MIInstallableBundle _installEmbeddedProfileInBundle:]` in device logs, failing only with `0xe8008012 (Unsupported device)` when the profile did not list the phone | installd installs the profile **from the bundle**, as root; `/var/MobileDevice/ProvisioningProfiles` is not a precondition |
+| `AltDaemon/AppManager.swift` → `installApplication:withOptions: ["CFBundleIdentifier": …, "AllowInstallLocalProvisioned": 1]` | the option means "the profile lives inside the bundle" — this is what the fork already passes |
+| `SideStore` + `minimuxer@develop` → `LibimobiledeviceGateway.syncInstallAppBundle` sends `installation_proxy` `Install` with `PackageType = "Developer"`, and installs the profile through `misagent` | the reference on-device installer signs with the user's certificate only — no ldid, no CoreTrust bypass, no fake certificate |
+| `SideStore/AltStore.entitlements` contains only `aps-environment`, three kernel-memory limits and an app group | no private signing entitlement is involved |
+
+Fix (round 13): `ForkKit/Support/InstallStrategyPlan.swift` decides per artefact and tries in
+order —
+
+1. `trollstore-helper` when `TrollStore.app/trollstorehelper` exists (unchanged round 12),
+2. `apple-signed` when the .ipa carries `embedded.mobileprovision` (or when that could not be
+   determined), installed with `AllowInstallLocalProvisioned`,
+3. `trollstore-fakesign` only for an .ipa with no profile at all.
+
+`ForkKit/Support/IPAZipIndex.swift` reads the .ipa's ZIP central directory (no unzip) to answer
+"does this bundle carry a profile"; `.unknown` (corrupt archive) is deliberately *not* treated as
+"no profile", because then the build would silently fake-sign again. Every rung is journaled
+(`plan=…`, `attempt 1/3: mode=…`) and every failure is kept, so `install.attempts` in the report
+lists the entire ladder. The reported error is the **Apple-signed** one when it happened:
+`0xE8008015` (profile does not cover this device) and `0xE8008016` (entitlements the profile does
+not permit — new rule `install.entitlementsNotPermittedByProfile`) say what to change, while
+`0xe800801c` only says "ad-hoc signature", which is expected from the last rung.
+
+What to look for in the next log:
+
+```
+install | plan=apple-signed,trollstore-fakesign file=Refreshed.ipa env=[not installed by TrollStore, …]
+install | plan: profile=embedded helper=missing fakesign=available
+install | plan: apple-signed: the .ipa carries embedded.mobileprovision …
+install | ipa: 812 entries, embedded profile: Payload/App.app/embedded.mobileprovision
+install | attempt 1/2: mode=apple-signed — Apple-signed bundle with its embedded profile
+```
+
+If that attempt succeeds, the app is installed and launchable with the ordinary developer trust.
+If it fails, the rule that fires is now the real reason — and `install.attempts` shows whether the
+Apple rung was even reached.
