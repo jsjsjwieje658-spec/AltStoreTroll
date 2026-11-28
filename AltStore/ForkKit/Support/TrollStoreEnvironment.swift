@@ -55,14 +55,24 @@ public struct TrollStoreEnvironment: Equatable, Sendable {
     /// True when the bundled ldid entry point (`ldid_main`, from AltSign) is resolvable, so
     /// the app can fake-sign a bundle itself.
     public var fakesignToolAvailable: Bool
+    /// `TrollStore.app/trollstorehelper` when it was found. Installing *through* that helper
+    /// is the only path that produces a signature installd/FrontBoard accept on a stock
+    /// device: it adds TrollStore's fake root certificate (CoreTrust bypass) to every
+    /// Mach-O after ldid signed the bundle, and registers the app as a System app.
+    public var trollStoreHelperPath: String?
 
     public init(isInstalledByTrollStore: Bool,
                 trollStoreAppInstalled: Bool,
-                fakesignToolAvailable: Bool) {
+                fakesignToolAvailable: Bool,
+                trollStoreHelperPath: String? = nil) {
         self.isInstalledByTrollStore = isInstalledByTrollStore
         self.trollStoreAppInstalled = trollStoreAppInstalled
         self.fakesignToolAvailable = fakesignToolAvailable
+        self.trollStoreHelperPath = trollStoreHelperPath
     }
+
+    /// Can installs be delegated to TrollStore's setuid helper (CoreTrust bypass included)?
+    public var canInstallViaTrollStoreHelper: Bool { self.trollStoreHelperPath != nil }
 
     /// Can this build install an app without Apple signing / without a provisioning profile?
     public var canInstallWithoutProvisioningProfile: Bool {
@@ -80,6 +90,7 @@ public struct TrollStoreEnvironment: Equatable, Sendable {
         parts.append(self.isInstalledByTrollStore ? "installed by TrollStore" : "not installed by TrollStore")
         parts.append(self.trollStoreAppInstalled ? "TrollStore app present" : "TrollStore app absent")
         parts.append(self.fakesignToolAvailable ? "fakesign available" : "fakesign unavailable")
+        parts.append(self.canInstallViaTrollStoreHelper ? "trollstorehelper present" : "trollstorehelper missing")
         return parts.joined(separator: ", ")
     }
 
@@ -99,9 +110,11 @@ public struct TrollStoreEnvironment: Equatable, Sendable {
     /// Builds the environment from already-collected probes.
     public static func make(isInstalledByTrollStore: Bool,
                             trollStoreAppInstalled: Bool,
-                            fakesignToolAvailable: Bool) -> TrollStoreEnvironment {
+                            fakesignToolAvailable: Bool,
+                            trollStoreHelperPath: String? = nil) -> TrollStoreEnvironment {
         TrollStoreEnvironment(isInstalledByTrollStore: isInstalledByTrollStore,
                               trollStoreAppInstalled: trollStoreAppInstalled,
-                              fakesignToolAvailable: fakesignToolAvailable)
+                              fakesignToolAvailable: fakesignToolAvailable,
+                              trollStoreHelperPath: trollStoreHelperPath)
     }
 }

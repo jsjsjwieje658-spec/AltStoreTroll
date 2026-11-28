@@ -576,6 +576,8 @@
 		F0CC43328019EF83DCA9FB14 /* MachOEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0344BFC821B2DD39DD773A9 /* MachOEntitlements.swift */; };
 		F011086E0B193B39621B3235 /* FakesignPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0291DAB1B16237F465F65E0 /* FakesignPlan.swift */; };
 		F077B55A823D8AEB0E163578 /* SigningContextReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */; };
+		F0F912EF55035D9FAA8E785E /* TrollStoreHelperRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0373C93217AAC41BD5B60BD /* TrollStoreHelperRunner.swift */; };
+		F0F7676CDF4DEB6B2E083183 /* TrollStoreHelperPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1329,6 +1331,8 @@
 		F0344BFC821B2DD39DD773A9 /* MachOEntitlements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MachOEntitlements.swift; path = AltStore/ForkKit/Support/MachOEntitlements.swift; sourceTree = SOURCE_ROOT; };
 		F0291DAB1B16237F465F65E0 /* FakesignPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FakesignPlan.swift; path = AltStore/ForkKit/Support/FakesignPlan.swift; sourceTree = SOURCE_ROOT; };
 		F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningContextReport.swift; path = AltStore/ForkKit/Support/SigningContextReport.swift; sourceTree = SOURCE_ROOT; };
+		F0373C93217AAC41BD5B60BD /* TrollStoreHelperRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreHelperRunner.swift; path = AltStore/EmbeddedServer/TrollStoreHelperRunner.swift; sourceTree = SOURCE_ROOT; };
+		F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreHelperPlan.swift; path = AltStore/ForkKit/Support/TrollStoreHelperPlan.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1454,6 +1458,7 @@
 				F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */,
 				F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */,
 				F05E88E16659AFCF096C3614 /* LocalFakesigner.swift */,
+				F0373C93217AAC41BD5B60BD /* TrollStoreHelperRunner.swift */,
 				F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
 				F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */,
@@ -1491,11 +1496,13 @@
 				F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */,
 				F038B99CC815209E15D8E40B /* MainThread.swift */,
 				F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */,
+				F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3607,6 +3614,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0F912EF55035D9FAA8E785E /* TrollStoreHelperRunner.swift in Sources */,
+				F0F7676CDF4DEB6B2E083183 /* TrollStoreHelperPlan.swift in Sources */,
 				F011086E0B193B39621B3235 /* FakesignPlan.swift in Sources */,
 				F077B55A823D8AEB0E163578 /* SigningContextReport.swift in Sources */,
 				F0CC43328019EF83DCA9FB14 /* MachOEntitlements.swift in Sources */,

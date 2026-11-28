@@ -9,6 +9,10 @@
 //    * install:   LSApplicationWorkspace installApplication:withOptions: with
 //                 AllowInstallLocalProvisioned, plus the iOS 26 fallback to
 //                 InstallCoordination (LaunchServices returns unimpErr -4 there).
+//    * TrollStore builds: the .ipa is handed to TrollStore's own setuid helper instead,
+//                 because only it can add the fake root certificate (CoreTrust bypass /
+//                 multi-signer bug) that installd and FrontBoard require. See
+//                 ForkKit/Support/TrollStoreHelperPlan.swift and docs/CRASH_TRIAGE.md Case 7.
 //    * uninstall: LSApplicationWorkspace uninstallApplication:withOptions:.
 //    * profiles:  write/remove files in /var/MobileDevice/ProvisioningProfiles
 //                 under an NSFileCoordinator, then post
@@ -59,10 +63,27 @@ final class LocalAppInstaller {
             let environment = Self.trollStoreEnvironment
             let useFakesign = environment.canInstallWithoutProvisioningProfile
 
+            // TrollStore path first: TrollStore's own setuid helper is the only thing on
+            // this device that can sign a bundle the way installd accepts it (ldid ad-hoc
+            // **plus** the fake-root-certificate CoreTrust bypass), and its default
+            // "custom" method registers the app as a System app so FrontBoard will launch
+            // it. See ForkKit/Support/TrollStoreHelperPlan.swift for the sources.
+            if useFakesign, let helperURL = TrollStoreHelperRunner.locateHelper() {
+                self.installWithTrollStoreHelper(ipaURL: fileURL,
+                                                 helperURL: helperURL,
+                                                 bundleIdentifier: bundleIdentifier,
+                                                 completionHandler: completionHandler)
+                return
+            }
+
             var installURL = fileURL
             if useFakesign {
-                // TrollStore path: no Apple signing, no profile, so the unwritable
-                // /var/MobileDevice/ProvisioningProfiles stops being a blocker.
+                // No TrollStore.app: fall back to the in-process ldid fakesign. On a stock
+                // device this is not enough — installd answers 0xe800801c — so the journal
+                // records why we took this path, and DiagnosisRules turns the resulting
+                // error into `install.coretrustFakesignNotTrusted`.
+                OperationJournalRecorder.shared.note("install",
+                                                     "mode=trollstore-fakesign (TrollStore helper missing)")
                 do {
                     installURL = try self.fakesignedIPA(from: fileURL)
                 } catch {
@@ -160,6 +181,93 @@ final class LocalAppInstaller {
             } else {
                 completionHandler(.success(()))
             }
+        }
+    }
+
+    // MARK: TrollStore helper
+
+    /// Hands the .ipa to `TrollStore.app/trollstorehelper install <ipa>`.
+    ///
+    /// Why the helper and not this app: the fake signature installd accepts is produced by
+    /// TrollStore (ldid ad-hoc, then the fake root certificate / CoreTrust multi-signer
+    /// bypass on every Mach-O) and needs root plus TrollStore's CA material. The helper is
+    /// installed setuid root by TrollStore, so spawning it works from a `mobile` process.
+    ///
+    /// Exit codes 182/184 are TrollStore *warnings* (developer mode needed, some extra
+    /// binaries still encrypted): the app is installed, so they are journaled and treated
+    /// as success rather than failing the operation.
+    private func installWithTrollStoreHelper(ipaURL: URL,
+                                             helperURL: URL,
+                                             bundleIdentifier: String,
+                                             completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        OperationJournalRecorder.shared.begin("trollstore-install", detail: bundleIdentifier)
+        defer { OperationJournalRecorder.shared.end("trollstore-install") }
+
+        OperationJournalRecorder.shared.note("install",
+                                             "mode=trollstore-helper file=" + ipaURL.lastPathComponent
+                                             + " helper=" + helperURL.path)
+
+        func plan(force: Bool) throws -> TrollStoreHelperPlan {
+            try TrollStoreHelperPlan(helperURL: helperURL, ipaURL: ipaURL, method: .custom, force: force)
+        }
+
+        func fail(_ error: Error, exitCode: Int?, output: String?) {
+            var evidence: [DiagnosisEvidence] = [
+                DiagnosisEvidence(key: "install.mode", value: "trollstore-helper"),
+                DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
+                DiagnosisEvidence(key: "install.helper", value: helperURL.path),
+                DiagnosisEvidence(key: "trollstore.environment", value: Self.trollStoreEnvironment.summary)
+            ]
+            if let exitCode = exitCode {
+                evidence.append(DiagnosisEvidence(key: "install.helperExitCode", value: String(exitCode)))
+            }
+            if let output = output, !output.isEmpty {
+                evidence.append(DiagnosisEvidence(key: "install.helperOutput", value: output))
+            }
+            DiagnosisRecorder.shared.record(error,
+                                            operation: "install",
+                                            app: nil,
+                                            stageOverride: .installation,
+                                            extraEvidence: evidence)
+            completionHandler(.failure(error))
+        }
+
+        do {
+            let outcome = try TrollStoreHelperRunner.install(try plan(force: false))
+
+            if outcome.isWarning {
+                OperationJournalRecorder.shared.note("trollstore-install", "warning: \(outcome.meaning)")
+            }
+
+            OperationJournalRecorder.shared.note("trollstore-install", "installed \(bundleIdentifier)")
+            completionHandler(.success(()))
+        } catch let error as TrollStoreHelperRunner.RunError {
+            // 171 = "same identifier, different app name". TrollStore's own UI offers
+            // "Force Installation" here, so retry once with `force`.
+            if case .failed(let outcome) = error, outcome.exitCode == 171 {
+                OperationJournalRecorder.shared.note("trollstore-install",
+                                                     "171 — retrying with force (same identifier, different name)")
+                do {
+                    let forced = try TrollStoreHelperRunner.install(try plan(force: true))
+                    if forced.isWarning {
+                        OperationJournalRecorder.shared.note("trollstore-install", "warning: \(forced.meaning)")
+                    }
+                    completionHandler(.success(()))
+                    return
+                } catch let retryError as TrollStoreHelperRunner.RunError {
+                    fail(retryError, exitCode: retryError.errorCode, output: nil)
+                    return
+                } catch {
+                    fail(error, exitCode: nil, output: nil)
+                    return
+                }
+            }
+
+            var output: String?
+            if case .failed(let outcome) = error { output = outcome.output }
+            fail(error, exitCode: error.errorCode, output: output)
+        } catch {
+            fail(error, exitCode: nil, output: nil)
         }
     }
 
@@ -268,7 +376,8 @@ final class LocalAppInstaller {
 
         return TrollStoreEnvironment.make(isInstalledByTrollStore: markerPresent,
                                           trollStoreAppInstalled: trollStoreAppPresent,
-                                          fakesignToolAvailable: LocalFakesigner.shared.isAvailable)
+                                          fakesignToolAvailable: LocalFakesigner.shared.isAvailable,
+                                          trollStoreHelperPath: TrollStoreHelperRunner.locateHelper()?.path)
     }()
 
     /// Unzips `ipaURL`, fake-signs the bundle, and returns a new .ipa.

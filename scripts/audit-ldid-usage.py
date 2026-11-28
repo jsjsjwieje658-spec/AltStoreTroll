@@ -57,6 +57,19 @@ REQUIRED = [
     ("LocalFakesigner must build its arguments through FakesignPlan",
      "AltStore/EmbeddedServer/LocalFakesigner.swift",
      re.compile(r"FakesignPlan\(bundleURL:")),
+    # Round 12 (log.zip-7): ldid alone is not installable — installd answers 0xe800801c because
+    # an ad-hoc signature has no certificate chain. TrollStore's helper adds the fake root
+    # certificate (CoreTrust bypass) and registers the app as System; its argv and exit-code
+    # table must come from the plan, not from ad-hoc strings.
+    ("TrollStoreHelperRunner must spawn the plan's argv, not one built inline",
+     "AltStore/EmbeddedServer/TrollStoreHelperRunner.swift",
+     re.compile(r"arguments: plan\.arguments")),
+    ("TrollStoreHelperPlan must be built by LocalAppInstaller (paths + exit-code table)",
+     "AltStore/EmbeddedServer/LocalAppInstaller.swift",
+     re.compile(r"TrollStoreHelperPlan\(helperURL:")),
+    ("LocalAppInstaller must try TrollStore's helper before falling back to ldid",
+     "AltStore/EmbeddedServer/LocalAppInstaller.swift",
+     re.compile(r"TrollStoreHelperRunner\.locateHelper\(\)")),
 ]
 
 

@@ -45,7 +45,16 @@ enum ForkBuildStamp {
     /// `FakesignPlan` now owns that file until ldid has run, checks every path exists first, and
     /// journals the argv. Resign-context failures also name what is missing instead of
     /// "Invalid parameters.".
-    static let identifier = "2026-11-28-fakesign-plan"
+    ///
+    /// `coretrust-helper`: the fakesign plan worked — ldid ran with exit 0 and nothing on
+    /// stderr — and installd still refused every bundle with `0xe800801c (No code signature
+    /// found.)`. That is not an AltStore bug: an ldid **ad-hoc** signature has no certificate
+    /// chain, so libmis/CoreTrust cannot evaluate it. TrollStore signs a second time with a
+    /// fake root certificate (the multi-signer AMFI/CoreTrust bug) and registers the app as
+    /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
+    /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
+    /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    static let identifier = "2026-11-28-coretrust-helper"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

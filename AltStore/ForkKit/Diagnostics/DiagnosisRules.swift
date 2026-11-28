@@ -69,6 +69,7 @@ public enum DiagnosisRules {
         if let resolution = resolveDeviceIdentityError(input) { return resolution }
         if let resolution = resolveAltServerError(input) { return resolution }
         if let resolution = resolveAppleIDError(input) { return resolution }
+        if let resolution = resolveAppleResponseError(input) { return resolution }
         if let resolution = resolveAppleServiceError(input) { return resolution }
         if let resolution = resolveInstallationError(input) { return resolution }
         if let resolution = resolveFileSystemAndPermissionError(input) { return resolution }
@@ -566,8 +567,135 @@ public enum DiagnosisRules {
 
     // MARK: Installation (installd / InstallCoordination)
 
+    // MARK: Apple returned something that is not a plist
+
+    /// Apple's account services answer with an **HTML page** when they refuse the request
+    /// (sign-in required, bad/expired session, rate limit, outage), and AltSign hands that
+    /// body to libplist, which reports the parser failure rather than the HTTP status:
+    ///
+    ///     Authenticated for fetching App IDs with result:
+    ///       failure(NSCocoaErrorDomain 3840 "Encountered unknown tag html on line 1")
+    ///
+    /// Nothing about the app or the device is wrong — the request was answered by a web
+    /// page, so the App ID / profile step could not run at all (log 7, 11:00 and 11:01).
+    private static func resolveAppleResponseError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+
+        let looksLikeHTML = text.localizedCaseInsensitiveContains("unknown tag html")
+            || text.localizedCaseInsensitiveContains("unknown tag !doctype")
+            || text.localizedCaseInsensitiveContains("html on line")
+            || text.localizedCaseInsensitiveContains("unexpected character <")
+
+        guard looksLikeHTML else { return nil }
+
+        return DiagnosisResolution(ruleID: "appleApi.htmlInsteadOfPlist", rootCause: cause(
+            id: "appleApi.htmlInsteadOfPlist",
+            title: "Apple answered with an HTML page instead of the expected plist",
+            explanation: "AltSign expects an XML plist from Apple's developer services, and the body it received starts with HTML, so libplist fails with \"Encountered unknown tag html\". An HTML body means the request was refused before it reached the API: an expired or invalid session cookie / X-Apple-* identity, a throttled Apple ID (too many App IDs requested in a short window), or an Apple-side outage. The App ID, certificate and profile steps cannot succeed while this is returned, so signing stops there.",
+            remediation: [
+                "Open Settings → Account, sign out and sign back in: the session and the App ID cache are rebuilt with fresh tokens.",
+                "If it repeats immediately after signing in, use Server Status → Reset anisette and retry — a stale anisette identity is refused the same way.",
+                "Check whether developer.apple.com loads for this Apple ID in Safari; if it also shows an error page, the account is throttled or Apple is down and waiting is the only fix.",
+                "Export the Diagnosis Log: the request that produced the HTML is journaled with the operation that was running."
+            ],
+            severity: .error,
+            stage: .authentication
+        ))
+    }
+
+    // MARK: Install via TrollStore's helper
+
+    /// Failures of `TrollStore.app/trollstorehelper install <ipa>` (see
+    /// `TrollStoreHelperPlan`). The helper's exit status *is* TrollStore's error code, so the
+    /// report can say "install ldid in TrollStore's settings" (173) or "the main binary is
+    /// encrypted" (180) instead of leaving a bare non-zero status.
+    private static func resolveTrollStoreHelperError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == TrollStoreHelperPlan.errorDomain else { return nil }
+
+        if input.code == Int(TrollStoreHelperPlan.OwnCode.helperMissing.rawValue) {
+            return DiagnosisResolution(ruleID: "install.trollstoreHelperMissing", rootCause: cause(
+                id: "install.trollstoreHelperMissing",
+                title: "TrollStore's helper (trollstorehelper) is not installed, so the app cannot be signed for installd",
+                explanation: "This build installs by handing the .ipa to TrollStore's own setuid helper, because that helper is what produces the signature installd accepts: ldid ad-hoc signing followed by the CoreTrust bypass (fake root certificate as a second signer), plus System registration so FrontBoard will launch the app. No TrollStore.app/trollstorehelper was found in /Applications or under /var/containers/Bundle/Application, so the fork fell back to its in-process ldid path, which cannot satisfy installd on a stock device (0xe800801c).",
+                remediation: [
+                    "Install TrollStore.app (or reinstall it if it was removed) and open it once so its helper is registered.",
+                    "Keep the helper in place: it is installed setuid root inside TrollStore.app and is what performs the fake-root-certificate signing.",
+                    "If this iPhone cannot run TrollStore any more, install apps with AltServer on a computer instead — the fake-signature path cannot work without it."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
+
+        if input.code == Int(TrollStoreHelperPlan.OwnCode.launchFailed.rawValue) {
+            return DiagnosisResolution(ruleID: "install.trollstoreHelperSpawnFailed", rootCause: cause(
+                id: "install.trollstoreHelperSpawnFailed",
+                title: "TrollStore's helper could not be started",
+                explanation: "posix_spawn() itself failed for TrollStore.app/trollstorehelper. Either the file is no longer executable (its permissions were lost — TrollStore installs it setuid root), the sandbox refused the exec, or the app was moved/updated while the install was queued. iOS reports this as an errno, not as a helper status, so nothing inside TrollStore ran.",
+                remediation: [
+                    "Open TrollStore.app once so it restores its helper, then retry.",
+                    "Reinstall the TrollStore build of AltStore if the platform-application / no-sandbox entitlements are missing (Server Status → Environment shows them).",
+                    "Export the Diagnosis Log: the journal records the exact errno and helper path."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
+
+        let meaning = TrollStoreHelperPlan.meaning(ofExitCode: Int32(input.code))
+
+        return DiagnosisResolution(ruleID: "install.trollstoreHelperFailed", rootCause: cause(
+            id: "install.trollstoreHelperFailed",
+            title: "TrollStore's helper refused the install (status \(input.code))",
+            explanation: "The install was delegated to TrollStore.app/trollstorehelper, which unarchives the .ipa, fake-signs every bundle with ldid, applies the CoreTrust bypass to every Mach-O and then copies the bundle in and registers it. It stopped with its own status code, and for status \(input.code) TrollStore reports: \"\(meaning)\" The helper's own log tail is attached as install.helperOutput evidence.",
+            remediation: [
+                "Follow the status above: 173 → install ldid in TrollStore's settings tab; 180 → install a decrypted build; 171 → retry (this build already retries once with force); 175/185 → the bundle could not be signed, usually a truncated download.",
+                "Open TrollStore.app once and try installing the same .ipa from there: if TrollStore also fails, the .ipa or the device state is the cause, not AltStore.",
+                "Export the Diagnosis Log: install.helperOutput holds the helper's last lines."
+            ],
+            severity: .error,
+            stage: .installation
+        ))
+    }
+
+
     private static func resolveInstallationError(_ input: FailureInput) -> DiagnosisResolution? {
         let text = input.searchableText
+
+        if let resolution = resolveTrollStoreHelperError(input) { return resolution }
+
+        // This fork used to fake-sign with ldid and hand the result straight to
+        // LSApplicationWorkspace. ldid succeeds and installd still refuses, because an
+        // ad-hoc signature carries no certificate chain for libmis/CoreTrust to evaluate:
+        //
+        //   Failed to verify code signature of …/extracted/Payload/App.app
+        //   : 0xe800801c (No code signature found.)   LibMISErrorNumber=-402620388
+        //
+        // TrollStore does not stop at ldid: RootHelper signApp() runs ldid and then
+        // apply_coretrust_bypass() on every Mach-O, which adds the fake root certificate
+        // (README: "binaries in which there are multiple signers"). Reported here instead
+        // of as a generic MIInstaller failure so the log says what is actually missing.
+        let noSignature = text.localizedCaseInsensitiveContains("no code signature found")
+            || text.localizedCaseInsensitiveContains("0xe800801c")
+            || text.localizedCaseInsensitiveContains("-402620388")
+            // Deliberately *not* plain "ApplicationVerificationFailed": that string also
+            // arrives for expired certificates and UDID mismatches, which the older
+            // `install.signatureRejected` rule explains better.
+
+        if noSignature {
+            return DiagnosisResolution(ruleID: "install.coretrustFakesignNotTrusted", rootCause: cause(
+                id: "install.coretrustFakesignNotTrusted",
+                title: "installd found no signature it trusts (0xe800801c) — the app was only fake-signed with ldid",
+                explanation: "installd verifies every bundle with libmis/CoreTrust before copying it. An ldid ad-hoc signature is structurally valid but has no certificate chain, so verification reports \"No code signature found\" (MIInstallerErrorDomain 13, LegacyErrorString ApplicationVerificationFailed, LibMISErrorNumber -402620388). This is exactly the step TrollStore adds on top of ldid: after signing the bundle it applies the CoreTrust bypass, inserting a fake root certificate as an extra signer (multiple signers are what the AMFI/CoreTrust bug mis-verifies). Without that bypass no tool — installer, helper or this app — can install an unsigned/ad-hoc app on a stock device.",
+                remediation: [
+                    "Install TrollStore.app on this device and keep its bundled ldid installed (TrollStore → Settings → Install ldid): this build delegates the install to TrollStore's own helper, which performs ldid + CoreTrust bypass + System registration.",
+                    "If TrollStore.app is present but was removed from /Applications, reinstall it so TrollStore.app/trollstorehelper exists again; Server Status → Environment now shows whether the helper was found.",
+                    "Without TrollStore, use AltServer on a computer (Apple-signed install) — a fake signature can never satisfy installd on a non-jailbroken device."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
 
         // LaunchServices' legacy installer returns unimpErr (-4) on iOS 26; the
         // embedded server must fall back to InstallCoordination.

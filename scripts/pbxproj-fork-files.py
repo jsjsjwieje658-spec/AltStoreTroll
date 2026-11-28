@@ -38,6 +38,9 @@ SOURCES = [
     "AltStore/EmbeddedServer/EmbeddedServerRequestHandler.swift",
     "AltStore/EmbeddedServer/LocalAppInstaller.swift",
     "AltStore/EmbeddedServer/LocalFakesigner.swift",
+    # Runs TrollStore's setuid helper (ldid + CoreTrust bypass + System registration), which
+    # is the only signature installd accepts on a stock device.
+    "AltStore/EmbeddedServer/TrollStoreHelperRunner.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).
     "AltStore/EmbeddedServer/LdidCallGuard.cpp",
     "AltStore/EmbeddedServer/LocalAnisetteProvider.swift",
@@ -76,6 +79,7 @@ SOURCES = [
     "AltStore/ForkKit/Support/SigningContextReport.swift",
     "AltStore/ForkKit/Support/MainThread.swift",
     "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",
+    "AltStore/ForkKit/Support/TrollStoreHelperPlan.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
 ]
 

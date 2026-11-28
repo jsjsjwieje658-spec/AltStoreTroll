@@ -335,3 +335,85 @@ Fixes:
 
 The next log will therefore say `context: app=yes session=no team=…` instead of "Invalid
 parameters.", which is what identifies the real cause of the sideload path.
+
+## Case 7 — install ends with `0xe800801c (No code signature found.)` after a successful fakesign
+
+Log 7 (build `2026-11-28-fakesign-plan`). The previous round's bug is gone — `grep -c ldid` on
+`stderr.log` is **0** — and the journal shows the plan working:
+
+```
+fakesign | entitlements: 389 bytes
+fakesign | args: -M -S/var/tmp/Fakesign-D85754F4…/.altstore-entitlements-3DFF12BC….plist /var/tmp/Fakesign-D85754F4…/App.app
+end fakesign                                   ← ldid exit 0, nothing on stderr
+install  | mode=trollstore-fakesign file=App.ipa
+```
+
+installd then refuses the bundle anyway:
+
+```
+MIInstallerErrorDomain 13 "Failed to verify code signature of …/extracted/Payload/App.app
+  : 0xe800801c (No code signature found.)"
+  LegacyErrorString=ApplicationVerificationFailed  LibMISErrorNumber=-402620388
+  FunctionName=+[MICodeSigningVerifier _validateSignatureAndCopyInfoForURL:withOptions:error:]
+```
+
+**Root cause: ldid was never the last step.** `0xe800801c` does not mean "the Mach-O has no
+`LC_CODE_SIGNATURE`" in this case — it means libmis/CoreTrust found no signature *it can chain to
+a trusted anchor*. An ad-hoc signature (what `ldid -S` writes) is structurally valid and has no
+certificate chain, so installd rejects it. TrollStore installs ad-hoc apps only because it does
+something extra, and its own sources say so:
+
+* `README.md`: "It works because of an AMFI/CoreTrust bug where iOS does not correctly verify code
+  signatures of binaries in which there are **multiple signers**" … "fakesign them with ldid … and
+  TrollStore will **resign them with the fake root certificate** on installation."
+* `RootHelper/main.m` `signApp()`: per-bundle `ldid -S<ents>` → whole-bundle `ldid` → **then**
+  `apply_coretrust_bypass()` for *every* Mach-O in the bundle.
+* `Exploits/fastPathSign/src/coretrust_bug.c`: the bypass inserts a template *App Store*
+  CodeDirectory as the first signer, adds a CMS blob signed with TrollStore's **fake CA**
+  (`Templates/CADetails.h`), copies the App Store team id onto the real SHA-256 CodeDirectory and
+  clears its flags. That is the multi-signer layout CoreTrust mis-verifies.
+* `RootHelper/main.m`: "ERROR: trollstorehelper has to be run as root" — and TrollStore's README
+  adds that the bug only yields **System**-registered apps, which is exactly what its default
+  ("custom") install method registers.
+
+None of that can happen inside AltStore: the app runs as `mobile` (cannot write
+`/var/containers/Bundle/Application` or `lsd`'s client truth), and it has neither TrollStore's CA
+key material nor an OpenSSL CMS encoder. So the fix is to stop pretending ldid is enough:
+
+* `ForkKit/Support/TrollStoreHelperPlan.swift` (new) — locates `TrollStore.app/trollstorehelper`,
+  builds `install [force] [installd] <ipa>` (TrollStore's argv contract: the `.ipa` is the last
+  argument), and carries TrollStore's exit-code table (166…185 plus the helper's -1/-3) so 173
+  ("install ldid in TrollStore's settings"), 180 ("main binary is encrypted") and 185 ("CoreTrust
+  bypass failed") are reported as sentences.
+* `EmbeddedServer/TrollStoreHelperRunner.swift` (new) — `posix_spawn` + `waitpid` of the setuid
+  helper with stdout/stderr redirected to a temp file whose tail becomes `install.helperOutput`
+  evidence; exit codes 182/184 are TrollStore *warnings* (developer mode / extra encrypted
+  binaries) and are treated as success.
+* `LocalAppInstaller.installApp` delegates whenever a helper is found, retrying once with `force`
+  on status 171 (TrollStore's own "Force Installation" button). The in-process fakesign now only
+  runs when TrollStore.app is missing, and journals `mode=trollstore-fakesign (TrollStore helper
+  missing)` so the fallback is never invisible.
+* `DiagnosisRules`: `install.coretrustFakesignNotTrusted` (matches `0xe800801c`,
+  "No code signature found" and `LibMISErrorNumber=-402620388`),
+  `install.trollstoreHelperMissing`, `install.trollstoreHelperSpawnFailed`,
+  `install.trollstoreHelperFailed`. Deliberately *not* matching bare
+  "ApplicationVerificationFailed", which still belongs to `install.signatureRejected`.
+* `scripts/audit-ldid-usage.py` fails CI if the runner stops spawning the plan's argv or if
+  `LocalAppInstaller` stops asking for the helper first.
+
+## Case 8 — `Encountered unknown tag html on line 1` while fetching App IDs
+
+```
+Authenticated for fetching App IDs with result: failure(
+  NSCocoaErrorDomain 3840 "Encountered unknown tag html on line 1")
+```
+
+Apple's account services answer with an **HTML page** when they refuse a request (expired session
+cookie / `X-Apple-*` identity, throttled Apple ID, or an outage). AltSign hands that body to
+libplist, so the report shows a *parser* error instead of "the request was refused". Nothing about
+the app is wrong; the App ID → certificate → profile chain simply cannot run while HTML comes back.
+
+`DiagnosisRules.resolveAppleResponseError` → `appleApi.htmlInsteadOfPlist` (stage
+`authentication`): sign out/in, reset anisette, check that developer.apple.com loads for the same
+account, then wait if Apple is throttling. The rule is matched before the generic Apple-service
+rules but only on HTML-specific text, so normal plist errors are untouched.
