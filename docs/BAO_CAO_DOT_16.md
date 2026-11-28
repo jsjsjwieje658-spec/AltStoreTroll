@@ -1,8 +1,9 @@
 # Báo cáo đợt 16 — AltStoreTroll
 
 **Ngày:** 2026-11-28 (giờ máy: Asia/Saigon)
-**Repo:** `LLOS-Lord/AltStoreTroll`
-**Commit đợt này:** `b5715ab` (chính) + `5b576e0` (fix CI #1)
+**Repo chính (từ đợt 16):** `jsjsjwieje658-spec/AltStoreTroll` (private) — bản sao đầy đủ lịch sử từ `LLOS-Lord/AltStoreTroll` (acc cũ hết quota Actions).
+**Repo cũ:** `LLOS-Lord/AltStoreTroll` (giữ làm `upstream`)
+**Commit đợt này:** `b5715ab` → `c89c02c` (code) + `04a435e` (build 88 + báo cáo)
 **Thiết bị trong log:** iPhone, iOS **16.7.16 (20H392)**, build fork `2.3.12.87` (`2026-11-28-apple-signed-first`)
 
 ---
@@ -489,36 +490,41 @@ Số file nguồn fork được compile: **57 → 58**.
 
 ---
 
-## 12. Kết quả CI
+## 12. Kết quả CI — chuyển sang acc mới và **xanh 3/3**
 
-| Run | Commit | ForkKit (Linux) | iOS build | Artifact |
-|-----|--------|-----------------|-----------|----------|
-| `46160627689` | `b5715ab` | ✗ | ✗ | — |
-| `46160906644` | `5b576e0` | ✅ | ✗ | — |
-| `46161378606` | `f9fa12d` | ✅ | ✗ | — |
-| `46162600526` | `b69e57c` | ✗ * | ✗ * | — |
-| `46163006567` | `c89c02c` | ✗ * | ✗ * | — |
+Acc cũ (`LLOS-Lord`) bị GitHub chặn: *“The job was not started because recent account payments have failed or your spending limit needs to be increased.”* ⇒ đã **fork sang `jsjsjwieje658-spec`** (§12.0) và chạy lại toàn bộ.
 
-\* **Không phải lỗi code.** GitHub báo nguyên văn:
+### 12.0 Fork sang acc mới
 
-> The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings
+| Việc | Kết quả |
+|------|---------|
+| Xác thực token | `jsjsjwieje658-spec` (id 305308397), scope có `repo` + `workflow` |
+| Tạo repo | `jsjsjwieje658-spec/AltStoreTroll` — **private**, default branch `main` |
+| Đẩy lịch sử | `git push origin main` — **53 commit** đầy đủ (không dùng API fork vì acc mới không có quyền đọc repo private của acc cũ) |
+| Submodule | `.gitmodules` trỏ URL tuyệt đối tới repo **public** (`rileytestut/AltSign`, `Roxas`, `libimobiledevice`…) ⇒ CI clone được, không cần sửa |
+| Remote máy | `origin` → acc mới, `upstream` → `LLOS-Lord/AltStoreTroll` (giữ để tham chiếu) |
+| Actions | bật sẵn, workflow `Build` active |
 
-⇒ **Cần user xử lý phần Billing của GitHub Actions** (hoặc bấm “Re-run all jobs” sau khi nạp lại). Cho tới lúc đó **chưa có artifact `.ipa` mới** và **chưa xác nhận được biên dịch iOS của 4 commit cuối**.
+### 12.1 Kết quả
 
-### 12.1 Bù lại: tự kiểm chứng trong sandbox
+| Run | Commit | ForkKit (Linux) | iOS build | TrollStore .ipa |
+|-----|--------|-----------------|-----------|-----------------|
+| `46164611480` | `c89c02c` | ✅ | ✅ | ✅ |
+| `46165216908` | `04a435e` (build 88) | ✅ | ✅ | ✅ |
 
-Sandbox đợt này **có** thể tải Swift 6.0.3 cho Linux (cài ở `/var/tmp`, ngoài snapshot), nên phần `ForkKit` — đúng phần chứa logic mới (JIT quyết định, X.509, Readiness, Diagnosis) — đã được **biên dịch và chạy test thật**:
+**Đây là lần đầu toàn bộ code iOS của đợt 16 được biên dịch thật** — 4 lỗi type mà CI acc cũ bắt được (AppShortcuts literal, `defaultWorkspace`, `ptrace`, `ALTCertificate.expirationDate`, `SecCertificateCopyValues`) đã sửa xong và không còn lỗi mới.
+
+Artifact `.ipa`: **49.610.741 B**, `Payload/AltStore.app` — `io.altstore.AltStore`, `2.3.12`, **build 88**, `MinimumOSVersion 16.0`, entitlements embedded (`get-task-allow`, `platform-application`, `no-sandbox`, `no-container`).
+
+Bản cài đã đăng thành **Release** trên repo mới:
 
 ```
-Build complete! (7.97s)
-Executed 305 tests, with 0 failures (0 unexpected) in 1.121 seconds
-  • JITSupportTests        11/11 pass
-  • X509ValidityTests       4/4  pass   ← parse DER thật (cert openssl, notAfter 2027-11-28T15:51Z)
+https://github.com/jsjsjwieje658-spec/AltStoreTroll/releases/download/dot16-2.3.12.88/AltStore-2.3.12.88-trollstore.ipa
 ```
 
-Ngoài ra `swiftc -parse` 13 file iOS-only (`JITController`, `JITViewController`, `DeviceApps`, `DeviceAwareViewAppIntentHandler`, `RefreshAppIntent`, `AppShortcuts`, `SettingsViewController`, `SigningAccountViewController`, `AppDelegate`, `Keychain`, `ViewAppIntentHandler`, `AppReadinessEnvironment`, `DiagnosisRules`) — **không lỗi cú pháp**.
+### 12.2 Vì sao bump build 87 → 88
 
-**Điều này không thay thế build iOS**: `UIKit`/`Intents`/`AppIntents` chỉ type-check được bằng SDK iOS. Bốn lỗi biên dịch ở trên đều là lỗi *type* chứ không phải cú pháp, nên khả năng còn sót lỗi tương tự ở các file iOS-only là **có** — cần CI chạy lại để chốt.
+Đợt 14, 15 và 16 đều là `2.3.12.87` ⇒ trong `reports.jsonl` **không phân biệt được** bản nào có JIT/keychain mới. Từ giờ log sẽ ghi `2.3.12.88`; mọi báo cáo có số 87 là **bản cũ**, đừng dùng để kết luận lỗi đã sửa hay chưa.
 
 ## 13. Việc cần làm ở lần cài kế tiếp (checklist cho user)
 
