@@ -64,6 +64,7 @@ public enum DiagnosisRules {
     /// Resolves the failure to a cause chain. Never returns nil: unknown
     /// failures fall back to a rule that still carries the whole error chain.
     public static func resolve(_ input: FailureInput) -> DiagnosisResolution {
+        if let resolution = resolveSigningContextError(input) { return resolution }
         if let resolution = resolveSignerError(input) { return resolution }
         if let resolution = resolveDeviceIdentityError(input) { return resolution }
         if let resolution = resolveAltServerError(input) { return resolution }
@@ -74,6 +75,35 @@ public enum DiagnosisRules {
         if let resolution = resolveNetworkError(input) { return resolution }
         if let resolution = resolveTransportError(input) { return resolution }
         return fallback(input)
+    }
+
+    // MARK: Signing context (resign prerequisites)
+
+    /// `ResignAppOperation` / `FetchProvisioningProfilesOperation` used to fail with
+    /// `OperationError.invalidParameters` — "Invalid parameters." — when the operation context
+    /// lacked the app, session, team, certificate or profiles. The report then said
+    /// "Unclassified failure" (log 6, LiveContainer sideload). They now throw
+    /// `SigningContextReport.error`, whose domain and message name exactly what is missing.
+    private static func resolveSigningContextError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+        let isContextError = input.domain == SigningContextReport.errorDomain
+            || text.localizedCaseInsensitiveContains(SigningContextReport.errorDomain)
+            || text.localizedCaseInsensitiveContains("which the operation context does not have")
+
+        guard isContextError else { return nil }
+
+        return DiagnosisResolution(ruleID: "signing.contextIncomplete", rootCause: cause(
+            id: "signing.contextIncomplete",
+            title: "The resign step was missing Apple account credentials",
+            explanation: "AltStore signs every build with the team, session and certificate of the signed-in Apple ID, and it also fetches a provisioning profile for the app. One of those was not in the operation context when resigning started, so the step aborted before touching the .ipa — the app itself is not the problem. The journal's `context:` note lists exactly which value was absent.",
+            remediation: [
+                "Open Settings → Account and sign out, then sign in again: the team and certificate are re-fetched and stored.",
+                "Check Server Status → Authentication: it must show a team and a certificate, not just a session.",
+                "If only the sideload-from-Files path fails while Browse → Install works, send the log: the journal line names the missing value."
+            ],
+            severity: .error,
+            stage: .resigning
+        ))
     }
 
     // MARK: In-process signer (ldid)
@@ -93,6 +123,20 @@ public enum DiagnosisRules {
             || text.localizedCaseInsensitiveContains("ldid failed")
 
         guard mentionsLdid else { return nil }
+
+        if text.localizedCaseInsensitiveContains("errno=") {
+            return DiagnosisResolution(ruleID: "signing.ldidMissingPath", rootCause: cause(
+                id: "signing.ldidMissingPath",
+                title: "ldid could not open a file it was given",
+                explanation: "ldid reports a failed open() as `_assert(): errno=<n>` from ldid.cpp:1306 (`File::open`), without naming the path. errno 2 is ENOENT. The two paths ldid receives are the app bundle and the entitlements file from -S<path>; the journal's `fakesign args:` note now lists both, and the plan checks they exist before ldid runs.",
+                remediation: [
+                    "Look at the `fakesign args:` note in the diagnosis log right before the failure: it lists the exact paths.",
+                    "If the entitlement path is missing, this is a bug in the fork, not in the app — report it with the log."
+                ],
+                severity: .error,
+                stage: .installation
+            ))
+        }
 
         if text.localizedCaseInsensitiveContains("_assert(): flag_s") {
             return DiagnosisResolution(ruleID: "signing.ldidDirectoryAssert", rootCause: cause(

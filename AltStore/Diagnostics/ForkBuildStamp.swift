@@ -38,7 +38,14 @@ enum ForkBuildStamp {
     /// aborted (AltStore-2026-11-28-101915.ips, queue `io.altstore.embedded.installer`).
     /// Entitlements are parsed in Swift now (MachOEntitlements), and every remaining ldid
     /// call goes through LdidCallGuard, which turns any assert into a failed install.
-    static let identifier = "2026-11-28-ldid-guard"
+    ///
+    /// `fakesign-plan`: every install failed with `ldid.cpp(1306): _assert(): errno=2` because the
+    /// `-S<file>` entitlements file was deleted by a `defer` scoped to the `if` that wrote it —
+    /// ldid then could not open it (ENOENT) and, characteristically, did not say which path.
+    /// `FakesignPlan` now owns that file until ldid has run, checks every path exists first, and
+    /// journals the argv. Resign-context failures also name what is missing instead of
+    /// "Invalid parameters.".
+    static let identifier = "2026-11-28-fakesign-plan"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

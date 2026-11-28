@@ -43,7 +43,18 @@ class FetchProvisioningProfilesOperation: ResultOperation<[String: ALTProvisioni
         guard
             let team = self.context.team,
             let session = self.context.session
-        else { return self.finish(.failure(OperationError.invalidParameters)) }
+        else {
+            // Same reasoning as ResignAppOperation: name what is missing. This operation fails
+            // in zero milliseconds when the context is incomplete, which is what a log shows
+            // for the sideload-from-Files path.
+            let report = SigningContextReport(hasApp: self.context.app != nil,
+                                              hasTeam: self.context.team != nil,
+                                              hasSession: self.context.session != nil,
+                                              hasCertificate: self.context.certificate != nil,
+                                              hasProvisioningProfiles: self.context.provisioningProfiles != nil)
+            OperationJournalRecorder.shared.note("FetchProvisioningProfiles", "context: \(report)")
+            return self.finish(.failure(report.error))
+        }
         
         guard let app = self.context.app else { return self.finish(.failure(OperationError.appNotFound(name: nil))) }
         

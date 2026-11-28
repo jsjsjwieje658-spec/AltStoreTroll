@@ -41,7 +41,18 @@ class ResignAppOperation: ResultOperation<ALTApplication>, @unchecked Sendable
             let profiles = self.context.provisioningProfiles,
             let team = self.context.team,
             let certificate = self.context.certificate
-        else { return self.finish(.failure(OperationError.invalidParameters)) }
+        else {
+            // `OperationError.invalidParameters` says nothing. Build `2026-11-28-ldid-guard`
+            // reported it as "Invalid parameters." with no way to tell whether the app, the
+            // team, the certificate or the profiles were missing (log 6, LiveContainer).
+            let report = SigningContextReport(hasApp: self.context.app != nil,
+                                              hasTeam: self.context.team != nil,
+                                              hasSession: self.context.session != nil,
+                                              hasCertificate: self.context.certificate != nil,
+                                              hasProvisioningProfiles: self.context.provisioningProfiles != nil)
+            OperationJournalRecorder.shared.note("ResignApp", "context: \(report)")
+            return self.finish(.failure(report.error))
+        }
         
         Logger.sideload.notice("Resigning app \(self.context.bundleIdentifier, privacy: .public)...")
         

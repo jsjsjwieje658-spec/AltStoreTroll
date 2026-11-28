@@ -574,6 +574,8 @@
 		F0AE3C15E8BF42FB25DFE230 /* DeviceRegistration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F060FB0B69737EA948140A9E /* DeviceRegistration.swift */; };
 		F0F2BA36DDA2C81AC31FA5BB /* LdidCallGuard.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */; settings = {COMPILER_FLAGS = "-fexceptions"; }; };
 		F0CC43328019EF83DCA9FB14 /* MachOEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0344BFC821B2DD39DD773A9 /* MachOEntitlements.swift */; };
+		F011086E0B193B39621B3235 /* FakesignPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0291DAB1B16237F465F65E0 /* FakesignPlan.swift */; };
+		F077B55A823D8AEB0E163578 /* SigningContextReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1325,6 +1327,8 @@
 		F060FB0B69737EA948140A9E /* DeviceRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceRegistration.swift; path = AltStore/ForkKit/Support/DeviceRegistration.swift; sourceTree = SOURCE_ROOT; };
 		F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = LdidCallGuard.cpp; path = AltStore/EmbeddedServer/LdidCallGuard.cpp; sourceTree = SOURCE_ROOT; };
 		F0344BFC821B2DD39DD773A9 /* MachOEntitlements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MachOEntitlements.swift; path = AltStore/ForkKit/Support/MachOEntitlements.swift; sourceTree = SOURCE_ROOT; };
+		F0291DAB1B16237F465F65E0 /* FakesignPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FakesignPlan.swift; path = AltStore/ForkKit/Support/FakesignPlan.swift; sourceTree = SOURCE_ROOT; };
+		F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningContextReport.swift; path = AltStore/ForkKit/Support/SigningContextReport.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1482,7 +1486,9 @@
 				F0DD06D56BFD745E69311EA1 /* AltSignAppleAPIErrorCodes.swift */,
 				F060FB0B69737EA948140A9E /* DeviceRegistration.swift */,
 				F08745CF40260CE838D7BF22 /* DeviceUDID.swift */,
+				F0291DAB1B16237F465F65E0 /* FakesignPlan.swift */,
 				F0344BFC821B2DD39DD773A9 /* MachOEntitlements.swift */,
+				F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */,
 				F038B99CC815209E15D8E40B /* MainThread.swift */,
 				F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
@@ -1490,6 +1496,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3600,6 +3607,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F011086E0B193B39621B3235 /* FakesignPlan.swift in Sources */,
+				F077B55A823D8AEB0E163578 /* SigningContextReport.swift in Sources */,
 				F0CC43328019EF83DCA9FB14 /* MachOEntitlements.swift in Sources */,
 				F0F2BA36DDA2C81AC31FA5BB /* LdidCallGuard.cpp in Sources */,
 				F0AE3C15E8BF42FB25DFE230 /* DeviceRegistration.swift in Sources */,

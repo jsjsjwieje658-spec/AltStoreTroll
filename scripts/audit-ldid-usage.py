@@ -51,6 +51,12 @@ REQUIRED = [
     ("the C++ guard must stay in front of ldid",
      "AltStore/EmbeddedServer/LdidCallGuard.cpp",
      re.compile(r"ALTLdidInvoke\(")),
+    # `-S<file>` wrote the entitlements file inline and cleaned it up with a `defer` scoped to
+    # the `if` that wrote it, so ldid ran against a deleted path:
+    # `ldid.cpp(1306): _assert(): errno=2` (build 2026-11-28-ldid-guard). The plan owns the file.
+    ("LocalFakesigner must build its arguments through FakesignPlan",
+     "AltStore/EmbeddedServer/LocalFakesigner.swift",
+     re.compile(r"FakesignPlan\(bundleURL:")),
 ]
 
 

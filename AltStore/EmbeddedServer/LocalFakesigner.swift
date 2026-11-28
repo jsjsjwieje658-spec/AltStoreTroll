@@ -37,6 +37,7 @@ final class LocalFakesigner {
         case noExecutable(String)
         case failed(code: Int32, reason: String)
         case assertionFailed(String)
+        case invalidPlan(String)
 
         var errorDescription: String? {
             switch self {
@@ -46,6 +47,9 @@ final class LocalFakesigner {
                 return "No executable found to sign in \(bundle)."
             case .failed(let code, let reason):
                 return "ldid failed (\(code)): \(reason)"
+            case .invalidPlan(let reason):
+                return "The fake-signing step could not be prepared: \(reason)"
+
             case .assertionFailed(let reason):
                 // ldid signals failures by throwing a C++ exception (its `_assert`/`_syscall`
                 // macros). LdidCallGuard catches it, so the app keeps running and the reason
@@ -86,24 +90,32 @@ final class LocalFakesigner {
     func fakesign(appBundleURL: URL, entitlements: Data?) throws {
         guard let ldidMain = self.ldidMain else { throw FakesignError.toolUnavailable }
 
-        var arguments = ["ldid", "-M"]
+        // `FakesignPlan` owns the `-S<file>` entitlements file for as long as ldid needs it.
+        // Writing it inline here used to delete it immediately (a `defer` scoped to the `if`
+        // that wrote it), and ldid reports the resulting ENOENT without saying which path:
+        // `ldid.cpp(1306): _assert(): errno=2`.
+        let plan: FakesignPlan
+        do {
+            plan = try FakesignPlan(bundleURL: appBundleURL, entitlements: entitlements)
+        } catch {
+            throw FakesignError.invalidPlan(String(describing: error))
+        }
+        defer { plan.discardEntitlementsFile() }
 
-        if let entitlements = entitlements {
-            let entitlementsURL = appBundleURL.deletingLastPathComponent()
-                .appendingPathComponent(".altstore-entitlements.plist")
-            try entitlements.write(to: entitlementsURL, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: entitlementsURL) }
-            arguments.append("-S" + entitlementsURL.path)
-        } else {
-            arguments.append("-S")
+        do {
+            try plan.preflight()
+        } catch {
+            throw FakesignError.invalidPlan(String(describing: error))
         }
 
-        arguments.append(appBundleURL.path)
-
-        OperationJournalRecorder.shared.begin("fakesign", detail: "\(arguments.count) args")
+        OperationJournalRecorder.shared.begin("fakesign", detail: "\(plan.arguments.count) args")
         defer { OperationJournalRecorder.shared.end("fakesign") }
 
-        let status = try self.invoke(ldidMain, arguments: arguments)
+        // The exact argv, minus argv[0]: if ldid ever fails on a path again, the path it was
+        // given is in the log instead of having to be guessed from `errno`.
+        OperationJournalRecorder.shared.note("fakesign", "args: \(plan.journalDescription)")
+
+        let status = try self.invoke(ldidMain, arguments: plan.arguments)
         guard status == 0 else {
             throw FakesignError.failed(code: status, reason: OperationJournalRecorder.stderrTail(maxCharacters: 600))
         }

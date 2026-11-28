@@ -260,3 +260,78 @@ Fixes:
 * `DiagnosisRules.resolveSignerError` explains that text (`signing.ldidDirectoryAssert` /
   `signing.ldidAssertion`), and `scripts/audit-ldid-usage.py` fails CI if `ldid -e`, `-q`, or
   a directory call without `-S` ever comes back.
+
+---
+
+## Case 5 — every install fails with `ldid.cpp(1306): _assert(): errno=2`
+
+Log: `log.zip-6` (build `2026-11-28-ldid-guard`). Three installs in one session — AltStore's own
+refresh, GBox, LiveContainer — and after the đợt-10 guard did its job the app survived each one
+and reported:
+
+```
+Sideloaded … with result: failure(Error Domain=AltServer.ServerError Code=-1
+  "ldid refused to sign this app: ldid.cpp(1306): _assert(): errno=2")
+```
+
+The journal pinned it to the first millisecond of signing:
+
+```
+fakesign-unzip (end)
+note  fakesign  entitlements: 389 bytes      ← the Mach-O parser works on a real app
+begin fakesign  4 args
+note  fakesign  ldid threw: ldid.cpp(1306): _assert(): errno=2
+end   fakesign
+```
+
+`errno=2` is ENOENT, and ldid.cpp:1306 is `File::open`'s `_syscall(::open(path, flags))`. The only
+paths ldid receives from the fork are the bundle and the entitlements file from `-S<path>` — and
+that file was deleted one line after it was written:
+
+```swift
+if let entitlements = entitlements {
+    try entitlements.write(to: entitlementsURL, options: .atomic)
+    defer { try? FileManager.default.removeItem(at: entitlementsURL) }  // ← scoped to this if
+    arguments.append("-S" + entitlementsURL.path)
+}
+```
+
+`defer` runs at the end of *its own scope*, so the file was gone before `invoke()`. ldid's message
+does not name the path, which is why this cost a round trip; the fix removes the class of bug:
+
+* `ForkKit/Support/FakesignPlan.swift` — the plan owns the entitlements file for the whole `ldid`
+  call (`init` writes it, `discardEntitlementsFile()` removes it after ldid returns), uses a
+  unique file name so two concurrent installs cannot delete each other's file, refuses an empty
+  blob (ldid's `Map` asserts on a zero-length file), and `preflight()` checks that every path
+  exists before ldid is called.
+* `LocalFakesigner.fakesign` builds the invocation through the plan, journals `args: …` (the exact
+  paths given to ldid) and maps planning failures to `FakesignError.invalidPlan`.
+* `DiagnosisRules`: `signing.ldidMissingPath` explains `errno=` and points at that journal line.
+* `scripts/audit-ldid-usage.py` fails CI if `LocalFakesigner` stops going through `FakesignPlan`.
+
+## Case 6 — sideloading an .ipa from Files fails with "Invalid parameters."
+
+Same log, the LiveContainer attempt: `AltStore.OperationError 1008` arrived, and the diagnosis
+report said `Unclassified failure` because `invalidParameters` is thrown by a guard that checks
+five different context values:
+
+```swift
+guard let app = …, let profiles = …, let team = …, let certificate = … else {
+    return self.finish(.failure(OperationError.invalidParameters))
+}
+```
+
+The journal showed `FetchProvisioningProfiles begin/end` in 0 ms and `ResignApp begin/end` in 0 ms,
+i.e. the pipeline aborted before doing any work, but nothing said which value was nil.
+
+Fixes:
+
+* `ForkKit/Support/SigningContextReport.swift` — reports which of app/session/team/certificate/
+  profiles are present, with a message ("Signing this app needs session, which the operation
+  context does not have…") and an error in its own domain so rules can match it.
+* `ResignAppOperation` and `FetchProvisioningProfilesOperation` throw it and journal `context: …`.
+* `DiagnosisRules.resolveSigningContextError` → `signing.contextIncomplete` (stage `resigning`,
+  remediation: sign out/in, check Server Status → Authentication).
+
+The next log will therefore say `context: app=yes session=no team=…` instead of "Invalid
+parameters.", which is what identifies the real cause of the sideload path.
