@@ -67,6 +67,7 @@ SOURCES = [
     "AltStore/ForkKit/Support/SelfInstallStager.swift",
     "AltStore/ForkKit/Support/AltStoreBundleIdentifier.swift",
     "AltStore/ForkKit/Support/AltSignAppleAPIErrorCodes.swift",
+    "AltStore/ForkKit/Support/DeviceRegistration.swift",
     "AltStore/ForkKit/Support/DeviceUDID.swift",
     "AltStore/ForkKit/Support/MainThread.swift",
     "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",

@@ -725,20 +725,28 @@ private extension AuthenticationOperation
             Logger.sideload.notice("Using hardware UDID \(udid, privacy: .public) (\(resolution.source?.rawValue ?? "unknown", privacy: .public))")
         }
         
+        let deviceName = UIDevice.current.name
+
         ALTAppleAPI.shared.fetchDevices(for: team, types: [.iphone, .ipad], session: session) { (devices, error) in
             do
             {
                 let devices = try Result(devices, error).get()
-                
-                if let device = devices.first(where: { $0.identifier == udid })
+
+                // Compare in canonical form: Apple upper-cases UDIDs, pairing records may
+                // hand them out with separators, and an exact string compare silently
+                // "misses" a device that is in fact registered.
+                let identifiers = devices.map { $0.identifier }
+                switch DeviceRegistration.outcome(udid: udid, listedIdentifiers: identifiers)
                 {
-                    completionHandler(.success(device))
-                }
-                else
-                {
-                    ALTAppleAPI.shared.registerDevice(name: UIDevice.current.name, identifier: udid, type: .iphone, team: team, session: session) { (device, error) in
-                        completionHandler(Result(device, error))
+                case .found(let identifier):
+                    if let device = devices.first(where: { $0.identifier == identifier })
+                    {
+                        return completionHandler(.success(device))
                     }
+                    completionHandler(.success(ALTDevice(name: deviceName, identifier: identifier, type: .iphone)))
+
+                case .alreadyRegistered, .notRegistered:
+                    self.registerDevice(named: deviceName, udid: udid, team: team, session: session, completionHandler: completionHandler)
                 }
             }
             catch
@@ -746,6 +754,65 @@ private extension AuthenticationOperation
                 completionHandler(.failure(error))
             }
         }
+    }
+
+    /// Registers the hardware UDID, tolerating Apple's "already exists".
+    ///
+    /// `addDevice.action` answers resultCode 35 ("… already exists") whenever the UDID is
+    /// on the team, including the common case where an earlier attempt in the same session
+    /// registered it and `listDevices` has not caught up. AltSign maps that to 3006, which
+    /// used to abort sign-in *after* a successful Apple ID + 2FA login — the device log of
+    /// 2026-11-28 08:26 ends exactly there. Being registered is the state we want, so the
+    /// pipeline continues with our UDID instead of failing.
+    private func registerDevice(named name: String,
+                                udid: String,
+                                team: ALTTeam,
+                                session: ALTAppleAPISession,
+                                completionHandler: @escaping (Result<ALTDevice, Error>) -> Void)
+    {
+        ALTAppleAPI.shared.registerDevice(name: name, identifier: udid, type: .iphone, team: team, session: session) { (device, error) in
+            if let device = device
+            {
+                return completionHandler(.success(device))
+            }
+
+            let nsError = (error ?? OperationError.unknown()) as NSError
+            let outcome = DeviceRegistration.outcome(udid: udid,
+                                                     listedIdentifiers: [],
+                                                     errorDomain: nsError.domain,
+                                                     errorCode: nsError.code,
+                                                     errorDescription: nsError.localizedDescription)
+            switch outcome
+            {
+            case .alreadyRegistered:
+                DiagnosisRecorder.shared.recordEvent("Device already registered with the team (3006); continuing sign-in",
+                                                     stage: .authentication,
+                                                     evidence: [
+                                                        DiagnosisEvidence(key: "device.udid", value: udid),
+                                                        DiagnosisEvidence(key: "device.registration", value: "already-registered"),
+                                                        DiagnosisEvidence(key: "device.registrationCode", value: "\(nsError.code)")
+                                                     ])
+                completionHandler(.success(ALTDevice(name: name, identifier: udid, type: .iphone)))
+
+            case .failed, .found, .notRegistered:
+                self.recordRegistrationFailure(nsError, udid: udid)
+                completionHandler(.failure(nsError))
+            }
+        }
+    }
+
+    private func recordRegistrationFailure(_ error: NSError, udid: String)
+    {
+        DiagnosisRecorder.shared.record(error,
+                                        operation: "authenticate",
+                                        app: nil,
+                                        stageOverride: .authentication,
+                                        extraEvidence: [
+                                            DiagnosisEvidence(key: "device.udid", value: udid),
+                                            DiagnosisEvidence(key: "device.registration", value: "failed"),
+                                            DiagnosisEvidence(key: "device.registrationCode", value: "\(error.code)"),
+                                            DiagnosisEvidence(key: "error.domain", value: error.domain)
+                                        ])
     }
     
     /// Renders rejected UDID candidates as one evidence string.

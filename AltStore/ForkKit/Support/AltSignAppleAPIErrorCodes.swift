@@ -19,8 +19,27 @@ import Foundation
 
 public enum AltSignAppleAPIErrorCode {
 
-    /// `ALTAppleAPIErrorDomain` value (`NSError+ALTErrors.m`).
-    public static let domain = "com.rileytestut.ALTAppleAPI"
+    /// `ALTAppleAPIErrorDomain` in the AltSign commit this repository pins
+    /// (`d882f6b`, branch `ios14`) — `AltSign/Categories/NSError+ALTErrors.m:12`:
+    ///
+    ///     NSErrorDomain const ALTAppleAPIErrorDomain = @"AltStore.AppleDeveloperError";
+    ///
+    /// This constant used to say `com.rileytestut.ALTAppleAPI`, a value AltSign has not
+    /// shipped for years. Every (domain, code) rule in DiagnosisRules was therefore dead
+    /// and every Apple ID failure — 2FA required, wrong code, device already registered —
+    /// was reported as "Unclassified failure", which is exactly what the device log from
+    /// 2026-11-28 08:26 showed.
+    public static let domain = "AltStore.AppleDeveloperError"
+
+    /// Older AltSign releases used this domain; failures recorded by older builds still
+    /// carry it, and they must keep resolving to the same rules.
+    public static let legacyDomain = "com.rileytestut.ALTAppleAPI"
+
+    public static let domains: Set<String> = [domain, legacyDomain]
+
+    public static func isAltSignDomain(_ value: String) -> Bool {
+        return domains.contains(value)
+    }
 
     public static let unknown = 3000
     public static let invalidParameters = 3001
@@ -91,15 +110,17 @@ public enum AltSignAppleAPIErrorCode {
     ]
 
     public static func isAnisetteRelated(domain: String, code: Int) -> Bool {
-        if domain == AltSignAppleAPIErrorCode.domain && anisetteRelatedCodes.contains(code) {
+        let isAltSign = isAltSignDomain(domain)
+
+        // 3020/3021 are AltSign's own codes: they only mean something in its domain.
+        if isAltSign && anisetteRelatedCodes.contains(code) {
             return true
         }
 
         // Apple's raw codes (negative) are only meaningful inside the Apple/AltSign error
         // domains. Matching the number alone would turn unrelated failures that happen to
         // use the same integer into anisette retries.
-        let isAppleDomain = (domain == AltSignAppleAPIErrorCode.appleAPIErrorDomain)
-            || domain.hasSuffix("ALTAppleAPI")
+        let isAppleDomain = (domain == AltSignAppleAPIErrorCode.appleAPIErrorDomain) || isAltSign
         guard isAppleDomain else { return false }
 
         return identityRefusedCodes.contains(code)

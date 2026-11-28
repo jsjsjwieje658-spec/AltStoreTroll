@@ -24,7 +24,7 @@ enum ForkBuildStamp {
     /// `mainthread-fakesign`: the off-main UIKit crash is fixed (the actual reason the app
     /// vanished — evidence in docs/CRASH_TRIAGE.md), and installs use the TrollStore
     /// fake-sign path so /var/MobileDevice/ProvisioningProfiles is no longer required.
-    static let identifier = "2026-11-28-mac-adi-apptoken"
+    static let identifier = "2026-11-28-2fa-registration"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

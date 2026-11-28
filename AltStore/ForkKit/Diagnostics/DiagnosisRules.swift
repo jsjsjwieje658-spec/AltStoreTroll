@@ -656,7 +656,10 @@ public enum DiagnosisRules {
     /// cause. Codes follow the NS_ERROR_ENUM in
     /// AltSign/Categories/NSError+ALTErrors.h (0-based, declaration order).
     private static func resolveAppleIDError(_ input: FailureInput) -> DiagnosisResolution? {
-        guard input.domain == altAppleAPIDomain else { return nil }
+        // AltSign's domain used to be listed as com.rileytestut.ALTAppleAPI here, which no
+        // AltSign build has used for years: the guard never matched on device, so every
+        // 3xxx failure fell through to the generic "Unclassified failure" rule.
+        guard AltSignAppleAPIErrorCode.isAltSignDomain(input.domain) else { return nil }
 
         let codes = AltSignAppleAPIErrorCode.self
 

@@ -49,8 +49,12 @@ final class AppleIDDiagnosisTests: XCTestCase {
     }
 
     func testDomainIsAltSignsRealDomain() {
-        // NSError+ALTErrors.m: `NSErrorDomain const ALTAppleAPIErrorDomain = @"com.rileytestut.ALTAppleAPI";`
-        XCTAssertEqual(DiagnosisRules.altAppleAPIDomain, "com.rileytestut.ALTAppleAPI")
+        // NSError+ALTErrors.m at the pinned commit (d882f6b):
+        //     NSErrorDomain const ALTAppleAPIErrorDomain = @"AltStore.AppleDeveloperError";
+        // The old value here was com.rileytestut.ALTAppleAPI, which AltSign has not shipped
+        // for years — every rule below it was dead code on device.
+        XCTAssertEqual(DiagnosisRules.altAppleAPIDomain, "AltStore.AppleDeveloperError")
+        XCTAssertTrue(AltSignAppleAPIErrorCode.isAltSignDomain("com.rileytestut.ALTAppleAPI"))
     }
 
     func testIncorrectCredentials() {
@@ -125,7 +129,7 @@ final class AppleIDDiagnosisTests: XCTestCase {
     }
 
     func testDomainMatchesTheOneInAltSignSource() {
-        XCTAssertEqual(AltSignAppleAPIErrorCode.domain, "com.rileytestut.ALTAppleAPI")
+        XCTAssertEqual(AltSignAppleAPIErrorCode.domain, "AltStore.AppleDeveloperError")
         XCTAssertEqual(DiagnosisRules.altAppleAPIDomain, AltSignAppleAPIErrorCode.domain)
     }
 
