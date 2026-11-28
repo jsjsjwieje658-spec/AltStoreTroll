@@ -10,12 +10,54 @@ import Roxas
 
 public extension HTTPCookieStorage
 {
-    static let altstore = HTTPCookieStorage.sharedCookieStorage(forGroupContainerIdentifier: Bundle.main.altstoreAppGroup!) // Should never crash for valid AltStore PAL + Classic builds.
-    
+    /// Cookie storage shared by every AltStore URLSession.
+    ///
+    /// Upstream force-unwrapped `Bundle.main.altstoreAppGroup` here, with the comment
+    /// "Should never crash for valid AltStore PAL + Classic builds". That assumption holds
+    /// only for builds signed with a profile that actually provisions an application group
+    /// container. This fork is installed by TrollStore, so the group container is never
+    /// created — `altstoreAppGroup` (and/or the container URL) is nil, the `!` trapped, and
+    /// because it ran inside this lazy global's `dispatch_once` the whole app died with
+    /// EXC_BREAKPOINT/SIGTRAP on the first app install:
+    ///
+    ///     AltStoreCore  one-time initialization function for altstore
+    ///      ← one-time initialization function for sharedCookies
+    ///      ← NSURLSessionConfiguration.sharedCookies.unsafeMutableAddressor
+    ///      ← DownloadAppOperation.init(app:destinationURL:context:)
+    ///      ← AppManager._install(_:operation:group:…)
+    ///
+    /// (AltStore-2026-11-28-095910.ips, iPhone10,5 / iOS 16.7.16.)
+    ///
+    /// So: use the group container when it truly exists, otherwise degrade to the
+    /// per-process cookie store instead of taking the app down. Cookies still work for the
+    /// session; they just are not shared with AltStore's extensions, which a TrollStore
+    /// install does not have anyway.
+    static let altstore = makeCookieStorage()
+
+    private static func makeCookieStorage() -> HTTPCookieStorage
+    {
+        if let appGroup = Bundle.main.altstoreAppGroup,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) != nil
+        {
+            return HTTPCookieStorage.sharedCookieStorage(forGroupContainerIdentifier: appGroup)
+        }
+
+        Logger.main.notice("AltStore app group container unavailable; using the process-wide cookie storage.")
+        return HTTPCookieStorage.shared
+    }
+
+    /// True when this build can actually persist cookies in the shared app group container.
+    static var hasAppGroupCookieStorage: Bool
+    {
+        guard let appGroup = Bundle.main.altstoreAppGroup else { return false }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) != nil
+    }
+
     class func migrateLocalPatreonCookiesIfNeeded()
     {
         guard UserDefaults.shared.cookiesMigrationDate == nil else { return }
-        
+        guard HTTPCookieStorage.hasAppGroupCookieStorage else { return }
+
         let cookies = HTTPCookieStorage.shared.cookies(for: URL(string: "https://www.patreon.com")!) ?? []
         for cookie in cookies
         {
@@ -23,7 +65,7 @@ public extension HTTPCookieStorage
             HTTPCookieStorage.altstore.setCookie(cookie)
             HTTPCookieStorage.shared.deleteCookie(cookie)
         }
-        
+
         UserDefaults.shared.cookiesMigrationDate = Date()
     }
 }

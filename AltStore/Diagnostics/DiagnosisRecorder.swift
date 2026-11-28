@@ -303,6 +303,12 @@ final class DiagnosisRecorder {
             let rejected = deviceResolution.rejected.map { "\($0.value)[\($0.source.rawValue)]" }.joined(separator: ",")
             evidence.append(DiagnosisEvidence(key: "device.udidRejected", value: rejected))
         }
+        // A TrollStore install has no application-group container, so anything that
+        // force-unwraps `Bundle.main.altstoreAppGroup` traps. Recording it here means a
+        // report states it outright instead of needing an .ips to find out.
+        let appGroup = Bundle.main.altstoreAppGroup
+        evidence.append(DiagnosisEvidence(key: "appgroup.identifier", value: appGroup ?? "none"))
+        evidence.append(DiagnosisEvidence(key: "appgroup.container", value: HTTPCookieStorage.hasAppGroupCookieStorage ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "corecrypto.available", value: CorecryptoProbe.isAvailable ? "yes" : "no"))
         evidence.append(DiagnosisEvidence(key: "corecrypto.srpSymbols", value: CorecryptoProbe.summary))
         evidence.append(contentsOf: extra)

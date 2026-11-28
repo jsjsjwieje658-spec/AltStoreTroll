@@ -65,7 +65,48 @@ final class OperationJournalRecorder {
     /// which is why the buffer is generous (4 KB) and frames are written atomically.
     static let backtraceScratchSize = 4096
     private static let backtraceScratch = UnsafeMutablePointer<CChar>.allocate(capacity: 4096)
-    private static let frameBuffer = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 32)
+    static let frameCapacity = 40
+    private static let frameBuffer = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 40)
+
+    /// Count of frames `_Unwind_Backtrace` collected into `frameBuffer`; written from the
+    /// unwind callback, so it is a plain static var (no allocation, no locking).
+    private static var unwindFrameCount = 0
+
+    typealias UnwindCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Int32
+    typealias UnwindBacktraceFunction = @convention(c) (UnwindCallback?, UnsafeMutableRawPointer?) -> Int32
+    typealias UnwindGetIPFunction = @convention(c) (UnsafeMutableRawPointer?) -> UInt
+
+    /// `_Unwind_Backtrace` walks the compact-unwind tables, so it still produces a full
+    /// stack in Release builds where arm64 omits frame pointers. `backtrace()` relies on
+    /// that chain and returned exactly two frames (the handler's own) on device:
+    ///
+    ///     AltStore +0x11d6c …writeBacktrace ← AltStore +0x12318 …handleFatalSignal
+    ///
+    /// …which is useless for locating a trap. These live in libSystem on iOS and in
+    /// libgcc_s on Linux, so they are resolved with `dlsym` like `backtrace`/`dladdr`.
+    static let unwindBacktraceFunction: UnwindBacktraceFunction? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_Unwind_Backtrace") else { return nil }
+        return unsafeBitCast(symbol, to: UnwindBacktraceFunction.self)
+    }()
+
+    static let unwindGetIPFunction: UnwindGetIPFunction? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_Unwind_GetIP") else { return nil }
+        return unsafeBitCast(symbol, to: UnwindGetIPFunction.self)
+    }()
+
+    /// `Self` is not allowed in a stored-property initializer, hence the explicit type
+    /// name. The callback cannot capture anything either (it is a C function pointer), so
+    /// it only touches these preallocated statics.
+    static let unwindCallback: UnwindCallback = { context, _ in
+        let ip = OperationJournalRecorder.unwindGetIPFunction?(context) ?? 0
+        let index = OperationJournalRecorder.unwindFrameCount
+        if ip != 0, index < OperationJournalRecorder.frameCapacity
+        {
+            OperationJournalRecorder.frameBuffer[index] = UnsafeMutableRawPointer(bitPattern: ip)
+            OperationJournalRecorder.unwindFrameCount = index + 1
+        }
+        return 0  // _URC_NO_REASON: keep walking
+    }
     /// Static hex digits: `Array("0123456789abcdef".utf8)` would allocate per frame.
     static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
     private static var signalFD: Int32 = -1
@@ -97,6 +138,9 @@ final class OperationJournalRecorder {
         // in the crash path — the classic way a crash handler turns a crash into a hang.
         _ = Self.backtraceFunction
         _ = Self.dladdrFunction
+        _ = Self.unwindBacktraceFunction
+        _ = Self.unwindGetIPFunction
+        _ = Self.unwindCallback
 
         self.installSignalHandlers()
     }
@@ -235,7 +279,7 @@ final class OperationJournalRecorder {
 
         if unfinished.signal == 5 {
             evidence.append(DiagnosisEvidence(key: "journal.hint",
-                                              value: "SIGTRAP is a Swift/C trap, never a memory kill: fatalError, precondition, force-unwrapped nil, index out of range, `as!`, double-resumed CheckedContinuation, or __builtin_trap()/assert in C. Read journal.backtrace top-down."))
+                                              value: "SIGTRAP is a Swift/C trap, never a memory kill: fatalError, precondition, force-unwrapped nil, index out of range, `as!`, double-resumed CheckedContinuation, or __builtin_trap()/assert in C. Read journal.backtrace top-down. A top frame named `one-time initialization function for X` (inside _dispatch_once_callout) means a lazy global's initializer trapped — usually a force-unwrap of a value that does not exist on a TrollStore build, such as an application-group container."))
         }
 
         if !stderrTail.isEmpty {
@@ -402,6 +446,45 @@ final class OperationJournalRecorder {
         return unsafeBitCast(symbol, to: DladdrFunction.self)
     }()
 
+    /// True when the last capture came from `_Unwind_Backtrace` (the reliable path on
+    /// arm64 Release builds).
+    private static var usedUnwindCapture = false
+
+    /// Captures the faulting stack, preferring `_Unwind_Backtrace`.
+    private static func captureFrames() -> Int32 {
+        Self.unwindFrameCount = 0
+        Self.usedUnwindCapture = false
+
+        if let unwind = Self.unwindBacktraceFunction, Self.unwindGetIPFunction != nil
+        {
+            _ = unwind(Self.unwindCallback, nil)
+            if Self.unwindFrameCount > 0
+            {
+                Self.usedUnwindCapture = true
+                return Int32(Self.unwindFrameCount)
+            }
+        }
+
+        guard let backtrace = Self.backtraceFunction else { return 0 }
+        return backtrace(Self.frameBuffer, Int32(Self.frameCapacity))
+    }
+
+    /// Drops the frames belonging to this handler (`writeBacktrace` → `handleFatalSignal`
+    /// → `__sigtramp`), so the first reported frame is the one that actually trapped.
+    private static func isHandlerFrame(_ address: UnsafeMutableRawPointer?) -> Bool {
+        guard let dladdr = Self.dladdrFunction, let address else { return false }
+
+        var info = CrashDlInfo()
+        let resolved = withUnsafeMutablePointer(to: &info) { pointer in
+            dladdr(address, UnsafeMutableRawPointer(pointer))
+        }
+        guard resolved != 0, let symbol = info.dliSname else { return false }
+
+        return strstr(symbol, "writeBacktrace") != nil
+            || strstr(symbol, "handleFatalSignal") != nil
+            || strstr(symbol, "sigtramp") != nil
+    }
+
     /// Writes `{"kind":"backtrace","phase":"…","frames":["image +0x… symbol", …]}`.
     ///
     /// This is the instrument the previous build was missing: every crash report from
@@ -409,9 +492,7 @@ final class OperationJournalRecorder {
     /// on stderr**, which makes the trap unfindable by inspection. Nothing here
     /// allocates: pre-allocated buffers, a static hex table, `write(2)`.
     private static func writeBacktrace(fd: Int32) {
-        guard let backtrace = Self.backtraceFunction else { return }
-
-        let count = backtrace(Self.frameBuffer, 32)
+        let count = Self.captureFrames()
         guard count > 0 else { return }
 
         let line = Self.backtraceScratch
@@ -443,10 +524,15 @@ final class OperationJournalRecorder {
 
         var cursor = put(0, "{\"kind\":\"backtrace\",\"phase\":\"")
         cursor = put(cursor, UnsafePointer(Self.phaseScratch))
+        cursor = put(cursor, "\",\"capture\":\"")
+        cursor = put(cursor, Self.usedUnwindCapture ? "unwind" : "backtrace")
         cursor = put(cursor, "\",\"frames\":[")
 
+        var wroteFrame = false
         for index in 0 ..< Int(count) {
-            if index > 0 { cursor = put(cursor, ",") }
+            guard !Self.isHandlerFrame(Self.frameBuffer[index]) else { continue }
+            if wroteFrame { cursor = put(cursor, ",") }
+            wroteFrame = true
             cursor = put(cursor, "\"")
 
             let address = Self.frameBuffer[index]

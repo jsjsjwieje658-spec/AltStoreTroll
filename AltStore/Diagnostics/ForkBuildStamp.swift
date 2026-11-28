@@ -24,7 +24,14 @@ enum ForkBuildStamp {
     /// `mainthread-fakesign`: the off-main UIKit crash is fixed (the actual reason the app
     /// vanished — evidence in docs/CRASH_TRIAGE.md), and installs use the TrollStore
     /// fake-sign path so /var/MobileDevice/ProvisioningProfiles is no longer required.
-    static let identifier = "2026-11-28-trap-backtrace"
+    ///
+    /// `appgroup-fallback`: the app no longer traps on install. `HTTPCookieStorage.altstore`
+    /// force-unwrapped `Bundle.main.altstoreAppGroup`, which is nil on a TrollStore install
+    /// (no app-group container), so `DownloadAppOperation.init` → `.sharedCookies` died with
+    /// SIGTRAP inside `dispatch_once` (AltStore-2026-11-28-095910.ips). It now falls back to
+    /// the process-wide cookie storage, and the journal captures stacks with
+    /// `_Unwind_Backtrace` because `backtrace()` returned only the handler's own two frames.
+    static let identifier = "2026-11-28-appgroup-fallback"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

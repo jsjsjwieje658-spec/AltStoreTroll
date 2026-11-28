@@ -146,3 +146,57 @@ Fixes:
 `OperationJournal`, stderr capture and the signal handler stayed: they are what turned a
 silent kill into a named phase plus an exception reason, and they will do it again for the
 next failure.
+
+---
+
+## Case 3 — SIGTRAP on install: the app-group force-unwrap
+
+Report: `AltStore-2026-11-28-095910.ips` (bug_type 309, build `2026-11-28-trap-backtrace`,
+iPhone10,5 / iOS 16.7.16, alive 30 s). This is the first report with symbols, and it names
+the bug outright:
+
+```
+AltStoreCore  one-time initialization function for altstore
+ ← _dispatch_client_callout
+ ← _dispatch_once_callout
+AltStoreCore  one-time initialization function for sharedCookies
+ ← _dispatch_client_callout
+ ← _dispatch_once_callout
+AltStoreCore  NSURLSessionConfiguration.sharedCookies.unsafeMutableAddressor
+AltStore      specialized DownloadAppOperation.init(app:destinationURL:context:)
+AltStore      specialized AppManager._install(…)
+AltStore      performAppOperations #1 in AppManager.perform(…)
+CoreData      developerSubmittedBlockToNSManagedObjectContextPerform   (main thread)
+```
+
+`AltStoreCore/Extensions/HTTPCookieStorage+AltStore.swift` had
+
+```swift
+static let altstore = HTTPCookieStorage.sharedCookieStorage(
+    forGroupContainerIdentifier: Bundle.main.altstoreAppGroup!) // Should never crash for valid AltStore PAL + Classic builds.
+```
+
+That comment is the assumption that breaks: PAL/Classic builds are signed with a profile
+that provisions the `group.io.altstore.AltStore` container, so `altstoreAppGroup` is non-nil.
+A TrollStore install carries the entitlement (this fork's entitlements do list the group)
+but **never gets the container**, and the container URL is what the storage is built from —
+so the `!` trapped, inside a `dispatch_once`, on the main thread, on the first app install.
+It also explains the earlier confusion: `signal 5` with no message, right after sign-in,
+because the install is the first code path that touches `.sharedCookies`.
+
+Fixes:
+
+* `HTTPCookieStorage.altstore` is now built by `makeCookieStorage()`: use the group
+  container only when `containerURL(forSecurityApplicationGroupIdentifier:)` actually
+  returns one, otherwise fall back to `HTTPCookieStorage.shared` and log it. Cookies keep
+  working; they are simply not shared with extensions, which a TrollStore install has none of.
+* `HTTPCookieStorage.hasAppGroupCookieStorage` exposes the same check, and
+  `DiagnosisRecorder` records `appgroup.identifier` / `appgroup.container`, so the next
+  report states this outright instead of needing an `.ips`.
+* `OperationJournalRecorder` now captures stacks with `_Unwind_Backtrace`. `backtrace()`
+  needs a frame-pointer chain, which arm64 Release builds omit: on device it returned only
+  the handler's own two frames (`writeBacktrace`, `handleFatalSignal`). `_Unwind_Backtrace`
+  walks the compact-unwind tables, and the writer drops the handler's frames so frame 0 is
+  where the trap actually happened. Verified on Linux against the real extracted source.
+* `scripts/audit-appgroup-unwraps.py` (run by CI) fails the build if an app-group value is
+  force-unwrapped again.

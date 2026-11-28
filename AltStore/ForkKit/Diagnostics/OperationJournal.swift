@@ -261,7 +261,7 @@ public enum JournalAnalysis {
     public static func explainSignal(_ signal: Int?) -> String {
         switch signal {
         case 5:
-            return "The process trapped (SIGTRAP). That is what Swift throws for fatalError/precondition failures, force-unwrapped nil, an out-of-range index, a failed `as!` cast and a double-resumed `CheckedContinuation` — and what C code throws for `__builtin_trap()` and most `assert()`-style checks. It is never a memory-pressure kill."
+            return "The process trapped (SIGTRAP). That is what Swift throws for fatalError/precondition failures, force-unwrapped nil, an out-of-range index, a failed `as!` cast and a double-resumed `CheckedContinuation` — and what C code throws for `__builtin_trap()` and most `assert()`-style checks. It is never a memory-pressure kill. If the innermost frame is a `one-time initialization function for X` under `_dispatch_once_callout`, then a lazy global's initializer trapped: on a TrollStore build that is usually an app-group container that does not exist."
         case 6:
             return "The process aborted (SIGABRT) — typically an uncaught Objective-C exception or a failed `assert()` in release C code."
         case 4:

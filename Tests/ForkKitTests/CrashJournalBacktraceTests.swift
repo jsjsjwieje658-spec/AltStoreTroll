@@ -108,6 +108,31 @@ final class CrashJournalBacktraceTests: XCTestCase {
         XCTAssertTrue(text.contains("never a memory-pressure kill"))
     }
 
+    /// `capture` is new (it says whether `_Unwind_Backtrace` or `backtrace()` produced the
+    /// frames); older readers must keep parsing such lines, so the key is ignored rather
+    /// than rejected.
+    func testBacktraceLineWithCaptureFieldStillDecodes() {
+        let entries = self.decode("""
+        {"kind":"crash","phase":"Installing","signo":5}
+        {"kind":"backtrace","phase":"Installing","capture":"unwind","frames":["AltStore +0x1a92c ONE-TIME-INIT","AltStore +0x9fdf0 DownloadAppOperation.init"]}
+        """)
+
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.last?.kind, .backtrace)
+        XCTAssertEqual(entries.last?.frames?.count, 2)
+        XCTAssertEqual(entries.last?.frames?.first, "AltStore +0x1a92c ONE-TIME-INIT")
+    }
+
+    /// The `2026-11-28-095910` crash was a force-unwrap inside a `dispatch_once` static
+    /// initializer; the explanation has to say so, otherwise the next reader repeats the
+    /// "SIGTRAP means AltSign" guess.
+    func testTrapExplanationNamesStaticInitializerTraps() {
+        let text = JournalAnalysis.explainSignal(5)
+        XCTAssertTrue(text.contains("one-time initialization function"))
+        XCTAssertTrue(text.contains("_dispatch_once_callout"))
+        XCTAssertTrue(text.contains("app-group"))
+    }
+
     func testAbortExplanationMentionsObjCExceptions() {
         XCTAssertTrue(JournalAnalysis.explainSignal(6).contains("Objective-C"))
     }
