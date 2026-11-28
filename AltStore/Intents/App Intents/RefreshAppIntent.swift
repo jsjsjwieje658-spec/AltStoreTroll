@@ -17,6 +17,7 @@
 
 import AppIntents
 import WidgetKit
+import CoreData
 
 import AltStoreCore
 
