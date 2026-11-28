@@ -285,11 +285,7 @@ final class LocalAppInstaller {
         OperationJournalRecorder.shared.begin("fakesign-unzip", detail: ipaURL.lastPathComponent)
         let appBundleURL: URL
         do {
-            guard let unzipped = try FileManager.default.unzipAppBundle(at: ipaURL, toDirectory: workDirectory) else {
-                OperationJournalRecorder.shared.end("fakesign-unzip", detail: "no app bundle in archive")
-                throw LocalFakesigner.FakesignError.noExecutable(ipaURL.lastPathComponent)
-            }
-            appBundleURL = unzipped
+            appBundleURL = try FileManager.default.unzipAppBundle(at: ipaURL, toDirectory: workDirectory)
         } catch {
             OperationJournalRecorder.shared.end("fakesign-unzip", detail: "threw: \(error.localizedDescription)")
             throw error
