@@ -30,7 +30,7 @@ public struct ShortcutsProvider: AppShortcutsProvider
                     phrases: [
                         "Refresh \(.applicationName) app",
                         "Refresh an app with \(.applicationName)",
-                        "Refresh \($\.app) with \(.applicationName)",
+                        "Refresh \(\.$app) with \(.applicationName)",
                     ],
                     shortTitle: "Refresh App",
                     systemImageName: "arrow.clockwise")

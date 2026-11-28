@@ -26,6 +26,9 @@ final class ReadinessEngineTests: XCTestCase {
             appleIDEmail: "user@example.com",
             sessionExpirationDate: Date().addingTimeInterval(7 * 24 * 60 * 60),
             hasSigningIdentity: true,
+            // Round 15: "signed in" now needs the password too, otherwise Status says the
+            // account will be asked for a sign-in again (and every operation ends in 1004).
+            hasAppleIDPassword: true,
             earliestAppExpirationDate: Date().addingTimeInterval(6 * 24 * 60 * 60),
             activeAppSlotsUsed: 1,
             activeAppSlotsLimit: 3,
