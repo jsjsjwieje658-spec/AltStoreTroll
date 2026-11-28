@@ -21,6 +21,10 @@ final class AnisetteV3Client {
         case transport(String)
         case httpStatus(Int)
         case invalidAppleResponse(String)
+        /// The provider runs Apple's Android ADI. Apple stopped issuing Xcode app tokens
+        /// for that on 2026-10-21 (-80046), so the provider is skipped and the next
+        /// macOS-ADI provider is tried.
+        case androidADI(String)
 
         var errorDescription: String? {
             switch self {
@@ -30,6 +34,8 @@ final class AnisetteV3Client {
                 return "Anisette provider answered with HTTP \(status)."
             case .invalidAppleResponse(let detail):
                 return "Apple's provisioning response could not be read (\(detail))."
+            case .androidADI(let provider):
+                return "Anisette provider \(provider) runs Apple's Android ADI; Apple refuses the Xcode app token for it since 2026-10-21 (-80046). Switching to a macOS-ADI provider."
             }
         }
     }
@@ -45,6 +51,8 @@ final class AnisetteV3Client {
         /// `UserDefaults.standard.set("https://my-server", forKey:)` (or a future
         /// Settings row) to self-host; empty means the default public list.
         static let providerURLs = "fork.anisette.providerURLs"
+        /// The identity the provider's ADI actually is (`GET /v3/client_info`).
+        static let clientInfo = "fork.anisette.client_info"
     }
 
     /// Guard rail for the provisioning socket: providers need at most four
@@ -56,6 +64,9 @@ final class AnisetteV3Client {
     private let state: UserDefaults
     private let session: URLSession
     private let providers: [AnisetteV3Endpoints]
+
+    /// Provider chosen by `refreshClientInfo()` (macOS ADI). nil = not decided yet.
+    private var selectedProviderIndex: Int?
 
     init(state: UserDefaults = .standard, providers: [AnisetteV3Endpoints]? = nil) {
         self.state = state
@@ -80,6 +91,20 @@ final class AnisetteV3Client {
         return configured.isEmpty ? defaults : configured
     }
 
+    /// Identity reported by the provider's ADI (`/v3/client_info`), used as
+    /// `X-MMe-Client-Info`. Defaults to the macOS tuple when the provider does not answer.
+    var clientInfo: String {
+        return self.state.string(forKey: StateKey.clientInfo) ?? AnisetteV3Endpoints.clientInfo
+    }
+
+    /// Host of the provider that answered `/v3/client_info` (diagnosis evidence).
+    var selectedProviderHost: String? {
+        guard let index = self.selectedProviderIndex, index < self.providers.count else {
+            return self.providers.first?.providerURL.host
+        }
+        return self.providers[index].providerURL.host
+    }
+
     var isProvisioned: Bool {
         return self.state.string(forKey: StateKey.adiPB) != nil
     }
@@ -87,6 +112,7 @@ final class AnisetteV3Client {
     /// Drops the cached `adi_pb` so the next request re-provisions from scratch.
     func resetProvisioning() {
         self.state.removeObject(forKey: StateKey.adiPB)
+        self.state.removeObject(forKey: StateKey.clientInfo)
     }
 
     private func identifier() -> AnisetteV3Identifier {
@@ -104,6 +130,11 @@ final class AnisetteV3Client {
 
     func requestAnisetteData() async throws -> ALTAnisetteData {
         let identifier = self.identifier()
+
+        // The identity must describe the ADI that will answer, so ask the provider first.
+        // If it is Android ADI, refuse it here instead of letting Apple answer -80046
+        // three requests later: the caller can then rotate to the next provider.
+        try await self.refreshClientInfo()
 
         var adiPB = self.state.string(forKey: StateKey.adiPB)
         if adiPB == nil {
@@ -126,6 +157,68 @@ final class AnisetteV3Client {
         }
     }
 
+    // MARK: Identity
+
+    /// Picks the provider that will be used for this sign-in: the first one whose
+    /// `/v3/client_info` claims macOS. Android-ADI providers are skipped instead of being
+    /// used and rejected by Apple three requests later with -80046.
+    private func refreshClientInfo() async throws {
+        var lastError: Error?
+        var sawAndroid = false
+
+        for (index, provider) in self.providers.enumerated() {
+            do {
+                var request = URLRequest(url: provider.clientInfoURL)
+                request.httpMethod = "GET"
+                request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+                let data = try await self.send(request, context: "\(provider.providerURL.absoluteString)/v3/client_info")
+                let info = AnisetteClientInfo(raw: Self.clientInfoString(from: data) ?? "")
+
+                guard !info.raw.isEmpty else { throw ClientError.invalidAppleResponse("client_info was empty") }
+                guard info.isUsableForAppTokens else {
+                    sawAndroid = true
+                    lastError = ClientError.androidADI(provider.providerURL.host ?? provider.providerURL.absoluteString)
+                    continue
+                }
+
+                self.selectedProviderIndex = index
+                self.state.set(info.raw, forKey: StateKey.clientInfo)
+
+                DiagnosisRecorder.shared.recordEvent("Anisette identity: \(info.raw)",
+                                                     stage: .anisette,
+                                                     evidence: [
+                                                        DiagnosisEvidence(key: "anisette.step", value: "client_info"),
+                                                        DiagnosisEvidence(key: "anisette.providerHost", value: provider.providerURL.host ?? "?"),
+                                                        DiagnosisEvidence(key: "anisette.platform", value: info.platform.rawValue)
+                                                     ])
+                return
+            } catch {
+                lastError = error
+            }
+        }
+
+        // Every provider was unreachable or Android-ADI. Throw so the caller can fall back
+        // to another anisette source (AuthKit) instead of signing in with an identity Apple
+        // is guaranteed to refuse.
+        if sawAndroid, let lastError = lastError {
+            throw lastError
+        }
+        throw lastError ?? ClientError.androidADI("no provider answered /v3/client_info")
+    }
+
+    /// `/v3/client_info` answers either `{"client_info": "…"}` or a bare JSON string, and
+    /// some servers answer text/plain.
+    static func clientInfoString(from data: Data) -> String? {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return object["client_info"] as? String
+        }
+        if let string = try? JSONSerialization.jsonObject(with: data) as? String {
+            return string
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
     // MARK: Headers
 
     private func fetchHeaders(identifier: AnisetteV3Identifier, adiPB: String) async throws -> AnisetteV3Headers {
@@ -136,7 +229,7 @@ final class AnisetteV3Client {
 
         var lastError: Error = AnisetteV3ProtocolError.invalidProviderURL("")
 
-        for provider in self.providers {
+        for provider in self.orderedProviders {
             do {
                 var request = URLRequest(url: provider.headersURL)
                 request.httpMethod = "POST"
@@ -156,6 +249,14 @@ final class AnisetteV3Client {
         throw lastError
     }
 
+    /// Providers in the order to try, starting with the one whose ADI we selected.
+    private var orderedProviders: [AnisetteV3Endpoints] {
+        guard let index = self.selectedProviderIndex, index < self.providers.count, index > 0 else {
+            return self.providers
+        }
+        return Array(self.providers[index...]) + Array(self.providers[..<index])
+    }
+
     // MARK: Provisioning
 
     private func provision(identifier: AnisetteV3Identifier) async throws -> String {
@@ -163,7 +264,7 @@ final class AnisetteV3Client {
 
         var lastError: Error = AnisetteV3ProtocolError.invalidProviderURL("")
 
-        for provider in self.providers {
+        for provider in self.orderedProviders {
             guard let websocketURL = provider.provisioningSessionURL else { continue }
 
             do {
@@ -352,7 +453,7 @@ final class AnisetteV3Client {
                                routingInfo: headers.routingInfo,
                                deviceUniqueIdentifier: identifier.deviceID,
                                deviceSerialNumber: "0",
-                               deviceDescription: AnisetteV3Endpoints.clientInfo,
+                               deviceDescription: self.clientInfo,
                                date: Date(),
                                locale: Locale.current,
                                timeZone: TimeZone.current)

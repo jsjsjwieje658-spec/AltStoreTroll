@@ -2,15 +2,19 @@
 //  LocalAnisetteProvider.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  On-device anisette with two providers, in this order:
+//  Anisette with two providers, in this order:
 //
-//    1. AuthKit (`AKAppleIDSession -appleIDHeadersForRequest:`, through the
-//       Objective-C runtime so a framework change degrades into a thrown error
-//       instead of a link failure). Local, free, no third party. Ported from
-//       AltDaemonModern's `NativeAnisetteProvider`.
+//    1. anisette-v3 (AnisetteV3Client) against **macOS-ADI** providers. Since
+//       2026-10-21 Apple refuses the Xcode app token (`apptokens`) for anisette
+//       data that came from Apple's Android ADI — including the device's own ADI
+//       that AuthKit hands out — with `ec=-80046`. Every project in the ecosystem
+//       (AltStore 2.3.2, AltServer 1.8.1, SideStore, iPASide, atvloadly) fixed it
+//       the same way: stop using Android/Windows ADI and sign in as a Mac.
 //
-//    2. anisette-v3 (AnisetteV3Client). Remote, needs a provisioning session
-//       with a public provider.
+//    2. AuthKit (`AKAppleIDSession -appleIDHeadersForRequest:`), kept only as the
+//       last resort when no provider is reachable. It is still useful for the SRP
+//       step (`-80045` is about *identity/platform* mismatch, not the ADI origin),
+//       but it cannot obtain an app token any more, so it is never preferred.
 //
 //  Why the fallback exists — this is the fix for
 //  "Failed to perform authentication handshake with server":
@@ -111,17 +115,57 @@ final class LocalAnisetteProvider {
         self.defaults.set(true, forKey: PreferenceKey.authKitRejected)
         self.lastErrorDescription = nil
 
+        // anisette-v3 is already the primary provider, so the retry only helps if the
+        // cached identity is dropped: a handshake failure is most often a stale/rejected
+        // adi.pb, and retrying with the same blob reproduces it.
+        AnisetteV3Client.shared.resetProvisioning()
+
         let rejection = NSError(domain: "io.altstore.fork.anisette",
                                 code: 20,
-                                userInfo: [NSLocalizedDescriptionKey: "Apple rejected AuthKit's identity headers (ALTAppleAPIErrorAuthenticationHandshakeFailed); switching to anisette-v3."])
+                                userInfo: [NSLocalizedDescriptionKey: "Apple rejected the anisette identity headers (ALTAppleAPIErrorAuthenticationHandshakeFailed); re-provisioning with the next macOS-ADI provider."])
 
         DiagnosisRecorder.shared.record(rejection,
                                         operation: "anisette",
                                         app: nil,
                                         stageOverride: .anisette,
                                         extraEvidence: [
-                                            DiagnosisEvidence(key: "anisette.result", value: "authkit-rejected"),
+                                            DiagnosisEvidence(key: "anisette.result", value: "handshake-rejected"),
+                                            DiagnosisEvidence(key: "anisette.previousProvider", value: self.lastProvider?.rawValue ?? "none"),
                                             DiagnosisEvidence(key: "anisette.provider", value: Provider.anisetteV3.rawValue)
+                                        ])
+        return true
+    }
+
+    /// Called when Apple refuses the *token* rather than the handshake.
+    ///
+    /// `-80046` ("This action cannot be completed at this time") is what Apple answers at
+    /// `GsService2/apptokens` when the anisette data came from an ADI it no longer accepts
+    /// (Android ADI, and the device's own ADI via AuthKit). Nothing about the account is
+    /// wrong, so the only useful reaction is a different identity: drop the cached
+    /// `adi_pb`/client-info, remember that AuthKit is unusable, and let the next attempt
+    /// provision with the next macOS provider.
+    ///
+    /// Returns true when something changed, i.e. a retry is worth doing.
+    @discardableResult
+    func markTokenRefused(reason: String) -> Bool {
+        let wasRejected = self.authKitRejected
+        self.defaults.set(true, forKey: PreferenceKey.authKitRejected)
+        AnisetteV3Client.shared.resetProvisioning()
+        self.lastErrorDescription = nil
+
+        let error = NSError(domain: "io.altstore.fork.anisette",
+                            code: -80046,
+                            userInfo: [NSLocalizedDescriptionKey: "Apple refused the Xcode app token (-80046): \(reason). Re-provisioning with a macOS-ADI provider."])
+
+        DiagnosisRecorder.shared.record(error,
+                                        operation: "anisette",
+                                        app: nil,
+                                        stageOverride: .anisette,
+                                        extraEvidence: [
+                                            DiagnosisEvidence(key: "anisette.result", value: "token-refused"),
+                                            DiagnosisEvidence(key: "anisette.step", value: "apptokens"),
+                                            DiagnosisEvidence(key: "anisette.previousProvider", value: self.lastProvider?.rawValue ?? "none"),
+                                            DiagnosisEvidence(key: "anisette.authKitRejectedBefore", value: wasRejected ? "yes" : "no")
                                         ])
         return true
     }
@@ -142,10 +186,10 @@ final class LocalAnisetteProvider {
 
     // MARK: Public API
 
-    /// Order: anisette-v3 when AuthKit is known-bad on this device, otherwise
-    /// AuthKit first and the provider as the fallback.
+    /// Order: macOS-ADI anisette-v3 first (the only path Apple still issues app tokens
+    /// for), AuthKit only when every provider failed.
     func requestAnisetteData() async throws -> ALTAnisetteData {
-        let primary: Provider = self.authKitRejected ? .anisetteV3 : .authKit
+        let primary: Provider = .anisetteV3
         let secondary: Provider = (primary == .authKit) ? .anisetteV3 : .authKit
 
         do {

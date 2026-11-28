@@ -370,7 +370,7 @@ public enum DiagnosisRules {
         // codes embedded in GSA JSON, so match on both numeric code and text.
         func matches(_ value: Int) -> Bool { input.code == value || input.searchableText.contains("\(value)") }
 
-        if matches(-22410) {
+        if matches(-22410) || matches(-22411) {
             return DiagnosisResolution(ruleID: "apple.gsa.platformMismatch", rootCause: cause(
                 id: "apple.gsa.platformMismatch",
                 title: "Apple rejected the sign-in because the anisette identity did not match the client platform (-22410)",
@@ -378,7 +378,8 @@ public enum DiagnosisRules {
                 remediation: [
                     "Keep one anisette provider per install: Server Status shows which one produced the headers.",
                     "Reset anisette from Server Status so the provider re-provisions instead of reusing the mismatched identity.",
-                    "Sign out and back in only after the anisette self-test passes."
+                    "Sign out and back in only after the anisette self-test passes.",
+                    "Since 2026-10-21 the pairing that works is macOS anisette + the identity from that provider's /v3/client_info; a Mac tuple over Android-ADI data always lands here."
                 ],
                 severity: .error,
                 stage: .authentication
@@ -402,9 +403,31 @@ public enum DiagnosisRules {
         if matches(-80046) {
             return DiagnosisResolution(ruleID: "apple.appToken.refused", rootCause: cause(
                 id: "apple.appToken.refused",
-                title: "Xcode app token refused for an iOS identity (-80046)",
-                explanation: "Apple only issues the Xcode app token to a Mac identity. Requesting it with the device's own client-info always fails.",
-                remediation: ["Keep the Mac identity for the app-token request only; this build already does that — report the failure with a diagnosis export."],
+                title: "Apple refused the Xcode app token for this anisette identity (-80046)",
+                explanation: """
+                The password/SRP exchange and the 2FA code succeeded — this is the `apptokens` step of GSA refusing to issue the token that signs the IPA. Since 2026-10-21 Apple only issues that token for anisette data produced by a **macOS** ADI. Anisette data from Apple's Android ADI (most older community providers, iCloud for Windows) or from the device's own ADI (on-device AuthKit) is answered with -80046 regardless of the client-info sent with it. AltStore 2.3.2 / AltServer 1.8.1, SideStore, iPASide and atvloadly all fixed this the same way: sign in with macOS-ADI anisette, with the client-info taken from that provider.
+                """,
+                remediation: [
+                    "This build now retries once automatically with a freshly provisioned macOS anisette identity — if the retry also failed, no macOS provider could be reached.",
+                    "Server Status → Reset Anisette: clears the cached adi.pb/identity so the next sign-in provisions against the current macOS provider.",
+                    "If it still fails, set an explicit macOS provider (fork.anisette.providerURLs, comma separated) to e.g. https://mac-ani.jkcoxson.com,https://new.ani.sidestore.io,https://ani3.stikstore.app, then Reset Anisette and sign in again.",
+                    "Do not switch back to on-device AuthKit to 'keep a Mac identity': the identity was never the problem, the ADI origin is.",
+                    "Same failure reported and fixed upstream in altstoreio/AltStore#1846, AltStore 2.3.2 / AltServer 1.8.1, SideStore#1688, iPASide#9 and GetMoreRam#48."
+                ],
+                severity: .error,
+                stage: .authentication
+            ))
+        }
+
+        if matches(-80045) {
+            return DiagnosisResolution(ruleID: "apple.clientInfo.platformMismatch", rootCause: cause(
+                id: "apple.clientInfo.platformMismatch",
+                title: "Client-info does not match the anisette platform (-80045)",
+                explanation: "GSA compares the X-MMe-Client-Info tuple with the platform that produced the anisette data. A Mac tuple sent with Android/Windows/iOS ADI (or the reverse) is refused during sign-in.",
+                remediation: [
+                    "Retry after Server Status → Reset Anisette: the identity is re-read from the provider's /v3/client_info and used verbatim.",
+                    "If a custom provider is configured, prefer a macOS-ADI one; a mixed pair never succeeds."
+                ],
                 severity: .error,
                 stage: .authentication
             ))

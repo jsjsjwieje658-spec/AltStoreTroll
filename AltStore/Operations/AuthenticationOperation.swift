@@ -457,11 +457,23 @@ private extension AuthenticationOperation
 
                     let failure = error ?? OperationError.unknown()
 
-                    if !isFallbackRetry,
-                       Self.isAnisetteRelatedFailure(failure),
-                       LocalAnisetteProvider.shared.markAuthKitRejected()
+                    if !isFallbackRetry, Self.isAnisetteRelatedFailure(failure)
                     {
-                        Logger.sideload.notice("Apple rejected the AuthKit anisette identity (\((failure as NSError).code)); retrying sign-in with anisette-v3...")
+                        // -80046 is the app-token refusal Apple started returning on
+                        // 2026-10-21 for non-Mac ADI; anything else in this family is a
+                        // handshake/identity problem. Both are fixed by a different
+                        // identity, so drop the cached one and retry exactly once.
+                        let nsError = failure as NSError
+                        if AltSignAppleAPIErrorCode.isAppTokenRefused(domain: nsError.domain, code: nsError.code)
+                        {
+                            LocalAnisetteProvider.shared.markTokenRefused(reason: nsError.localizedDescription)
+                        }
+                        else
+                        {
+                            LocalAnisetteProvider.shared.markAuthKitRejected()
+                        }
+
+                        Logger.sideload.notice("Apple refused the anisette identity (\(nsError.code)); re-provisioning and retrying sign-in once...")
                         self.performAuthentication(appleID: appleID, password: password, isFallbackRetry: true, completionHandler: completionHandler)
                     }
                     else
@@ -477,16 +489,46 @@ private extension AuthenticationOperation
                                                             DiagnosisEvidence(key: "authentication.retriedWithFallback", value: isFallbackRetry ? "yes" : "no"),
                                                             DiagnosisEvidence(key: "anisette.provider", value: LocalAnisetteProvider.shared.lastProvider?.rawValue ?? "none"),
                                                             DiagnosisEvidence(key: "anisette.fallbackProvisioned", value: LocalAnisetteProvider.shared.isProvisionedWithFallback ? "yes" : "no"),
+                                                            // The -80046 report could not be diagnosed because these
+                                                            // three facts were either absent or redacted.
+                                                            DiagnosisEvidence(key: "anisette.platform",
+                                                                              value: AnisetteClientInfo(raw: AnisetteV3Client.shared.clientInfo).platform.rawValue),
+                                                            DiagnosisEvidence(key: "anisette.providerHost",
+                                                                              value: AnisetteV3Client.shared.selectedProviderHost ?? "none"),
+                                                            DiagnosisEvidence(key: "anisette.retriedWithMacADI",
+                                                                              value: (isFallbackRetry && LocalAnisetteProvider.shared.lastProvider == .anisetteV3) ? "yes" : "no"),
                                                             DiagnosisEvidence(key: "error.domain", value: (failure as NSError).domain),
                                                             DiagnosisEvidence(key: "error.code", value: "\((failure as NSError).code)")
                                                         ])
-                        completionHandler(.failure(failure))
+                        completionHandler(.failure(Self.reportedFailure(failure, retried: isFallbackRetry)))
                     }
                 }
             }
         }
 
         self.operationQueue.addOperation(fetchAnisetteDataOperation)
+    }
+
+    /// Replaces the opaque GSA text ("This action cannot be completed at this time.")
+    /// with what actually happened, once the automatic provider retry has been used up.
+    /// The original error stays attached as the underlying error, so the diagnosis still
+    /// sees domain/code -80046.
+    private static func reportedFailure(_ error: Swift.Error, retried: Bool) -> Swift.Error {
+        let nsError = error as NSError
+        guard AltSignAppleAPIErrorCode.isAppTokenRefused(domain: nsError.domain, code: nsError.code) else {
+            return error
+        }
+
+        let message = retried
+            ? NSLocalizedString("Apple refused the signing token for every anisette identity this device could reach (-80046). Apple only issues it to macOS anisette data since 22 Oct 2026 — open Diagnosis for the exact provider and the fix.", comment: "")
+            : NSLocalizedString("Apple refused the signing token for this anisette identity (-80046). Open Diagnosis for the fix.", comment: "")
+
+        return NSError(domain: nsError.domain,
+                       code: nsError.code,
+                       userInfo: [
+                            NSLocalizedDescriptionKey: message,
+                            NSUnderlyingErrorKey: nsError
+                       ])
     }
 
     /// True when the failure means "Apple did not accept the identity we presented",

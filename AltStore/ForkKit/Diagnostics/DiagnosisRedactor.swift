@@ -27,10 +27,33 @@ public enum DiagnosisRedactor {
         "anisette"
     ]
 
+    /// …but *which* anisette source produced the headers is metadata, not material, and it is
+    /// the only evidence that identifies the -80046 class of failure. Masking `anisette.*`
+    /// wholesale is why the on-device report showed `<redacted>` where the provider and the
+    /// platform should have been, leaving the export impossible to act on. These fragments
+    /// are therefore checked *before* the blocklist.
+    public static let metadataKeyFragments: [String] = [
+        "anisette.platform",
+        "anisette.adiplatform",
+        "anisette.clientmodel",
+        "anisette.providerhost",
+        "anisette.provider",
+        "anisette.previousprovider",
+        "anisette.providers",
+        "anisette.step",
+        "anisette.result",
+        "anisette.authkitrejected",
+        "anisette.fallbackprovisioned",
+        "anisette.retriedwithmacadi"
+    ]
+
     public static let mask = "<redacted>"
 
     public static func redact(key: String, value: String) -> String {
         let lowered = key.lowercased()
+        for fragment in metadataKeyFragments where lowered.contains(fragment) {
+            return truncate(value)
+        }
         for fragment in sensitiveKeyFragments where lowered.contains(fragment) {
             return mask
         }

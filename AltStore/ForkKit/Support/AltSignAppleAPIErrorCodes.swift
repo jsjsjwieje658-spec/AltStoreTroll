@@ -57,7 +57,55 @@ public enum AltSignAppleAPIErrorCode {
     /// not accept the identity we presented", which a fresh identity can fix.
     public static let anisetteRelatedCodes: Set<Int> = [authenticationHandshakeFailed, invalidAnisetteData]
 
+    /// AltSign surfaces Apple's raw GSA `ec` values in this domain.
+    public static let appleAPIErrorDomain = "Apple.APIError"
+
+    // Apple's own GSA / developer-services codes. These are *not* AltSign codes: they come
+    // straight from Apple's `Status.ec` field, which is why they are negative.
+
+    /// `GsService2/apptokens` refused to issue the Xcode app token.
+    ///
+    /// Since 2026-10-21 this is what Apple answers when the anisette data was produced by
+    /// an ADI it no longer accepts — Apple's Android ADI library (most older community
+    /// providers, iCloud for Windows) and the device's own ADI as handed out by AuthKit.
+    /// Password + 2FA succeed, the account is fine, only the token request fails.
+    public static let appTokenRefused = -80046
+
+    /// Sign-in refused because the client-info does not match the anisette platform.
+    public static let clientInfoPlatformMismatch = -80045
+
+    /// Mac client-info sent with non-Mac anisette data.
+    public static let invalidClientInfo = -22410
+    /// Same family as -22410 (AltServer Windows hit this when it tried Mac client info
+    /// with iCloud-for-Windows anisette).
+    public static let invalidClientInfoAlternate = -22411
+
+    /// Every code that means "this identity cannot be used; try another one".
+    public static let identityRefusedCodes: Set<Int> = [
+        authenticationHandshakeFailed,
+        invalidAnisetteData,
+        appTokenRefused,
+        clientInfoPlatformMismatch,
+        invalidClientInfo,
+        invalidClientInfoAlternate
+    ]
+
     public static func isAnisetteRelated(domain: String, code: Int) -> Bool {
-        return domain == AltSignAppleAPIErrorCode.domain && anisetteRelatedCodes.contains(code)
+        if domain == AltSignAppleAPIErrorCode.domain && anisetteRelatedCodes.contains(code) {
+            return true
+        }
+
+        // Apple's raw codes (negative) are only meaningful inside the Apple/AltSign error
+        // domains. Matching the number alone would turn unrelated failures that happen to
+        // use the same integer into anisette retries.
+        let isAppleDomain = (domain == AltSignAppleAPIErrorCode.appleAPIErrorDomain)
+            || domain.hasSuffix("ALTAppleAPI")
+        guard isAppleDomain else { return false }
+
+        return identityRefusedCodes.contains(code)
+    }
+
+    public static func isAppTokenRefused(domain: String, code: Int) -> Bool {
+        return code == appTokenRefused
     }
 }
