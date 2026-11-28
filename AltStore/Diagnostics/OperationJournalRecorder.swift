@@ -22,7 +22,8 @@ import Darwin
 import Foundation
 import os.log
 
-import ForkKit
+// No `import ForkKit`: the ForkKit sources are compiled directly into the app target
+// (see scripts/pbxproj-fork-files.py), there is no separate module in Xcode.
 
 final class OperationJournalRecorder {
 
