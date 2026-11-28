@@ -590,6 +590,7 @@
 		F02F876A88AC833E81DD385A /* DeviceApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02807C2D1E30A83136D5638 /* DeviceApps.swift */; };
 		F0CB14331A2648B939964150 /* RefreshAppIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00353008BA11396285F4670 /* RefreshAppIntent.swift */; };
 		F05D15E7BB323F055D820D9D /* DeviceAwareViewAppIntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */; };
+		F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F062676836EDD4BD454EAF1C /* X509Validity.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1357,6 +1358,7 @@
 		F02807C2D1E30A83136D5638 /* DeviceApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceApps.swift; path = AltStore/Intents/DeviceApps.swift; sourceTree = SOURCE_ROOT; };
 		F00353008BA11396285F4670 /* RefreshAppIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RefreshAppIntent.swift; path = "AltStore/Intents/App Intents/RefreshAppIntent.swift"; sourceTree = SOURCE_ROOT; };
 		F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceAwareViewAppIntentHandler.swift; path = "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift"; sourceTree = SOURCE_ROOT; };
+		F062676836EDD4BD454EAF1C /* X509Validity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = X509Validity.swift; path = "AltStore/ForkKit/Support/X509Validity.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1528,6 +1530,7 @@
 				F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */,
 				F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */,
 				F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */,
+				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
 				F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */,
 				F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */,
 				F02807C2D1E30A83136D5638 /* DeviceApps.swift */,
@@ -1538,6 +1541,8 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 
 
@@ -3656,6 +3661,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */,
 				F05D15E7BB323F055D820D9D /* DeviceAwareViewAppIntentHandler.swift in Sources */,
 				F02FD9E7D565EE83EA4BF6F1 /* JITSupport.swift in Sources */,
 				F02726A39A5FBC6F3E7ABB72 /* JITController.swift in Sources */,

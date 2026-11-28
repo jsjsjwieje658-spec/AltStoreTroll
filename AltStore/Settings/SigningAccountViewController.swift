@@ -22,7 +22,6 @@
 //
 
 import UIKit
-import Security
 
 import CoreData
 import AltStoreCore
@@ -285,20 +284,16 @@ final class SigningAccountViewController: UITableViewController
         }
     }
 
-    /// NotAfter of a certificate Apple returned, read from the DER blob in
-    /// `ALTCertificate.data`. Returns nil when Apple returned no certificate data (the listing call
-    /// does not always include it), in which case the UI simply shows no date.
+    /// NotAfter of a certificate Apple returned.
+    ///
+    /// `ALTCertificate` has no expiry (AltSign `d882f6b`) and `SecCertificateCopyValues` is not
+    /// exported to Swift on iOS, so the date is read from the DER blob by `X509Validity`
+    /// (ForkKit, unit-tested). nil when Apple returned no certificate data — the row then simply
+    /// shows no date instead of guessing one.
     static func expirationDate(of certificate: ALTCertificate) -> Date?
     {
-        guard let data = certificate.data,
-              let secCertificate = SecCertificateCreateWithData(nil, data as CFData) else { return nil }
-
-        let keys = [kSecOIDX509V1ValidityNotAfter] as CFArray
-        guard let values = SecCertificateCopyValues(secCertificate, keys, nil) as? [CFString: Any],
-              let entry = values[kSecOIDX509V1ValidityNotAfter] as? [CFString: Any],
-              let interval = entry[kSecPropertyKeyValue] as? TimeInterval else { return nil }
-
-        return Date(timeIntervalSince1970: interval)
+        guard let data = certificate.data else { return nil }
+        return X509Validity.validity(ofDERCertificate: data)?.notAfter
     }
 
     /// Profiles that are currently on this device, i.e. the ones with a 7-day clock.
