@@ -123,7 +123,7 @@ final class OperationJournalRecorder {
     func begin(_ phase: String, detail: String? = nil) {
         self.queue.sync {
             self.openPhases.append(phase)
-            self.write(.begin, phase: phase, detail: detail)
+            self.appendEntry(.begin, phase: phase, detail: detail)
         }
         self.updateSignalPhase(phase)
     }
@@ -135,7 +135,7 @@ final class OperationJournalRecorder {
             if let index = self.openPhases.lastIndex(of: phase) {
                 self.openPhases.removeSubrange(index...)
             }
-            self.write(.end, phase: phase, detail: detail)
+            self.appendEntry(.end, phase: phase, detail: detail)
         }
         self.updateSignalPhase(self.openPhases.last ?? "idle")
     }
@@ -143,7 +143,7 @@ final class OperationJournalRecorder {
     /// Note inside the current (or given) phase, without changing phase state.
     func note(_ phase: String? = nil, _ detail: String) {
         self.queue.sync {
-            self.write(.note, phase: phase ?? self.openPhases.last ?? "idle", detail: detail)
+            self.appendEntry(.note, phase: phase ?? self.openPhases.last ?? "idle", detail: detail)
         }
     }
 
@@ -264,7 +264,7 @@ final class OperationJournalRecorder {
 
     // MARK: Writing
 
-    private func write(_ kind: JournalEntry.Kind, phase: String, detail: String? = nil) {
+    private func appendEntry(_ kind: JournalEntry.Kind, phase: String, detail: String? = nil) {
         guard let handle = self.handle else { return }
 
         let entry = JournalEntry(kind: kind,
