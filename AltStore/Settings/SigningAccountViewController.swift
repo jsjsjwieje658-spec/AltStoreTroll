@@ -23,6 +23,7 @@
 
 import UIKit
 
+import CoreData
 import AltStoreCore
 import AltSign
 
