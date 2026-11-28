@@ -37,6 +37,24 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)installApplication:(NSURL *)fileURL withOptions:(nullable NSDictionary<NSString *, id> *)options error:(NSError *_Nullable *)error;
 - (BOOL)uninstallApplication:(NSString *)bundleIdentifier withOptions:(nullable NSDictionary *)options;
 
+// Round 15 (tasks 4 + 5): the Shortcuts inventory.
+//
+// AltStore's own database only knows the apps *it* installed. Everything else on the device —
+// including every app TrollStore installed — was invisible to Shortcuts, which is why the
+// refresh shortcut and the app picker looked empty on a TrollStore setup.
+// `allInstalledApplications` returns LSApplicationProxy objects; only `.applicationType` and the
+// two identifier fields are needed here, so the class is declared minimally.
+- (NSArray *)allInstalledApplications;
+
+@end
+
+@interface LSApplicationProxy : NSObject
+
+@property (nonatomic, readonly, nullable) NSString *applicationIdentifier;
+@property (nonatomic, readonly, nullable) NSString *localizedName;
+@property (nonatomic, readonly, nullable) NSString *applicationType;
+@property (nonatomic, readonly, nullable) NSString *shortVersionString;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -169,26 +169,10 @@ public struct ReadinessEngine: Sendable {
                                        remediation: ["Run the self-test."]))
         }
 
-        if !environment.profilesDirectoryWritable {
-            // Round 14: the previous wording was a 6-line paragraph of POSIX detail that users
-            // read as an error ("is root-owned and not writable … Probe: NSPOSIXErrorDomain
-            // Code=1"). It is neither an error nor actionable: installd installs the profile that
-            // travels inside the bundle. The item is now one sentence, and the probe error moved
-            // to evidence, not the summary line.
-            items.append(ReadinessItem(id: "install.profiles-directory",
-                                       title: "Provisioning profile directory",
-                                       category: .installation,
-                                       status: .ready,
-                                       detail: "Not needed: each app carries its own profile (embedded.mobileprovision) and installd installs it during the install. AltStore only cannot write the system-wide copy at \(environment.profilesDirectoryPath), which affects profile cleanup for free accounts, not installs.",
-                                       remediation: []))
-        } else {
-            items.append(ReadinessItem(id: "install.profiles-directory",
-                                       title: "Provisioning profile directory",
-                                       category: .installation,
-                                       status: .ready,
-                                       detail: "\(environment.profilesDirectoryPath) is writable.",
-                                       remediation: []))
-        }
+        // Round 15: the "Provisioning profile directory" item is gone entirely. Round 14 had
+        // already turned it into one reassuring sentence, but it is still a row that can never be
+        // wrong: installd installs the profile that travels inside the bundle. The user asked for
+        // the Status screen to stop carrying parameters that do not mean anything.
 
         return items
     }
@@ -325,13 +309,24 @@ public struct ReadinessEngine: Sendable {
     private func accountChecks(_ environment: ReadinessEnvironment, now: Date) -> [ReadinessItem] {
         var items: [ReadinessItem] = []
 
-        if let email = environment.appleIDEmail, !email.isEmpty {
+        if let email = environment.appleIDEmail, !email.isEmpty, environment.hasAppleIDPassword {
             items.append(ReadinessItem(id: "account.appleid",
                                        title: "Apple ID",
                                        category: .account,
                                        status: .ready,
                                        detail: "Signed in as \(email).",
                                        remediation: []))
+        } else if let email = environment.appleIDEmail, !email.isEmpty {
+            // Round 15: the exact state log 10 was in — account in the database, password gone.
+            items.append(ReadinessItem(id: "account.appleid",
+                                       title: "Apple ID",
+                                       category: .account,
+                                       status: .warning,
+                                       detail: "Signed in as \(email), but the Apple ID password is not in this build's keychain, so AltStore has to ask you to sign in again.",
+                                       remediation: [
+                                            "Open Settings → More detail and sign in once: the password is then stored in the local keychain and survives relaunches.",
+                                            "TrollStore re-signs AltStore on every install, which can hide iCloud-keychain items from the app."
+                                       ]))
         } else {
             items.append(ReadinessItem(id: "account.appleid",
                                        title: "Apple ID",
@@ -454,13 +449,9 @@ public struct ReadinessEngine: Sendable {
                                        ]))
         }
 
-        items.append(ReadinessItem(id: "runtime.os",
-                                   title: "iOS version",
-                                   category: .runtime,
-                                   status: .ready,
-                                   detail: environment.osVersion.isEmpty ? "Unknown" : environment.osVersion
-                                   + (environment.isJailbroken ? " (jailbreak detected — embedded server not required)" : ""),
-                                   remediation: []))
+        // Round 15: the plain "iOS version" row was removed from Status — it is already shown in
+        // Settings' footer and never actionable. The version still travels in every diagnosis
+        // report as `ios.version` evidence.
 
         return items
     }

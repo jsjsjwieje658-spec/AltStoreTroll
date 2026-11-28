@@ -89,6 +89,16 @@ SOURCES = [
     "AltStore/ForkKit/Support/TrollStoreHelperPlan.swift",
     "AltStore/Settings/SigningAccountViewController.swift",
     "AltStore/Settings/SigningCertificateExporter.swift",
+    # Round 15: JIT. `JITSupport` is the platform-independent decision logic (what is possible on
+    # this device, which URLs/phrases to use); `JITController` performs csops/posix_spawn/ptrace
+    # and the TrollStore hand-off; `JITViewController` is the Settings screen.
+    "AltStore/ForkKit/JIT/JITSupport.swift",
+    "AltStore/JIT/JITController.swift",
+    "AltStore/JIT/JITViewController.swift",
+    # Round 15, tasks 4 + 5: Shortcuts inventory (LaunchServices) and single-app refresh.
+    "AltStore/Intents/DeviceApps.swift",
+    "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift",
+    "AltStore/Intents/App Intents/RefreshAppIntent.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
 ]
 
@@ -239,6 +249,14 @@ COMPILER_FLAGS = {
 }
 
 
+def quote(value: str) -> str:
+    """Quote a pbxproj value when Xcode would require it."""
+    if any(character in value for character in ' /@!$&*()+=,;:<>?[]{}|\\"\'^~`#'):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
 def file_type(path: str) -> str:
     extension = "." + path.rsplit(".", 1)[-1] if "." in path.rsplit("/", 1)[-1] else ""
     return FILE_TYPES.get(extension, "sourcecode.swift")
@@ -337,7 +355,11 @@ def main() -> int:
         if f"{ref} /* {name} */ = {{isa = PBXFileReference" not in content:
             file_reference = (
                 f"\t\t{ref} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = {file_type(path)}; "
-                f"name = {name}; path = {path}; sourceTree = SOURCE_ROOT; }};\n"
+                # Xcode's plist dialect requires quotes around values containing spaces;
+                # "AltStore/Intents/App Intents/RefreshAppIntent.swift" is the first such path
+                # in this fork, and an unquoted one makes the whole project unparseable
+                # (pbxproj-lint: "missing semicolon after value for key 'path'").
+                f"name = {quote(name)}; path = {quote(path)}; sourceTree = SOURCE_ROOT; }};\n"
             )
             content = content.replace("/* End PBXFileReference section */",
                                       file_reference + "/* End PBXFileReference section */", 1)

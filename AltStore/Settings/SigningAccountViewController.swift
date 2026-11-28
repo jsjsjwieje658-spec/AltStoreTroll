@@ -31,16 +31,17 @@ final class SigningAccountViewController: UITableViewController
 {
     enum Mode
     {
-        /// Counts, limits, expiries, devices, App IDs — read-only.
-        case account
-        /// Same data, but every certificate row offers Revoke.
+        /// Round 15 — "More detail": only the three numbers the user asked for
+        /// (App IDs / certificates / devices) plus the lists behind them.
+        case moreDetail
+        /// Round 15 — "Certificates": *only* certificate information, nothing else.
         case certificates
 
         var title: String
         {
             switch self
             {
-            case .account: return NSLocalizedString("Apple ID", comment: "")
+            case .moreDetail: return NSLocalizedString("More detail", comment: "")
             case .certificates: return NSLocalizedString("Certificates", comment: "")
             }
         }
@@ -72,6 +73,38 @@ final class SigningAccountViewController: UITableViewController
     private var sections: [SectionModel] = []
     private var isLoading = false
     private var didLoadOnce = false
+
+    /// Round 15 crash fix (ips 2026-11-28-140251 / -204003).
+    ///
+    /// `AppManager.authenticate` finishes on a Core Data queue and on the operations queue, so
+    /// `finish(error:)` used to build a `ToastView` and add it as a subview **from a background
+    /// thread** (`-[RSTToastView showInView:duration:]` → `_addSubview:positioned:relativeTo:` des
+    /// NSISLinExpReplaceVarWithVarPlusDelta — a UIKit exception). Every callback below goes
+    /// through this helper, so no code path can reach UIKit off-main again.
+    private func onMain(_ block: @escaping () -> Void)
+    {
+        if Thread.isMainThread
+        {
+            block()
+        }
+        else
+        {
+            DispatchQueue.main.async(execute: block)
+        }
+    }
+
+    /// The Cancel button of the Apple ID sheet is not an error worth a toast: it produced
+    /// `OperationError.cancelled` (1002 / `CancellationError`) and the toast that followed is the
+    /// crash in the two .ips files attached to round 15.
+    private static func isUserCancellation(_ error: Error) -> Bool
+    {
+        if error is CancellationError { return true }
+        if let operationError = error as? OperationError, operationError.code.rawValue == 1002 { return true }
+
+        let nsError = error as NSError
+        return nsError.code == NSUserCancelledError
+            || (nsError.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && nsError.code == 1)
+    }
 
     init(mode: Mode)
     {
@@ -114,7 +147,20 @@ final class SigningAccountViewController: UITableViewController
         if !self.didLoadOnce
         {
             self.didLoadOnce = true
-            self.refresh()
+
+            // Round 15, task 2: opening this screen used to run `authenticate`, which — when the
+            // keychain looked empty — *presented the Apple ID sheet again*, even though the user
+            // was signed in everywhere else in the app. Now the screen only refreshes by itself
+            // when there is a stored password to authenticate silently with; otherwise it shows
+            // a row that starts the sign-in when (and only when) the user taps it.
+            if Keychain.shared.appleIDPassword != nil
+            {
+                self.refresh()
+            }
+            else
+            {
+                self.renderSignInPrompt()
+            }
         }
     }
 
@@ -197,7 +243,8 @@ final class SigningAccountViewController: UITableViewController
                     SigningCertificateSummary(name: certificate.name,
                                               serialNumber: certificate.serialNumber,
                                               machineName: certificate.machineName,
-                                              isActive: certificate.serialNumber == signingSerialNumber)
+                                              isActive: certificate.serialNumber == signingSerialNumber,
+                                              expirationDate: certificate.expirationDate)
                 },
                 devices: (devices ?? []).map { device in
                     SigningDeviceSummary(name: device.name,
@@ -221,12 +268,14 @@ final class SigningAccountViewController: UITableViewController
             self.refreshControl?.endRefreshing()
             self.rebuildSections()
 
-            if let error = firstError
+            if let error = firstError, !Self.isUserCancellation(error)
             {
                 // Numbers are still shown (Apple answered at least one list), so this is a
                 // banner-grade problem, not a blocking one.
-                let toastView = ToastView(error: error)
-                toastView.show(in: self)
+                self.onMain {
+                    let toastView = ToastView(error: error)
+                    toastView.show(in: self)
+                }
             }
         }
     }
@@ -249,16 +298,31 @@ final class SigningAccountViewController: UITableViewController
 
     private func finish(error: Error)
     {
-        self.isLoading = false
-        self.refreshControl?.endRefreshing()
+        self.onMain { [weak self] in
+            guard let self else { return }
 
-        if self.snapshot == nil
-        {
-            self.renderMessage(error.localizedDescription)
+            self.isLoading = false
+            self.refreshControl?.endRefreshing()
+
+            // Cancelling the Apple ID sheet is a normal outcome, not a failure: show the prompt
+            // row again and stop. This is the exact case that crashed in round 14.
+            if Self.isUserCancellation(error)
+            {
+                if self.snapshot == nil
+                {
+                    self.renderSignInPrompt()
+                }
+                return
+            }
+
+            if self.snapshot == nil
+            {
+                self.renderMessage(error.localizedDescription)
+            }
+
+            let toastView = ToastView(error: error)
+            toastView.show(in: self)
         }
-
-        let toastView = ToastView(error: error)
-        toastView.show(in: self)
     }
 
     // MARK: - Rendering
@@ -287,22 +351,11 @@ final class SigningAccountViewController: UITableViewController
         let now = Date()
         var sections: [SectionModel] = []
 
-        let warnings = snapshot.warnings(now: now)
-        if !warnings.isEmpty
+        switch self.mode
         {
-            sections.append(SectionModel(title: NSLocalizedString("ATTENTION", comment: ""),
-                                         footer: nil,
-                                         rows: warnings.map { Row(title: $0, detail: nil) }))
-        }
-
-        // Summary — the numbers the user asked for, one per line.
-        let summaryRows = snapshot.accountRows(now: now).map { Row(title: $0.title, detail: $0.value) }
-        sections.append(SectionModel(title: NSLocalizedString("ACCOUNT", comment: ""),
-                                     footer: self.ageFooter(now: now),
-                                     rows: summaryRows))
-
-        if self.mode == .certificates || !snapshot.certificates.isEmpty
-        {
+        case .certificates:
+            // Round 15, task 8: this screen shows *certificate information only*. No account
+            // rows, no App IDs, no devices, no profiles — those live in "More detail".
             let rows = snapshot.certificates.map { certificate -> Row in
                 var detail = certificate.isActive
                     ? NSLocalizedString("In use for signing · serial ", comment: "") + certificate.shortSerialNumber
@@ -310,6 +363,10 @@ final class SigningAccountViewController: UITableViewController
                 if let machineName = certificate.machineName, !machineName.isEmpty
                 {
                     detail += " · " + machineName
+                }
+                if let expiration = certificate.expirationDate
+                {
+                    detail += " · " + snapshot.expirationDescription(for: expiration, now: now)
                 }
 
                 return Row(title: certificate.displayName,
@@ -319,45 +376,69 @@ final class SigningAccountViewController: UITableViewController
                            revokeSerialNumber: certificate.serialNumber)
             }
 
-            sections.append(SectionModel(title: NSLocalizedString("CERTIFICATES", comment: ""),
-                                         footer: String(format: NSLocalizedString("Free Apple IDs can have %d certificates. Revoking one frees a slot, but the apps signed with it stop launching until they are signed again.", comment: ""), SigningAccountSnapshot.freeCertificateLimit),
-                                         rows: rows))
-        }
-
-        if !snapshot.devices.isEmpty
-        {
-            let rows = snapshot.devices.map { device in
-                Row(title: device.name,
-                    detail: device.typeName + " · " + device.identifier + (device.isThisDevice ? NSLocalizedString(" · this iPhone", comment: "") : ""),
-                    detailColor: device.isThisDevice ? .label : .secondaryLabel)
+            if rows.isEmpty
+            {
+                sections.append(SectionModel(title: nil,
+                                             footer: nil,
+                                             rows: [Row(title: NSLocalizedString("No certificate", comment: ""),
+                                                        detail: NSLocalizedString("Apple has no development certificate for this Apple ID. AltStore creates one the next time it signs an app.", comment: ""))]))
             }
-            sections.append(SectionModel(title: NSLocalizedString("DEVICES", comment: ""), footer: nil, rows: rows))
-        }
-
-        if !snapshot.appIDs.isEmpty
-        {
-            let rows = snapshot.appIDs.map { appID in
-                Row(title: appID.bundleIdentifier,
-                    detail: appID.name + (appID.expirationDate.map { " · " + snapshot.expirationDescription(for: $0, now: now) } ?? ""))
+            else
+            {
+                sections.append(SectionModel(title: NSLocalizedString("CERTIFICATES", comment: ""),
+                                             footer: String(format: NSLocalizedString("Free Apple IDs can have %d certificates. Revoking one frees a slot, but apps signed with it stop launching until they are signed again.", comment: ""), SigningAccountSnapshot.freeCertificateLimit),
+                                             rows: rows))
             }
-            sections.append(SectionModel(title: NSLocalizedString("APP IDS", comment: ""),
-                                         footer: String(format: NSLocalizedString("%d of %d free App ID slots are in use.", comment: ""), snapshot.appIDs.count, SigningAccountSnapshot.freeAppIDLimit),
-                                         rows: rows))
-        }
 
-        if !snapshot.profiles.isEmpty
-        {
-            let rows = snapshot.profiles.map { profile in
-                Row(title: profile.name,
-                    detail: profile.bundleIdentifier + " · " + snapshot.expirationDescription(for: profile.expirationDate, now: now),
-                    detailColor: profile.expirationDate.timeIntervalSince(now) < 2 * 86_400 ? .systemOrange : .secondaryLabel)
+        case .moreDetail:
+            // Round 15, task 9: three numbers, then the lists behind them.
+            let counts: [Row] = [
+                Row(title: NSLocalizedString("App IDs", comment: ""),
+                    detail: String(format: NSLocalizedString("%d of %d used", comment: ""), snapshot.appIDs.count, SigningAccountSnapshot.freeAppIDLimit)),
+                Row(title: NSLocalizedString("Certificates", comment: ""),
+                    detail: String(format: NSLocalizedString("%d of %d used", comment: ""), snapshot.certificates.count, SigningAccountSnapshot.freeCertificateLimit)),
+                Row(title: NSLocalizedString("Devices", comment: ""),
+                    detail: String(format: NSLocalizedString("%d registered", comment: ""), snapshot.devices.count))
+            ]
+
+            sections.append(SectionModel(title: NSLocalizedString("THIS APPLE ID", comment: ""),
+                                         footer: self.ageFooter(now: now),
+                                         rows: counts))
+
+            if !snapshot.devices.isEmpty
+            {
+                let rows = snapshot.devices.map { device in
+                    Row(title: device.name,
+                        detail: device.typeName + " · " + device.identifier + (device.isThisDevice ? NSLocalizedString(" · this iPhone", comment: "") : ""),
+                        detailColor: device.isThisDevice ? .label : .secondaryLabel)
+                }
+                sections.append(SectionModel(title: NSLocalizedString("DEVICES", comment: ""), footer: nil, rows: rows))
             }
-            sections.append(SectionModel(title: NSLocalizedString("PROFILES ON THIS DEVICE", comment: ""),
-                                         footer: NSLocalizedString("Pull down to refresh. Profiles from a free account last 7 days.", comment: ""),
-                                         rows: rows))
+
+            if !snapshot.appIDs.isEmpty
+            {
+                let rows = snapshot.appIDs.map { appID in
+                    Row(title: appID.bundleIdentifier,
+                        detail: appID.name + (appID.expirationDate.map { " · " + snapshot.expirationDescription(for: $0, now: now) } ?? ""))
+                }
+                sections.append(SectionModel(title: NSLocalizedString("APP IDS", comment: ""),
+                                             footer: NSLocalizedString("App IDs are created when an app is installed and deleted when it is removed.", comment: ""),
+                                             rows: rows))
+            }
         }
 
         self.sections = sections
+        self.tableView.reloadData()
+    }
+
+    /// Round 15, task 2: shown instead of presenting Apple's sign-in sheet behind the user's back.
+    private func renderSignInPrompt()
+    {
+        let row = Row(title: NSLocalizedString("Sign in to load App IDs, certificates and devices", comment: ""),
+                      detail: NSLocalizedString("AltStore is not signed in on this build, or the Apple ID password is not in the keychain yet.", comment: ""),
+                      showsDisclosure: true)
+
+        self.sections = [SectionModel(title: nil, footer: nil, rows: [row])]
         self.tableView.reloadData()
     }
 
@@ -434,10 +515,24 @@ final class SigningAccountViewController: UITableViewController
         {
             cell.accessoryView = nil
             cell.accessoryType = row.showsDisclosure ? .disclosureIndicator : .none
-            cell.selectionStyle = .none
+            // Round 15: the sign-in prompt row must be tappable; informational rows must not
+            // look tappable.
+            cell.selectionStyle = row.showsDisclosure ? .default : .none
         }
 
         return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
+    {
+        tableView.deselectRow(at: indexPath, animated: true)
+
+        let row = self.sections[indexPath.section].rows[indexPath.row]
+        guard row.showsDisclosure else { return }
+
+        // The only selectable row is the sign-in prompt: the user asked for it, so presenting the
+        // Apple ID sheet here is expected (and `finish` swallows a cancel without a toast).
+        self.refresh()
     }
 
     // MARK: - Revoke

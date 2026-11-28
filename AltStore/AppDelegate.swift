@@ -42,7 +42,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     
     private let intentHandler = IntentHandler()
-    private let viewAppIntentHandler = ViewAppIntentHandler()
+    // Round 15 (task 4): the subclass, not `ViewAppIntentHandler` itself, so the Shortcuts app
+    // also lists apps that TrollStore — not AltStore — installed.
+    private let viewAppIntentHandler = DeviceAwareViewAppIntentHandler()
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool
     {
@@ -51,6 +53,22 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // jetsam reports nothing else, so this journal line is the whole diagnosis.
         OperationJournalRecorder.shared.start()
         OperationJournalRecorder.shared.recoverPreviousSession()
+
+        // Round 15: the first thing that can happen. When this process was spawned by
+        // `JITController.enableJITThroughSelfAttach()`, it must call ptrace(PT_TRACE_ME) and exit
+        // before any UIKit code runs — the parent then holds CS_DEBUGGED and may map executable
+        // memory. Returns false for a normal launch.
+        if JITController.performSelfAttachIfNeeded()
+        {
+            return false
+        }
+
+        // Round 15: rescue keychain items that only live in the iCloud keychain.
+        //
+        // A TrollStore/ldid-signed build cannot read the synchronizable keychain, so an install
+        // that signed in *before* this fix would otherwise look "signed out" forever. Copying
+        // once at launch is idempotent and costs a handful of keychain queries.
+        Keychain.shared.mirrorSynchronizableItemsToLocalStore()
 
         // Register default settings before doing anything else.
         UserDefaults.registerDefaults()

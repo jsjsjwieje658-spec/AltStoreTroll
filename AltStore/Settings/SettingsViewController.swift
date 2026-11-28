@@ -18,10 +18,9 @@ extension SettingsViewController
 {
     enum Section: Int, CaseIterable
     {
-        // Round 14: `fork` is a *real* storyboard section (four static cells added to
-        // Settings.storyboard), so the enum order below is exactly the storyboard order and
-        // every section index can be passed straight to `super`.
-        case fork
+        // Round 15: the fork section moved to just above `debug`, i.e. the *bottom* of Settings,
+        // as the user asked ("new features below the existing ones, not on top"). The enum order
+        // still mirrors Settings.storyboard exactly, so every index can go straight to `super`.
         case signIn
         case account
         case patreon
@@ -32,16 +31,23 @@ extension SettingsViewController
         case credits
         case support
         case macDirtyCow
+        case fork
         case debug
     }
 
-    /// Round 14: the four rows that replaced the tall `SettingsReadinessHeaderView` card.
+    /// Round 15: the five rows that replaced the tall `SettingsReadinessHeaderView` card,
+    /// reordered so the *diagnostic* rows stay first and the new JIT row sits last.
+    ///
+    /// `moreDetail` used to be called "Apple ID"; the user asked for the name "More detail",
+    /// because the row is a summary (App IDs / certificates / devices) rather than the account
+    /// itself — the account is edited in the section above.
     enum ForkRow: Int, CaseIterable
     {
         case serverStatus
-        case signingAccount
+        case moreDetail
         case certificates
         case exportCertificate
+        case enableJIT
     }
 
     
@@ -723,8 +729,15 @@ extension SettingsViewController
 {
     override func numberOfSections(in tableView: UITableView) -> Int
     {
-        // +1 for the in-code `fork` section (Status / Apple ID / Certificates / Export).
-        var numberOfSections = super.numberOfSections(in: tableView) + 1
+        // Round 15 fix: the `+1` is gone.
+        //
+        // Round 14 moved the fork rows into Settings.storyboard but kept the `+1` that had been
+        // needed while the section was built in code. It only did not crash because the `-1`
+        // below (debug section hidden outside debug mode) cancelled it — with debug mode ON the
+        // count was one too many, `Section.allCases[section]` ran past the end and the Settings
+        // screen would trap. Every section is a storyboard section now, so the count is `super`
+        // minus the hidden debug section and nothing else.
+        var numberOfSections = super.numberOfSections(in: tableView)
         
         if !UserDefaults.standard.isDebugModeEnabled
         {
@@ -1103,12 +1116,12 @@ extension SettingsViewController
             cell.detailTextLabel?.text = report.headline
             cell.detailTextLabel?.textColor = Self.color(for: report.overall)
 
-        case .signingAccount:
+        case .moreDetail:
             cell.detailTextLabel?.textColor = nil
             let snapshot = SigningAccountSnapshotStore().load()
-            cell.textLabel?.text = NSLocalizedString("Apple ID", comment: "")
+            cell.textLabel?.text = NSLocalizedString("More detail", comment: "")
             cell.detailTextLabel?.text = snapshot?.settingsRowDetail(now: Date())
-                ?? NSLocalizedString("App IDs, certificates, devices and expiry dates", comment: "")
+                ?? NSLocalizedString("How many App IDs, certificates and devices this Apple ID has", comment: "")
 
         case .certificates:
             cell.detailTextLabel?.textColor = nil
@@ -1129,6 +1142,16 @@ extension SettingsViewController
             cell.detailTextLabel?.textColor = nil
             cell.textLabel?.text = NSLocalizedString("Export Signing Certificate…", comment: "")
             cell.detailTextLabel?.text = NSLocalizedString("Hand it to LiveContainer (JIT-Less mode)", comment: "")
+
+        case .enableJIT:
+            cell.detailTextLabel?.textColor = nil
+            cell.textLabel?.text = NSLocalizedString("Enable JIT", comment: "")
+            let capability = JITController.shared.capability
+            cell.detailTextLabel?.text = capability.isDebugged
+                ? NSLocalizedString("On — this app already has JIT", comment: "")
+                : (capability.isJITAvailable
+                    ? NSLocalizedString("Off — tap to turn it on", comment: "")
+                    : NSLocalizedString("Not available for this build", comment: ""))
         }
     }
 
@@ -1147,8 +1170,8 @@ extension SettingsViewController
             let statusViewController = EmbeddedServerStatusViewController(style: .insetGrouped)
             self.navigationController?.pushViewController(statusViewController, animated: true)
 
-        case .signingAccount:
-            let viewController = SigningAccountViewController(mode: .account)
+        case .moreDetail:
+            let viewController = SigningAccountViewController(mode: .moreDetail)
             self.navigationController?.pushViewController(viewController, animated: true)
 
         case .certificates:
@@ -1157,6 +1180,10 @@ extension SettingsViewController
 
         case .exportCertificate:
             self.exportSigningCertificateForLiveContainer()
+
+        case .enableJIT:
+            let viewController = JITViewController()
+            self.navigationController?.pushViewController(viewController, animated: true)
         }
     }
 

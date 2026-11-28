@@ -77,8 +77,15 @@ public struct ReadinessEnvironment: Sendable {
 
     public var appleIDEmail: String?
     public var sessionExpirationDate: Date?
-    /// True when AltStore holds a signing certificate + serial in the keychain.
+    /// True when AltStore holds a signing certificate (the PKCS#12 blob) in the keychain.
     public var hasSigningIdentity: Bool
+    /// True when the Apple ID *password* is readable from the keychain.
+    ///
+    /// Round 15: this is the difference between "signed in" and "will ask you to sign in again
+    /// after the next launch". AltStore signs in silently with `appleIDEmailAddress` +
+    /// `appleIDPassword`; when only the email survives (TrollStore builds could not read the
+    /// iCloud keychain) every operation ended in `OperationError 1004` — log 10, 14:02:28.
+    public var hasAppleIDPassword: Bool
     /// Soonest provisioning-profile expiration across installed apps.
     public var earliestAppExpirationDate: Date?
 
@@ -110,6 +117,7 @@ public struct ReadinessEnvironment: Sendable {
                 appleIDEmail: String? = nil,
                 sessionExpirationDate: Date? = nil,
                 hasSigningIdentity: Bool = false,
+                hasAppleIDPassword: Bool = false,
                 earliestAppExpirationDate: Date? = nil,
                 activeAppSlotsUsed: Int = 0,
                 activeAppSlotsLimit: Int? = nil,
@@ -137,6 +145,7 @@ public struct ReadinessEnvironment: Sendable {
         self.appleIDEmail = appleIDEmail
         self.sessionExpirationDate = sessionExpirationDate
         self.hasSigningIdentity = hasSigningIdentity
+        self.hasAppleIDPassword = hasAppleIDPassword
         self.earliestAppExpirationDate = earliestAppExpirationDate
         self.activeAppSlotsUsed = activeAppSlotsUsed
         self.activeAppSlotsLimit = activeAppSlotsLimit

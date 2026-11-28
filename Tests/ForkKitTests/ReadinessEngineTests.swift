@@ -166,45 +166,50 @@ final class ReadinessEngineTests: XCTestCase {
         XCTAssertTrue(item?.detail.contains("AuthKit") == true)
     }
 
-    func testProfilesDirectoryProbeErrorIsSurfaced() {
+    /// Round 15: the item was deleted outright. The user's complaint was that Status carried
+    /// rows that never meant anything, and this one could never fail (installd installs the
+    /// profile that travels inside the bundle). Nothing may bring it back silently.
+    func testProvisioningProfileDirectoryIsNoLongerReported() {
         var environment = self.readyEnvironment()
         environment.profilesDirectoryWritable = false
         environment.profilesDirectoryProbeError = "You don’t have permission to save the file (path: /var/MobileDevice/ProvisioningProfiles)."
 
-        let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
-        // Round 13: the directory is not required for an install, so the probe error is
-        // surfaced as information (ready), never as a blocker.
-        XCTAssertEqual(item?.status, .ready)
-        // Round 14: the probe error no longer leaks into the sentence users read.
-        XCTAssertFalse(item?.detail.contains("Probe") == true)
-        XCTAssertTrue(item?.detail.contains("embedded.mobileprovision") == true)
+        let report = self.engine.evaluate(environment)
+        XCTAssertNil(report.items.first { $0.id == "install.profiles-directory" })
+        XCTAssertNil(report.items.first { $0.id == "runtime.os" })
     }
 
-    /// Device log 2026-11-28: /var/MobileDevice/ProvisioningProfiles returned EPERM on an
-    /// install path that does not need it. Reporting "needs attention" there sent the
-    /// diagnosis in the wrong direction, so the item must be ready and must say why.
-    func testProfilesDirectoryIsNotABlockerWhenFakesignIsAvailable() {
+    /// Log 10, 14:02:28: the account existed in Core Data but the password was unreadable, so
+    /// every operation failed with 1004. Status must say exactly that instead of "signed in".
+    func testSignedInWithoutPasswordIsAWarningNotReady() {
         var environment = self.readyEnvironment()
-        environment.profilesDirectoryWritable = false
-        environment.profilesDirectoryProbeError = "Error Domain=NSPOSIXErrorDomain Code=1 \"Operation not permitted\""
-        environment.fakesignAvailable = true
+        environment.appleIDEmail = "someone@example.com"
+        environment.hasAppleIDPassword = false
 
-        let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
-        XCTAssertEqual(item?.status, .ready)
-        XCTAssertTrue(item?.detail.contains("embedded.mobileprovision") == true)
-        XCTAssertEqual(item?.remediation, [])
+        let item = self.engine.evaluate(environment).items.first { $0.id == "account.appleid" }
+        XCTAssertEqual(item?.status, .warning)
+        XCTAssertTrue(item?.detail.contains("password") == true)
+        XCTAssertEqual(item?.remediation.isEmpty, false)
     }
 
-    func testProfilesDirectoryExplainsRootOwnershipWithoutBlocking() {
+    func testSignedInWithPasswordIsReady() {
         var environment = self.readyEnvironment()
-        environment.profilesDirectoryWritable = false
-        environment.fakesignAvailable = false
+        environment.appleIDEmail = "someone@example.com"
+        environment.hasAppleIDPassword = true
 
-        let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
+        let item = self.engine.evaluate(environment).items.first { $0.id == "account.appleid" }
         XCTAssertEqual(item?.status, .ready)
-        XCTAssertTrue(item?.detail.contains("/var/MobileDevice/ProvisioningProfiles") == true)
-        let detail = item?.detail ?? ""
-        XCTAssertTrue(detail.contains("Not needed") || detail.contains("not needed"))
+    }
+
+    /// Round 15: the PKCS#12 blob is what signing needs; the serial string alone is not a
+    /// certificate. Requiring both kept the row red on builds where iCloud Keychain was
+    /// unreadable (log 10).
+    func testSigningIdentityUsesTheCertificateBlob() {
+        var environment = self.readyEnvironment()
+        environment.hasSigningIdentity = true
+
+        let item = self.engine.evaluate(environment).items.first { $0.id == "signing.identity" }
+        XCTAssertEqual(item?.status, .ready)
     }
 
     func testServerCategorySortsFirst() {

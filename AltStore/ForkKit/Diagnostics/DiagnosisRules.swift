@@ -382,12 +382,17 @@ public enum DiagnosisRules {
             // (log 9, 2026-11-28, apps LiveContainer and Horizon).
             return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
                 id: "altserver.jitNotAvailableInProcess",
-                title: "Enabling JIT is not possible from inside AltStore (AltServer would have to attach a debugger)",
+                // Round 15: no longer true for the TrollStore build — Settings → Enable JIT can
+                // hand an app to TrollStore, which attaches and detaches and leaves CS_DEBUGGED
+                // behind. The rule now says what the *server* cannot do instead of claiming
+                // JIT is impossible.
+                title: "This server call cannot enable JIT — use Settings → Enable JIT instead",
                 explanation: "\"Enable JIT\" asks the server to attach to the app's process and mark its memory executable. That is a debugserver operation: AltStore uses it through AltServer over USB/Wi-Fi, or through AltJIT on the same device — the embedded AltServer in this fork deliberately does not implement it, so the request is rejected before anything is attempted. The app itself is unaffected: it was installed correctly, it simply runs without JIT.",
                 remediation: [
                     "Apps run without JIT in almost all cases; JIT only matters for emulators and JavaScript engines that were not built with an interpreter fallback.",
                     "For LiveContainer: do not use \"Enable JIT\" — use JIT-Less mode instead. Settings → Export signing certificate, import it in LiveContainer, then run LiveContainer → Settings → JIT-Less Mode Diagnose → Test.",
-                    "If a specific app really needs JIT, run AltJIT (or AltServer on a computer) — the on-device server in this fork cannot provide it."
+                    "For a specific app, open AltStore → Settings → Enable JIT (round 15): it hands the app to TrollStore, which attaches for a moment so iOS grants JIT. Only TrollStore-installed apps qualify — an app signed with a free Apple ID has no get-task-allow.",
+                    "Without TrollStore (or for an app signed with an Apple certificate), run AltJIT on a Mac: the copy of AltJIT in this repository attaches over USB."
                 ],
                 severity: .warning,
                 stage: .installation
@@ -950,6 +955,51 @@ public enum DiagnosisRules {
         // AltSign's domain used to be listed as com.rileytestut.ALTAppleAPI here, which no
         // AltSign build has used for years: the guard never matched on device, so every
         // 3xxx failure fell through to the generic "Unclassified failure" rule.
+        // Round 15, log 10: three `authenticate` failures were reported as
+        // "Unclassified failure", domain `Apple.APIError`, code -20970, description
+        // "Your account information was entered incorrectly. (-20970)".
+        //
+        // That domain is Apple's *raw* GSA answer, which AltSign forwards untouched
+        // (`AltSignAppleAPIErrorCode.appleAPIErrorDomain` was declared for exactly this and
+        // never used, so the rule never existed). -20970 is not a network problem and not an
+        // is-it-signed-in problem: Apple's auth endpoint rejected the credential *pair* we sent.
+        if input.domain == AltSignAppleAPIErrorCode.appleAPIErrorDomain
+        {
+            switch input.code
+            {
+            case -20970:
+                return DiagnosisResolution(ruleID: "appleID.gsaRejectedCredentials", rootCause: cause(
+                    id: "appleID.gsaRejectedCredentials",
+                    title: "Apple rejected the Apple ID / password (-20970)",
+                    explanation: "This is Apple's answer from the sign-in endpoint itself, forwarded unchanged by AltSign. It is returned when the password is not the account password (an app-specific password was pasted, or a typo), when the account is temporarily locked after several failed attempts, or when the anisette identity does not belong to the same pseudo-device as the session being resumed. The device log from 2026-11-28 13:52/14:03 shows three attempts in eleven minutes with anisette-v3 through mac-ani.jkcoxson.com — i.e. a *different* anisette identity than the AuthKit one the earlier successful sign-in used.",
+                    remediation: [
+                        "Sign in again and type the account password (not an app-specific one) — AltStore asks for the password, not an App-Specific Password, unless 2FA forces it.",
+                        "If you just failed a few times, wait about 15 minutes: Apple rate-limits this endpoint and the same password then works.",
+                        "Keep one anisette provider: after this error the fork keeps using anisette-v3, so do not reset anisette between attempts.",
+                        "Confirm the password on appleid.apple.com; if 2FA is on, approve the prompt on a trusted device when it appears."
+                    ],
+                    severity: .error,
+                    stage: .authentication
+                ))
+
+            case -22421:
+                return DiagnosisResolution(ruleID: "appleID.gsaRefusedAnisette", rootCause: cause(
+                    id: "appleID.gsaRefusedAnisette",
+                    title: "Apple refused the anisette headers (-22421)",
+                    explanation: "Apple answered -22421 to the sign-in request, which always means the X-Apple-I-MD* headers were not acceptable: the identity was produced for another platform/client or has expired.",
+                    remediation: [
+                        "Server Status → Reset anisette, then sign in again.",
+                        "Keep the anisette-v3 provider enabled if AuthKit keeps being refused."
+                    ],
+                    severity: .error,
+                    stage: .anisette
+                ))
+
+            default:
+                break
+            }
+        }
+
         guard AltSignAppleAPIErrorCode.isAltSignDomain(input.domain) else { return nil }
 
         let codes = AltSignAppleAPIErrorCode.self

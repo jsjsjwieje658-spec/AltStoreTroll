@@ -9,9 +9,11 @@
 import Intents
 import AltStoreCore
 
-public class ViewAppIntentHandler: NSObject, ViewAppIntentHandling
+// Round 15, task 4: `open` so the app target can subclass it and merge LaunchServices'
+// inventory with the database (apps TrollStore installed are not in `InstalledApp`).
+open class ViewAppIntentHandler: NSObject, ViewAppIntentHandling
 {
-    public func provideAppOptionsCollection(for intent: ViewAppIntent, with completion: @escaping (INObjectCollection<App>?, Error?) -> Void)
+    open func provideAppOptionsCollection(for intent: ViewAppIntent, with completion: @escaping (INObjectCollection<App>?, Error?) -> Void)
     {        
         DatabaseManager.shared.start { (error) in
             if let error = error

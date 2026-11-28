@@ -50,7 +50,13 @@ enum AppReadinessEnvironment {
             deviceUDIDMatchesHardware: DeviceIdentity.isHardwareBacked,
             appleIDEmail: Keychain.shared.appleIDEmailAddress,
             sessionExpirationDate: nil,
-            hasSigningIdentity: Keychain.shared.signingCertificate != nil && Keychain.shared.signingCertificateSerialNumber != nil,
+            // Round 15: a username-only or serial-only keychain state is not what signing needs;
+            // the PKCS#12 blob is. Requiring the serial number *as well* is what kept this item
+            // red on TrollStore builds even while signing worked (log 10), because only the
+            // iCloud keychain ever had the serial. `signingCertificate` alone is enough: the
+            // serial is derived from the p12 when it is needed.
+            hasSigningIdentity: Keychain.shared.signingCertificate != nil,
+            hasAppleIDPassword: Keychain.shared.appleIDPassword != nil,
             earliestAppExpirationDate: InstalledApp.all(in: context).compactMap { $0.expirationDate }.min(),
             activeAppSlotsUsed: activeApps.map { $0.requiredActiveSlots }.reduce(0, +),
             activeAppSlotsLimit: UserDefaults.standard.activeAppsLimit,

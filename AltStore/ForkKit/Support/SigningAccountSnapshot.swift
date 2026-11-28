@@ -32,12 +32,16 @@ public struct SigningCertificateSummary: Equatable, Codable, Sendable {
     public var machineName: String?
     /// True when this is the certificate AltStore signs with right now (keychain copy).
     public var isActive: Bool
+    /// Round 15: certificates expire after a year, and "more detail" should be able to say when.
+    /// Optional so snapshots written by round 14 still decode.
+    public var expirationDate: Date?
 
-    public init(name: String, serialNumber: String, machineName: String? = nil, isActive: Bool = false) {
+    public init(name: String, serialNumber: String, machineName: String? = nil, isActive: Bool = false, expirationDate: Date? = nil) {
         self.name = name
         self.serialNumber = serialNumber
         self.machineName = machineName
         self.isActive = isActive
+        self.expirationDate = expirationDate
     }
 
     /// Short serial for the row subtitle: first 8 characters.

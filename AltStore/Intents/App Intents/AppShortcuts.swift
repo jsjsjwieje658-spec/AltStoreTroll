@@ -23,6 +23,17 @@ public struct ShortcutsProvider: AppShortcutsProvider
                     ],
                     shortTitle: "Refresh All Apps",
                     systemImageName: "arrow.triangle.2.circlepath")
+        
+        // Round 15, task 5: one app at a time, the way SideStore does it. The phrase carries the
+        // app parameter so the shortcut can be built without opening Settings first.
+        AppShortcut(intent: RefreshAppIntent(),
+                    phrases: [
+                        "Refresh \(.applicationName) app",
+                        "Refresh an app with \(.applicationName)",
+                        "Refresh \($\.app) with \(.applicationName)",
+                    ],
+                    shortTitle: "Refresh App",
+                    systemImageName: "arrow.clockwise")
     }
     
     public static var shortcutTileColor: ShortcutTileColor {
