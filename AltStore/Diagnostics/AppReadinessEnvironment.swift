@@ -37,10 +37,10 @@ enum AppReadinessEnvironment {
             // that reflects reality on a fresh install (see
             // LocalAppInstaller.probeProfilesDirectoryWritability).
             profilesDirectoryWritable: LocalAppInstaller.shared.probeProfilesDirectoryWritability(),
-            profilesDirectoryProbeError: LocalAppInstaller.lastProfilesProbeErrorDescription,
             // With fakesigning available the profile directory is not part of the install
             // path, so the readiness card must not flag it (see TrollStoreEnvironment).
             fakesignAvailable: LocalAppInstaller.trollStoreEnvironment.canInstallWithoutProvisioningProfile,
+            profilesDirectoryProbeError: LocalAppInstaller.lastProfilesProbeErrorDescription,
             anisetteLastResult: LocalAnisetteProvider.shared.lastResult,
             anisetteLastError: LocalAnisetteProvider.shared.lastErrorDescription,
             anisetteProvider: LocalAnisetteProvider.shared.lastProvider?.rawValue

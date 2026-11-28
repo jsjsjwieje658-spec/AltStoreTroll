@@ -229,7 +229,7 @@ final class OperationJournalRecorder {
 
     private func rotateJournal(entries: [JournalEntry]) {
         self.queue.sync {
-            try? self.handle?.close()
+            _ = try? self.handle?.close()
             self.handle = nil
 
             let archiveURL = Self.diagnosisDirectoryURL.appendingPathComponent("operation-journal.previous.jsonl")
@@ -313,7 +313,7 @@ final class OperationJournalRecorder {
             append(UnsafePointer(Self.phaseScratch))
             append("\",\"signo\":")
             // Two-digit unsigned formatting without printf (small ints only).
-            var value = signo
+            let value = signo
             if value >= 10 {
                 line[offset] = CChar(48 + (value / 10) % 10); offset += 1
             }
