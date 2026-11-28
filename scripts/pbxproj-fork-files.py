@@ -38,6 +38,8 @@ SOURCES = [
     "AltStore/EmbeddedServer/EmbeddedServerRequestHandler.swift",
     "AltStore/EmbeddedServer/LocalAppInstaller.swift",
     "AltStore/EmbeddedServer/LocalFakesigner.swift",
+    # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).
+    "AltStore/EmbeddedServer/LdidCallGuard.cpp",
     "AltStore/EmbeddedServer/LocalAnisetteProvider.swift",
     "AltStore/EmbeddedServer/AnisetteV3Client.swift",
     "AltStore/Diagnostics/DiagnosisRecorder.swift",
@@ -69,6 +71,7 @@ SOURCES = [
     "AltStore/ForkKit/Support/AltSignAppleAPIErrorCodes.swift",
     "AltStore/ForkKit/Support/DeviceRegistration.swift",
     "AltStore/ForkKit/Support/DeviceUDID.swift",
+    "AltStore/ForkKit/Support/MachOEntitlements.swift",
     "AltStore/ForkKit/Support/MainThread.swift",
     "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
@@ -202,6 +205,30 @@ def ensure_link_flags(content: str) -> str:
     return content
 
 
+# Xcode's `lastKnownFileType` per extension. The fork has one C++ translation unit
+# (LdidCallGuard.cpp) because a C++ `catch` cannot live in a Swift or Objective-C file;
+# it needs `-fexceptions` explicitly, since the app target does not set
+# GCC_ENABLE_CPP_EXCEPTIONS.
+FILE_TYPES = {
+    ".swift": "sourcecode.swift",
+    ".cpp": "sourcecode.cpp.cpp",
+    ".mm": "sourcecode.cpp.objcpp",
+    ".m": "sourcecode.c.objc",
+    ".c": "sourcecode.c.c",
+    ".h": "sourcecode.c.h",
+}
+
+COMPILER_FLAGS = {
+    ".cpp": "-fexceptions",
+    ".mm": "-fexceptions",
+}
+
+
+def file_type(path: str) -> str:
+    extension = "." + path.rsplit(".", 1)[-1] if "." in path.rsplit("/", 1)[-1] else ""
+    return FILE_TYPES.get(extension, "sourcecode.swift")
+
+
 def object_id(seed: str) -> str:
     """Stable 24-hex-character Xcode object id derived from the path."""
     digest = hashlib.sha1(("altstore-fork:" + seed).encode("utf-8")).hexdigest()
@@ -294,15 +321,18 @@ def main() -> int:
 
         if f"{ref} /* {name} */ = {{isa = PBXFileReference" not in content:
             file_reference = (
-                f"\t\t{ref} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; "
+                f"\t\t{ref} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = {file_type(path)}; "
                 f"name = {name}; path = {path}; sourceTree = SOURCE_ROOT; }};\n"
             )
             content = content.replace("/* End PBXFileReference section */",
                                       file_reference + "/* End PBXFileReference section */", 1)
 
         if f"{build} /* {name} in Sources */ = {{isa = PBXBuildFile" not in content:
+            extension = "." + path.rsplit(".", 1)[-1]
+            flags = COMPILER_FLAGS.get(extension)
+            settings = f'settings = {{COMPILER_FLAGS = "{flags}"; }}; ' if flags else ""
             build_reference = (
-                f"\t\t{build} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref} /* {name} */; }};\n"
+                f"\t\t{build} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref} /* {name} */; {settings}}};\n"
             )
             content = content.replace("/* End PBXBuildFile section */",
                                       build_reference + "/* End PBXBuildFile section */", 1)

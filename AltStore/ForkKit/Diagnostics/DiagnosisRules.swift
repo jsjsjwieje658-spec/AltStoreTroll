@@ -64,6 +64,7 @@ public enum DiagnosisRules {
     /// Resolves the failure to a cause chain. Never returns nil: unknown
     /// failures fall back to a rule that still carries the whole error chain.
     public static func resolve(_ input: FailureInput) -> DiagnosisResolution {
+        if let resolution = resolveSignerError(input) { return resolution }
         if let resolution = resolveDeviceIdentityError(input) { return resolution }
         if let resolution = resolveAltServerError(input) { return resolution }
         if let resolution = resolveAppleIDError(input) { return resolution }
@@ -73,6 +74,52 @@ public enum DiagnosisRules {
         if let resolution = resolveNetworkError(input) { return resolution }
         if let resolution = resolveTransportError(input) { return resolution }
         return fallback(input)
+    }
+
+    // MARK: In-process signer (ldid)
+
+    /// ldid is the signer this fork uses on TrollStore builds. It has no error codes: it
+    /// reports every failure by throwing a C++ exception whose text names the assertion,
+    /// e.g. `ldid.cpp(3464): _assert(): flag_S`. Before `LdidCallGuard` existed that
+    /// exception was uncaught, so the app died with SIGABRT and the report only said
+    /// "App terminated during install" (AltStore-2026-11-28-101915.ips). Recognising the
+    /// text keeps the cause readable whether it arrives as an error or as a crash.
+    private static func resolveSignerError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+
+        let mentionsLdid = text.localizedCaseInsensitiveContains("ldid.cpp(")
+            || text.localizedCaseInsensitiveContains("_assert():")
+            || text.localizedCaseInsensitiveContains("ldid refused to sign")
+            || text.localizedCaseInsensitiveContains("ldid failed")
+
+        guard mentionsLdid else { return nil }
+
+        if text.localizedCaseInsensitiveContains("_assert(): flag_s") {
+            return DiagnosisResolution(ruleID: "signing.ldidDirectoryAssert", rootCause: cause(
+                id: "signing.ldidDirectoryAssert",
+                title: "ldid was asked to sign a folder without -S (its own _assert)",
+                explanation: "ldid's main() checks S_ISDIR() first and the directory branch begins with _assert(flag_S). Any invocation that passes a .app directory without -S therefore throws std::runtime_error, and an uncaught C++ exception terminates the app with SIGABRT. The fork reads entitlements itself now, so this path is closed; if it reappears, some code is calling ldid with a bundle path and no -S.",
+                remediation: [
+                    "Report it with the diagnosis log: the journal records which ldid call ran.",
+                    "Do not pass a .app directory to ldid -e or any flag other than -S/-M."
+                ],
+                severity: .critical,
+                stage: .installation
+            ))
+        }
+
+        return DiagnosisResolution(ruleID: "signing.ldidAssertion", rootCause: cause(
+            id: "signing.ldidAssertion",
+            title: "ldid refused to fake-sign the app",
+            explanation: "The in-process signer failed an assertion (ldid.cpp): the binary it was handed cannot be resigned as-is — unsupported CPU type, a truncated Mach-O, a missing code signature slot, or unreadable files inside the bundle. The guard caught the C++ exception, so the app survived and the assertion text is reported here.",
+            remediation: [
+                "Re-download the app: a truncated IPA fails inside ldid exactly like this.",
+                "Check Server Status → Environment: platform-application, no-sandbox and mobileinstall must all be present.",
+                "Attach the diagnosis log; the exact ldid assertion is in the report's error text."
+            ],
+            severity: .error,
+            stage: .installation
+        ))
     }
 
     // MARK: Device identity (UDID)

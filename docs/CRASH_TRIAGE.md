@@ -200,3 +200,63 @@ Fixes:
   where the trap actually happened. Verified on Linux against the real extracted source.
 * `scripts/audit-appgroup-unwraps.py` (run by CI) fails the build if an app-group value is
   force-unwrapped again.
+
+---
+
+## Case 4 — SIGABRT on install: `ldid.cpp(3464): _assert(): flag_S`
+
+Report: `AltStore-2026-11-28-101915.ips` (EXC_CRASH / SIGABRT, `abort() called`, faulting
+thread 6, queue `io.altstore.embedded.installer`, build `2026-11-28-appgroup-fallback`,
+alive 60 s). The stack is the plain terminate path — the exception had already unwound every
+Swift frame:
+
+```
+libsystem_c    abort
+libc++abi      abort_message / demangling_terminate_handler()
+libobjc        _objc_terminate()
+libc++abi      std::terminate()
+libdispatch    _dispatch_client_callout
+```
+
+The reason was on stderr, captured by the journal's stderr redirect:
+
+```
+libc++abi: terminating due to uncaught exception of type std::runtime_error:
+ldid.cpp(3464): _assert(): flag_S
+```
+
+and the journal (previous session) shows exactly where it happened:
+
+```
+ResignApp → unzip → sign (ok) → zip → SendApp → InstallApp
+  → install (begin)
+  → fakesign-unzip (begin/end)
+  → crash, phase "install", signo 6
+```
+
+`LocalFakesigner.entitlements(ofAppBundleAt:)` called `ldid -e /…/Payload/Foo.app`. ldid's
+`main` dispatches on `stat()` **before** looking at the flags, and the directory branch
+starts with `_assert(flag_S)` (ldid.cpp:3464); `-e` never sets `flag_S`. `_assert` is
+`throw std::runtime_error(...)` when `__EXCEPTIONS` is defined (how AltSign builds it), Swift
+cannot catch C++, so libc++abi terminates the process. Hence "SIGABRT, one second after
+fakesign-unzip".
+
+Passing the executable instead of the bundle is **not** the fix: `-e` then reaches
+`_assert(signature != NULL)` (ldid.cpp:3563), which aborts on any unsigned binary.
+
+Fixes:
+
+* `ForkKit/Support/MachOEntitlements.swift` — entitlement extraction in Swift (fat + thin,
+  `LC_CODE_SIGNATURE` → `SuperBlob` → `CSSLOT_ENTITLEMENTS`), fully bounds-checked, with
+  tests built from synthetic Mach-O files. No ldid call at all.
+* `LocalFakesigner` resolves the executable via `CFBundleExecutable` and reads it with that
+  parser; the stdout-redirection hack and the `-e` call are gone.
+* `AltStore/EmbeddedServer/LdidCallGuard.{h,cpp}` — every remaining ldid call
+  (`ldid -M -S… <bundle>`) goes through a C++ `try`/`catch`. An assert now returns
+  `ALTLDID_CAUGHT_EXCEPTION` plus the assertion text, which becomes
+  `FakesignError.assertionFailed(reason)` → a failed install with a readable cause. Verified
+  with g++ on Linux: the exact device text `ldid.cpp(3464): _assert(): flag_S` is caught and
+  returned instead of aborting.
+* `DiagnosisRules.resolveSignerError` explains that text (`signing.ldidDirectoryAssert` /
+  `signing.ldidAssertion`), and `scripts/audit-ldid-usage.py` fails CI if `ldid -e`, `-q`, or
+  a directory call without `-S` ever comes back.

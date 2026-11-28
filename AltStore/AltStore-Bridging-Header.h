@@ -5,6 +5,11 @@
 #import "NSAttributedString+Markdown.h"
 #import "ALTAppPatcher.h"
 
+// C++ boundary around the vendored ldid (fork). ldid reports every failure by throwing a
+// C++ exception, which Swift cannot catch — the process dies in std::terminate instead.
+// This entry point does the try/catch in C++ and hands back a status plus the reason.
+#import "EmbeddedServer/LdidCallGuard.h"
+
 #include "fragmentzip.h"
 
 // ---------------------------------------------------------------------------

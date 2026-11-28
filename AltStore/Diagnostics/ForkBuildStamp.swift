@@ -31,7 +31,14 @@ enum ForkBuildStamp {
     /// SIGTRAP inside `dispatch_once` (AltStore-2026-11-28-095910.ips). It now falls back to
     /// the process-wide cookie storage, and the journal captures stacks with
     /// `_Unwind_Backtrace` because `backtrace()` returned only the handler's own two frames.
-    static let identifier = "2026-11-28-appgroup-fallback"
+    ///
+    /// `ldid-guard`: installs no longer die inside ldid. Reading entitlements with
+    /// `ldid -e <bundle>` hit `_assert(flag_S)` (ldid.cpp:3464) because ldid's directory
+    /// branch requires `-S`; a C++ exception cannot be caught from Swift, so the app
+    /// aborted (AltStore-2026-11-28-101915.ips, queue `io.altstore.embedded.installer`).
+    /// Entitlements are parsed in Swift now (MachOEntitlements), and every remaining ldid
+    /// call goes through LdidCallGuard, which turns any assert into a failed install.
+    static let identifier = "2026-11-28-ldid-guard"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

@@ -203,3 +203,47 @@ final class DiagnosisEngineTests: XCTestCase {
         XCTAssertEqual(decoded, report)
     }
 }
+
+// MARK: - In-process signer (ldid)
+
+/// Build `2026-11-28-appgroup-fallback` died with SIGABRT on queue
+/// `io.altstore.embedded.installer`; stderr said
+/// `libc++abi: terminating due to uncaught exception of type std::runtime_error:
+///  ldid.cpp(3464): _assert(): flag_S`. These tests pin how that text is explained now that
+/// `LdidCallGuard` turns the exception into an error instead of letting it kill the app.
+final class DiagnosisSignerRuleTests: XCTestCase {
+
+    func testDirectoryAssertIsNamedSpecifically() {
+        let input = FailureInput(domain: "io.altstore.embedded.Fakesign",
+                                 code: -1000,
+                                 localizedDescription: "ldid refused to sign this app: ldid.cpp(3464): _assert(): flag_S",
+                                 stage: .installation)
+        let resolution = DiagnosisRules.resolve(input)
+
+        XCTAssertEqual(resolution.ruleID, "signing.ldidDirectoryAssert")
+        XCTAssertEqual(resolution.rootCause.stage, .installation)
+        XCTAssertEqual(resolution.rootCause.severity, .critical)
+        XCTAssertTrue(resolution.rootCause.explanation.contains("S_ISDIR()"))
+    }
+
+    func testOtherLdidAssertionsFallBackToTheGenericSignerRule() {
+        let input = FailureInput(domain: "io.altstore.embedded.Fakesign",
+                                 code: -1000,
+                                 localizedDescription: "ldid refused to sign this app",
+                                 failureReason: "ldid.cpp(3563): _assert(): signature != NULL",
+                                 stage: .installation)
+        let resolution = DiagnosisRules.resolve(input)
+
+        XCTAssertEqual(resolution.ruleID, "signing.ldidAssertion")
+        XCTAssertEqual(resolution.rootCause.severity, .error)
+    }
+
+    func testSignerRuleDoesNotSwallowUnrelatedErrors() {
+        let input = FailureInput(domain: DiagnosisRules.altServerErrorDomain,
+                                 code: 8,
+                                 localizedDescription: "Installation failed.",
+                                 stage: .installation,
+                                 serverErrorCode: 8)
+        XCTAssertNotEqual(DiagnosisRules.resolve(input).ruleID, "signing.ldidAssertion")
+    }
+}

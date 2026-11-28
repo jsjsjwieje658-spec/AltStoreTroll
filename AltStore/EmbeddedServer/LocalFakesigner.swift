@@ -36,6 +36,7 @@ final class LocalFakesigner {
         case toolUnavailable
         case noExecutable(String)
         case failed(code: Int32, reason: String)
+        case assertionFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -45,6 +46,11 @@ final class LocalFakesigner {
                 return "No executable found to sign in \(bundle)."
             case .failed(let code, let reason):
                 return "ldid failed (\(code)): \(reason)"
+            case .assertionFailed(let reason):
+                // ldid signals failures by throwing a C++ exception (its `_assert`/`_syscall`
+                // macros). LdidCallGuard catches it, so the app keeps running and the reason
+                // reaches the diagnosis report instead of killing the process.
+                return "ldid refused to sign this app: \(reason)"
             }
         }
     }
@@ -86,6 +92,7 @@ final class LocalFakesigner {
             let entitlementsURL = appBundleURL.deletingLastPathComponent()
                 .appendingPathComponent(".altstore-entitlements.plist")
             try entitlements.write(to: entitlementsURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: entitlementsURL) }
             arguments.append("-S" + entitlementsURL.path)
         } else {
             arguments.append("-S")
@@ -102,44 +109,81 @@ final class LocalFakesigner {
         }
     }
 
-    /// Reads the entitlements already present in the bundle's executable (`ldid -e`), so a
-    /// fakesigned app keeps exactly the entitlements the source shipped with — the same
-    /// behaviour TrollStore has when the app already carries a fake signature.
+    /// Reads the entitlements already embedded in the bundle's executable, so a fakesigned
+    /// app keeps exactly what the source shipped with.
+    ///
+    /// This used to shell out to `ldid -e` with the **bundle** path. ldid's `main` tests
+    /// `S_ISDIR()` first, and the directory branch starts with `_assert(flag_S)`
+    /// (ldid.cpp:3464); `-e` never sets `flag_S`, so ldid threw `std::runtime_error`, the
+    /// exception was uncaught, and libc++abi terminated the app — the SIGABRT on queue
+    /// `io.altstore.embedded.installer` in AltStore-2026-11-28-101915.ips. Passing the
+    /// executable instead only moves the problem to `_assert(signature != NULL)`
+    /// (ldid.cpp:3563), which fires for any unsigned binary. Parsing the signature blob is
+    /// the only version that cannot assert at all.
     func entitlements(ofAppBundleAt appBundleURL: URL) -> Data? {
-        guard let ldidMain = self.ldidMain else { return nil }
+        guard let executableURL = Self.executableURL(inAppBundleAt: appBundleURL) else {
+            OperationJournalRecorder.shared.note("fakesign", "no executable in \(appBundleURL.lastPathComponent)")
+            return nil
+        }
 
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("altstore-entitlements-\(UUID().uuidString).plist")
+        do {
+            let entitlements = try MachOEntitlements.entitlements(inExecutableAt: executableURL)
+            let detail = entitlements.map { "\($0.count) bytes" } ?? "none embedded"
+            OperationJournalRecorder.shared.note("fakesign", "entitlements: \(detail)")
+            return entitlements
+        } catch {
+            OperationJournalRecorder.shared.note("fakesign", "entitlement read failed: \(error)")
+            return nil
+        }
+    }
 
-        // ldid writes entitlements to stdout, which this app redirects to its stderr log;
-        // temporarily point fd 1 at our file instead.
-        let savedStdout = dup(STDOUT_FILENO)
-        let fd = open(outputURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
-        guard fd >= 0 else { return nil }
+    /// `CFBundleExecutable` from the bundle's Info.plist, with the bundle name as fallback.
+    static func executableURL(inAppBundleAt appBundleURL: URL) -> URL? {
+        var name = appBundleURL.deletingPathExtension().lastPathComponent
+        let infoPlistURL = appBundleURL.appendingPathComponent("Info.plist")
+        if let data = try? Data(contentsOf: infoPlistURL),
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+           let executable = plist["CFBundleExecutable"] as? String,
+           !executable.isEmpty
+        {
+            name = executable
+        }
 
-        dup2(fd, STDOUT_FILENO)
-        let status = (try? self.invoke(ldidMain, arguments: ["ldid", "-e", appBundleURL.path])) ?? -1
-
-        fflush(stdout)
-        dup2(savedStdout, STDOUT_FILENO)
-        close(savedStdout)
-        close(fd)
-
-        defer { try? FileManager.default.removeItem(at: outputURL) }
-
-        guard status == 0, let data = try? Data(contentsOf: outputURL), !data.isEmpty else { return nil }
-        return data
+        let executableURL = appBundleURL.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: executableURL.path) ? executableURL : nil
     }
 
     // MARK: Private
 
+    /// Calls ldid's `main` through `LdidCallGuard` (a C++ `catch` in AltStore/EmbeddedServer/
+    /// LdidCallGuard.cpp). ldid reports every failure by throwing, and an uncaught C++
+    /// exception cannot be caught from Swift: without this it is `std::terminate` → abort().
     private func invoke(_ function: LdidMain, arguments: [String]) throws -> Int32 {
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
         defer { argv.forEach { free($0) } }
         argv.append(nil)
 
-        return argv.withUnsafeMutableBufferPointer { buffer in
-            function(Int32(arguments.count), buffer.baseAddress)
+        var errorBuffer = [CChar](repeating: 0, count: 512)
+        let status = errorBuffer.withUnsafeMutableBufferPointer { errorBuffer in
+            argv.withUnsafeMutableBufferPointer { buffer in
+                ALTLdidInvoke(unsafeBitCast(function, to: UnsafeMutableRawPointer.self),
+                              Int32(arguments.count),
+                              buffer.baseAddress,
+                              errorBuffer.baseAddress,
+                              Int32(errorBuffer.count))
+            }
         }
+
+        if status == ALTLDID_UNAVAILABLE {
+            throw FakesignError.toolUnavailable
+        }
+
+        if status == ALTLDID_CAUGHT_EXCEPTION {
+            let reason = String(cString: errorBuffer)
+            OperationJournalRecorder.shared.note("fakesign", "ldid threw: \(reason)")
+            throw FakesignError.assertionFailed(reason.isEmpty ? "an unknown C++ exception" : reason)
+        }
+
+        return status
     }
 }
