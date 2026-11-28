@@ -196,13 +196,25 @@ final class TrollStoreHelperRunner {
         posix_spawn_file_actions_adddup2(&fileActions, outputFD, STDOUT_FILENO)
         posix_spawn_file_actions_adddup2(&fileActions, outputFD, STDERR_FILENO)
 
+        // The environment is rebuilt from ProcessInfo rather than read from `environ`:
+        // `_NSGetEnviron()` is not exported to Swift on iOS ("cannot find '_NSGetEnviron' in
+        // scope", CI run 46108848268), and posix_spawn must never be handed a NULL envp.
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
-        defer { argv.forEach { free($0) } }
+        var envp: [UnsafeMutablePointer<CChar>?] = ProcessInfo.processInfo.environment.map {
+            strdup("\($0.key)=\($0.value)")
+        }
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
         argv.append(nil)
+        envp.append(nil)
 
         var pid: pid_t = 0
-        let spawnStatus = argv.withUnsafeMutableBufferPointer { buffer in
-            posix_spawn(&pid, path, &fileActions, nil, buffer.baseAddress, _NSGetEnviron().pointee)
+        let spawnStatus = argv.withUnsafeMutableBufferPointer { argvBuffer in
+            envp.withUnsafeMutableBufferPointer { envpBuffer in
+                posix_spawn(&pid, path, &fileActions, nil, argvBuffer.baseAddress, envpBuffer.baseAddress)
+            }
         }
 
         guard spawnStatus == 0 else {
