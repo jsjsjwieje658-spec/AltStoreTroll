@@ -184,9 +184,27 @@ struct EmbeddedServerRequestHandler: RequestHandler {
     func handleEnableUnsignedCodeExecutionRequest(_ request: EnableUnsignedCodeExecutionRequest,
                                                   for connection: Connection,
                                                   completionHandler: @escaping (Result<EnableUnsignedCodeExecutionResponse, Error>) -> Void) {
-        // The embedded server installs already-signed apps only; developer-disk
-        // services stay with AltJIT (same contract as AltDaemonModern).
-        completionHandler(.failure(ALTServerError(.unknownRequest)))
+        // The embedded server installs already-signed apps only: "Enable JIT" needs a
+        // debugserver attach (AltJIT, or AltServer on a computer), which an in-process server
+        // cannot provide. Rejecting is correct; staying silent about *why* is not — log 9
+        // (2026-11-28) recorded three of these as "Unclassified failure" because the error
+        // domain did not match any rule. The journal line plus the
+        // `altserver.jitNotAvailableInProcess` rule now name it, and the LiveContainer case
+        // gets the JIT-Less instructions instead of a dead end.
+        OperationJournalRecorder.shared.note("enableUnsignedCodeExecution",
+                                             "rejected: the embedded server cannot attach a debugger (request from "
+                                             + (request.processName ?? "unknown process") + ")")
+        let error = ALTServerError(.unknownRequest)
+        DiagnosisRecorder.shared.record(error,
+                                        operation: "enableJIT",
+                                        app: nil,
+                                        stageOverride: .installation,
+                                        extraEvidence: [
+                                            DiagnosisEvidence(key: "jit.processName", value: request.processName ?? "unknown"),
+                                            DiagnosisEvidence(key: "jit.processID", value: request.processID.map(String.init) ?? "unknown"),
+                                            DiagnosisEvidence(key: "jit.reason", value: "The embedded server has no debugserver; use JIT-Less mode (LiveContainer) or AltJIT.")
+                                        ])
+        completionHandler(.failure(error))
     }
 
     // MARK: Helpers

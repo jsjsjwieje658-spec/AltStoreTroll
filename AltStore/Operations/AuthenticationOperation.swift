@@ -869,9 +869,19 @@ private extension AuthenticationOperation
         }
     }
     
+    /// The running app's own bundle, loaded at most once per launch.
+    ///
+    /// `ALTApplication(fileURL:)` reads `embedded.mobileprovision` and logs
+    ///    "Error loading provisioning profile from disk: … there is no such file"
+    /// through NSLog when the file is absent — which it is for this fork, because the app was
+    /// installed without an embedded profile. `showRefreshScreenIfNecessary` runs before *every*
+    /// authenticated operation, so log 9 contains the same three lines (app + widget + widget)
+    /// dozens of times and they drown out the real errors. Caching keeps one copy of the noise.
+    private static let runningApplication: ALTApplication? = ALTApplication(fileURL: Bundle.main.bundleURL)
+
     func showRefreshScreenIfNecessary(signer: ALTSigner, session: ALTAppleAPISession, completionHandler: @escaping (Bool) -> Void)
     {
-        guard let application = ALTApplication(fileURL: Bundle.main.bundleURL), let provisioningProfile = application.provisioningProfile else { return completionHandler(false) }
+        guard let application = Self.runningApplication, let provisioningProfile = application.provisioningProfile else { return completionHandler(false) }
         
         // If we're not using the same certificate used to install AltStore, warn user that they need to refresh.
         guard !provisioningProfile.certificates.contains(signer.certificate) else { return completionHandler(false) }

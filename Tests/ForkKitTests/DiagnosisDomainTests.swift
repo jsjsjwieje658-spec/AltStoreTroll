@@ -85,3 +85,39 @@ final class DiagnosisDomainTests: XCTestCase {
                                                                   code: AltSignAppleAPIErrorCode.requiresTwoFactorAuthentication))
     }
 }
+
+/// Round 14 additions.
+///
+/// Log 9 also contained three `AltServer.ServerError 11 "AltServer does not support this
+/// request."` entries (the embedded server's deliberate refusal of "Enable JIT") and one
+/// `AltStore.AppleDeveloperError 3011` from refreshing AltStore itself. Both resolved to
+/// `unknown.fallback` / `appleID.other` before round 14.
+final class Round14DiagnosisRuleTests: XCTestCase {
+
+    func testEnableJITRefusalIsExplainedInsteadOfFallingBack() {
+        let input = FailureInput(domain: "AltServer.ServerError",
+                                 code: 11,
+                                 localizedDescription: "AltServer does not support this request.",
+                                 stage: .installation)
+        let resolution = DiagnosisRules.resolve(input)
+
+        XCTAssertEqual(resolution.ruleID, "altserver.jitNotAvailableInProcess")
+        XCTAssertTrue(resolution.rootCause.remediation.contains { $0.localizedCaseInsensitiveContains("JIT-Less") })
+    }
+
+    func testAltServerDomainSuffixIsAccepted() {
+        XCTAssertTrue(DiagnosisRules.isAltServerErrorDomain("AltServerErrorDomain"))
+        XCTAssertTrue(DiagnosisRules.isAltServerErrorDomain("SideStore.ServerError"))
+        XCTAssertFalse(DiagnosisRules.isAltServerErrorDomain("NSPOSIXErrorDomain"))
+    }
+
+    func testBundleIdentifierUnavailableIsActionable() {
+        let input = FailureInput(domain: AltSignAppleAPIErrorCode.domain,
+                                 code: 3011,
+                                 localizedDescription: "The bundle identifier for this app has already been registered.",
+                                 stage: .authentication)
+        let resolution = DiagnosisRules.resolve(input)
+
+        XCTAssertEqual(resolution.ruleID, "appleID.bundleIdentifierUnavailable")
+    }
+}

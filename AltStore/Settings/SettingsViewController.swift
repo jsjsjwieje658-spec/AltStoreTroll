@@ -16,7 +16,7 @@ import AltStoreCore
 
 extension SettingsViewController
 {
-    fileprivate enum Section: Int, CaseIterable
+    enum Section: Int, CaseIterable
     {
         case signIn
         case account
@@ -29,7 +29,24 @@ extension SettingsViewController
         case support
         case macDirtyCow
         case debug
+        // Round 14. Not a storyboard section: this one is built entirely in code (see
+        // `ForkRow`) and is displayed *first*, above the storyboard's static sections.
+        // The raw values above must keep matching the storyboard's section order, so `fork`
+        // deliberately sits last in the enum and is moved to the front by `sectionOrder`.
+        case fork
     }
+
+    /// Round 14: the four rows that replaced the tall `SettingsReadinessHeaderView` card.
+    enum ForkRow: Int, CaseIterable
+    {
+        case serverStatus
+        case signingAccount
+        case certificates
+        case exportCertificate
+    }
+
+    /// Display order for Settings. `fork` first, everything from the storyboard after it.
+    static let sectionOrder: [Section] = [.fork] + Section.allCases.filter { $0 != .fork }
     
     fileprivate enum AccountRow: Int, CaseIterable
     {
@@ -84,6 +101,9 @@ class SettingsViewController: UITableViewController
     
     private var prototypeHeaderFooterView: SettingsHeaderFooterView!
     
+    /// Round 14: readiness report backing the "Status" row (see `cachedReadinessReport`).
+    var _cachedReadinessReport: ReadinessReport?
+
     private var debugGestureCounter = 0
     private weak var debugGestureTimer: Timer?
     
@@ -116,13 +136,14 @@ class SettingsViewController: UITableViewController
         NotificationCenter.default.addObserver(self, selector: #selector(SettingsViewController.openPatreonSettings(_:)), name: AppDelegate.openPatreonSettingsDeepLinkNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(SettingsViewController.openErrorLog(_:)), name: ToastView.openErrorLogNotification, object: nil)
 
-        // Embedded AltServer status card (see Diagnostics/SettingsReadinessHeaderView.swift).
+        // Round 14: the status card in the table header is gone; these notifications now just
+        // refresh the "Status" row's one-line summary.
         NotificationCenter.default.addObserver(self,
-                                               selector: #selector(SettingsViewController.refreshReadinessHeader),
+                                               selector: #selector(SettingsViewController.refreshStatusRow),
                                                name: EmbeddedServer.stateDidChangeNotification,
                                                object: nil)
         NotificationCenter.default.addObserver(self,
-                                               selector: #selector(SettingsViewController.refreshReadinessHeader),
+                                               selector: #selector(SettingsViewController.refreshStatusRow),
                                                name: DiagnosisRecorder.didRecordReportNotification,
                                                object: nil)
     }
@@ -173,8 +194,6 @@ class SettingsViewController: UITableViewController
         
         self.tableView.contentInset.bottom = 20
 
-        self.installReadinessHeader()
-        
         self.update()
         
         if #available(iOS 15, *)
@@ -384,6 +403,9 @@ private extension SettingsViewController
             
         case .debug:
             settingsHeaderFooterView.primaryLabel.text = NSLocalizedString("DEBUG", comment: "")
+
+        case .fork:
+            settingsHeaderFooterView.primaryLabel.text = NSLocalizedString("STATUS & SIGNING", comment: "")
         }
     }
     
@@ -706,7 +728,8 @@ extension SettingsViewController
 {
     override func numberOfSections(in tableView: UITableView) -> Int
     {
-        var numberOfSections = super.numberOfSections(in: tableView)
+        // +1 for the in-code `fork` section (Status / Apple ID / Certificates / Export).
+        var numberOfSections = super.numberOfSections(in: tableView) + 1
         
         if !UserDefaults.standard.isDebugModeEnabled
         {
@@ -718,11 +741,14 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int
     {
-        let section = Section.allCases[section]
-        switch section
+        // `section` is a *display* index; storyboard sections live one slot lower.
+        let settingsSection = Self.sectionOrder[section]
+        switch settingsSection
         {
-        case _ where isSectionHidden(section): return 0
-            
+        case _ where isSectionHidden(settingsSection): return 0
+
+        case .fork: return ForkRow.allCases.count
+
         #if MARKETPLACE
         case .signIn: return (self.activeAccount == nil) ? 1 : 0
         case .account: return (self.activeAccount == nil) ? 0 : 4
@@ -732,16 +758,24 @@ extension SettingsViewController
         #endif
             
         case .appRefresh: return AppRefreshRow.allCases.count
-        default: return super.tableView(tableView, numberOfRowsInSection: section.rawValue)
+        default: return super.tableView(tableView, numberOfRowsInSection: section - 1)
         }
     }
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
     {
-        let cell = super.tableView(tableView, cellForRowAt: indexPath)
+        let settingsSection = Self.sectionOrder[indexPath.section]
+
+        // Built in code: a static (storyboard) table view cannot host our extra rows.
+        if settingsSection == .fork
+        {
+            return self.forkCell(for: indexPath)
+        }
+
+        let storyboardIndexPath = IndexPath(row: indexPath.row, section: indexPath.section - 1)
+        let cell = super.tableView(tableView, cellForRowAt: storyboardIndexPath)
         
-        let section = Section.allCases[indexPath.section]
-        switch section
+        switch settingsSection
         {
             
         #if MARKETPLACE
@@ -756,10 +790,10 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?
     {
-        let section = Section.allCases[section]
-        switch section
+        let settingsSection = Self.sectionOrder[section]
+        switch settingsSection
         {
-        case _ where isSectionHidden(section): return nil
+        case _ where isSectionHidden(settingsSection): return nil
             
         #if MARKETPLACE
         case .signIn where self.activeAccount != nil: return nil
@@ -769,9 +803,9 @@ extension SettingsViewController
         case .account where self.activeTeam == nil: return nil
         #endif
             
-        case .signIn, .account, .patreon, .display, .appRefresh, .techyThings, .credits, .support, .macDirtyCow, .debug:
+        case .signIn, .account, .fork, .patreon, .display, .appRefresh, .techyThings, .credits, .support, .macDirtyCow, .debug:
             let headerView = tableView.dequeueReusableHeaderFooterView(withIdentifier: "HeaderFooterView") as! SettingsHeaderFooterView
-            self.prepare(headerView, for: section, isHeader: true)
+            self.prepare(headerView, for: settingsSection, isHeader: true)
             return headerView
             
         case .instructions: return nil
@@ -780,10 +814,10 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView?
     {
-        let section = Section.allCases[section]
-        switch section
+        let settingsSection = Self.sectionOrder[section]
+        switch settingsSection
         {
-        case _ where isSectionHidden(section): return nil
+        case _ where isSectionHidden(settingsSection): return nil
             
         #if MARKETPLACE
         case .signIn where self.activeAccount != nil: return nil
@@ -793,18 +827,21 @@ extension SettingsViewController
             
         case .signIn, .patreon, .display, .appRefresh, .techyThings, .macDirtyCow:
             let footerView = tableView.dequeueReusableHeaderFooterView(withIdentifier: "HeaderFooterView") as! SettingsHeaderFooterView
-            self.prepare(footerView, for: section, isHeader: false)
+            self.prepare(footerView, for: settingsSection, isHeader: false)
             return footerView
             
-        case .account, .credits, .support, .debug, .instructions: return nil
+        case .fork, .account, .credits, .support, .debug, .instructions: return nil
         }
     }
     
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat
     {
-        let section = Section.allCases[indexPath.section]
-        switch section
+        let settingsSection = Self.sectionOrder[indexPath.section]
+        switch settingsSection
         {
+        case .fork:
+            return UITableView.automaticDimension
+
         case .account:
             let row = AccountRow.allCases[indexPath.row]
             switch row
@@ -820,15 +857,15 @@ extension SettingsViewController
         default: break
         }
         
-        return super.tableView(tableView, heightForRowAt: indexPath)
+        return super.tableView(tableView, heightForRowAt: IndexPath(row: indexPath.row, section: indexPath.section - 1))
     }
 
     override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat
     {
-        let section = Section.allCases[section]
-        switch section
+        let settingsSection = Self.sectionOrder[section]
+        switch settingsSection
         {
-        case _ where isSectionHidden(section): return 1.0
+        case _ where isSectionHidden(settingsSection): return 1.0
             
         #if MARKETPLACE
         case .signIn where self.activeAccount != nil: return 1.0
@@ -838,8 +875,8 @@ extension SettingsViewController
         case .account where self.activeTeam == nil: return 1.0
         #endif
             
-        case .signIn, .account, .patreon, .display, .appRefresh, .techyThings, .credits, .support, .macDirtyCow, .debug:
-            let height = self.preferredHeight(for: self.prototypeHeaderFooterView, in: section, isHeader: true)
+        case .signIn, .account, .fork, .patreon, .display, .appRefresh, .techyThings, .credits, .support, .macDirtyCow, .debug:
+            let height = self.preferredHeight(for: self.prototypeHeaderFooterView, in: settingsSection, isHeader: true)
             return height
             
         case .instructions: return 0.0
@@ -848,10 +885,12 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat
     {
-        let section = Section.allCases[section]
-        switch section
+        let settingsSection = Self.sectionOrder[section]
+        switch settingsSection
         {
-        case _ where isSectionHidden(section): return 1.0
+        case _ where isSectionHidden(settingsSection): return 1.0
+
+        case .fork: return 0.0
         
         #if MARKETPLACE
         case .signIn where self.activeAccount != nil: return 1.0
@@ -862,7 +901,7 @@ extension SettingsViewController
         #endif
             
         case .signIn, .patreon, .display, .appRefresh, .techyThings, .macDirtyCow:
-            let height = self.preferredHeight(for: self.prototypeHeaderFooterView, in: section, isHeader: false)
+            let height = self.preferredHeight(for: self.prototypeHeaderFooterView, in: settingsSection, isHeader: false)
             return height
             
         case .account, .credits, .support, .debug, .instructions: return 0.0
@@ -874,8 +913,15 @@ extension SettingsViewController
 {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
     {
-        let section = Section.allCases[indexPath.section]
-        switch section
+        let settingsSection = Self.sectionOrder[indexPath.section]
+
+        if settingsSection == .fork
+        {
+            self.perform(forkRow: ForkRow.allCases[indexPath.row])
+            return
+        }
+
+        switch settingsSection
         {
         case .signIn: 
             self.signIn()
@@ -1031,60 +1077,138 @@ extension SettingsViewController: INUIAddVoiceShortcutViewControllerDelegate
 }
 
 
-// MARK: - Embedded server readiness card
+// MARK: - Fork rows (Status · Apple ID · Certificates · Export for LiveContainer)
 
-private extension SettingsViewController
+extension SettingsViewController
 {
-    var readinessHeaderView: SettingsReadinessHeaderView? {
-        return self.tableView.tableHeaderView as? SettingsReadinessHeaderView
+    /// Readiness is cheap (file-system probes only) but not free, and it runs on the main
+    /// thread from a table-view data source, so cache it for the lifetime of one reload.
+    var cachedReadinessReport: ReadinessReport {
+        if let report = self._cachedReadinessReport { return report }
+        let report = ReadinessEngine().evaluate(AppReadinessEnvironment.make())
+        self._cachedReadinessReport = report
+        return report
     }
 
-    /// Adds the "can this AltStore install apps right now?" card at the top of Settings.
-    /// Done in code (not the storyboard) so the settings scene keeps working unchanged.
-    func installReadinessHeader()
+    func forkCell(for indexPath: IndexPath) -> UITableViewCell
     {
-        guard self.readinessHeaderView == nil else {
-            self.refreshReadinessHeader()
-            return
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.textLabel?.font = UIFont.preferredFont(forTextStyle: .body)
+        cell.textLabel?.adjustsFontForContentSizeCategory = true
+        cell.detailTextLabel?.font = UIFont.preferredFont(forTextStyle: .footnote)
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.numberOfLines = 2
+        cell.accessoryType = .disclosureIndicator
+
+        let row = ForkRow.allCases[indexPath.row]
+        switch row
+        {
+        case .serverStatus:
+            let report = self.cachedReadinessReport
+            cell.textLabel?.text = NSLocalizedString("Status", comment: "")
+            cell.imageView?.image = UIImage(systemName: Self.symbol(for: report.overall))
+            cell.imageView?.tintColor = Self.color(for: report.overall)
+            cell.detailTextLabel?.text = report.headline
+
+        case .signingAccount:
+            let snapshot = SigningAccountSnapshotStore().load()
+            cell.textLabel?.text = NSLocalizedString("Apple ID", comment: "")
+            cell.imageView?.image = UIImage(systemName: "person.crop.circle")
+            cell.detailTextLabel?.text = snapshot?.settingsRowDetail(now: Date())
+                ?? NSLocalizedString("App IDs, certificates, devices and expiry dates", comment: "")
+
+        case .certificates:
+            let snapshot = SigningAccountSnapshotStore().load()
+            cell.textLabel?.text = NSLocalizedString("Certificates", comment: "")
+            cell.imageView?.image = UIImage(systemName: "checkmark.seal")
+            if let snapshot
+            {
+                cell.detailTextLabel?.text = String(format: NSLocalizedString("%d of %d certificates used — tap to view or revoke", comment: ""),
+                                                    snapshot.certificates.count,
+                                                    SigningAccountSnapshot.freeCertificateLimit)
+            }
+            else
+            {
+                cell.detailTextLabel?.text = NSLocalizedString("View and revoke the certificates registered for this Apple ID", comment: "")
+            }
+
+        case .exportCertificate:
+            cell.textLabel?.text = NSLocalizedString("Export Signing Certificate…", comment: "")
+            cell.imageView?.image = UIImage(systemName: "square.and.arrow.up")
+            cell.detailTextLabel?.text = NSLocalizedString("Hand the current certificate to LiveContainer so it can install apps in JIT-Less mode", comment: "")
         }
 
-        let headerView = SettingsReadinessHeaderView(frame: CGRect(x: 0, y: 0, width: self.tableView.bounds.width, height: 88))
-        self.tableView.tableHeaderView = headerView
-        self.refreshReadinessHeader()
+        return cell
     }
 
-    @objc func refreshReadinessHeader()
+    func perform(forkRow row: ForkRow)
     {
-        // CRASH FIX (2026-11-28). This runs as a NotificationCenter observer, i.e. on the
-        // thread that posted — `EmbeddedServer.stop()` posts from a background queue. The
-        // body mutates the table header and the layout engine, which raises
-        // NSInternalInconsistencyException ("Modifications to the layout engine must not be
-        // performed from a background thread") and terminates the app. That exception is
-        // invisible to Swift and killed AltStore during every install/refresh.
-        guard !MainThread.deferToMainIfNeeded({ [weak self] in self?.refreshReadinessHeader() }) else { return }
+        defer {
+            if let selectedIndexPath = self.tableView.indexPathForSelectedRow
+            {
+                self.tableView.deselectRow(at: selectedIndexPath, animated: true)
+            }
+        }
 
-        guard let headerView = self.readinessHeaderView else { return }
+        switch row
+        {
+        case .serverStatus:
+            let statusViewController = EmbeddedServerStatusViewController(style: .insetGrouped)
+            self.navigationController?.pushViewController(statusViewController, animated: true)
 
-        let report = ReadinessEngine().evaluate(AppReadinessEnvironment.make())
-        headerView.update(with: report)
-        self.layoutReadinessHeader()
+        case .signingAccount:
+            let viewController = SigningAccountViewController(mode: .account)
+            self.navigationController?.pushViewController(viewController, animated: true)
+
+        case .certificates:
+            let viewController = SigningAccountViewController(mode: .certificates)
+            self.navigationController?.pushViewController(viewController, animated: true)
+
+        case .exportCertificate:
+            self.exportSigningCertificateForLiveContainer()
+        }
     }
 
-    func layoutReadinessHeader()
+    @objc func refreshStatusRow()
     {
-        guard let headerView = self.readinessHeaderView else { return }
+        // Same main-thread hazard as the old header refresh: `EmbeddedServer.stop()` posts
+        // `stateDidChangeNotification` from a background queue and reloading rows from there
+        // raises NSInternalInconsistencyException inside UIKit.
+        guard !MainThread.deferToMainIfNeeded({ [weak self] in self?.refreshStatusRow() }) else { return }
 
-        let width = self.tableView.bounds.width
-        guard width > 0 else { return }
+        self._cachedReadinessReport = nil
 
-        let height = headerView.fittingHeight(forWidth: width)
-        guard abs(headerView.frame.height - height) > 0.5 else { return }
+        guard let forkSection = Self.sectionOrder.firstIndex(of: .fork) else { return }
+        guard forkSection < self.tableView.numberOfSections else { return }
+        self.tableView.reloadRows(at: [IndexPath(row: ForkRow.serverStatus.rawValue, section: forkSection)],
+                                  with: .none)
+    }
 
-        var frame = headerView.frame
-        frame.size.height = height
-        headerView.frame = frame
+    @discardableResult
+    func exportSigningCertificateForLiveContainer() -> Bool
+    {
+        SigningCertificateExporter.present(from: self)
+    }
 
-        // Re-assigning is the supported way to make UITableView pick up a new header height.
-        self.tableView.tableHeaderView = headerView
+    static func symbol(for status: ReadinessStatus) -> String
+    {
+        switch status
+        {
+        case .ready: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .blocked: return "xmark.octagon.fill"
+        case .unknown: return "questionmark.circle.fill"
+        }
+    }
+
+    static func color(for status: ReadinessStatus) -> UIColor
+    {
+        switch status
+        {
+        case .ready: return .systemGreen
+        case .warning: return .systemOrange
+        case .blocked: return .systemRed
+        case .unknown: return .systemGray
+        }
     }
 }

@@ -175,7 +175,8 @@ final class ReadinessEngineTests: XCTestCase {
         // Round 13: the directory is not required for an install, so the probe error is
         // surfaced as information (ready), never as a blocker.
         XCTAssertEqual(item?.status, .ready)
-        XCTAssertTrue(item?.detail.contains("permission") == true)
+        // Round 14: the probe error no longer leaks into the sentence users read.
+        XCTAssertFalse(item?.detail.contains("Probe") == true)
         XCTAssertTrue(item?.detail.contains("embedded.mobileprovision") == true)
     }
 
@@ -201,8 +202,9 @@ final class ReadinessEngineTests: XCTestCase {
 
         let item = self.engine.evaluate(environment).items.first { $0.id == "install.profiles-directory" }
         XCTAssertEqual(item?.status, .ready)
-        XCTAssertTrue(item?.detail.contains("uid mobile") == true)
-        XCTAssertTrue(item?.detail.contains("AllowInstallLocalProvisioned") == true)
+        XCTAssertTrue(item?.detail.contains("/var/MobileDevice/ProvisioningProfiles") == true)
+        let detail = item?.detail ?? ""
+        XCTAssertTrue(detail.contains("Not needed") || detail.contains("not needed"))
     }
 
     func testServerCategorySortsFirst() {

@@ -580,6 +580,10 @@
 		F0F7676CDF4DEB6B2E083183 /* TrollStoreHelperPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */; };
 		F08C334DCBFD34290B9429A4 /* IPAZipIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A5D620194FED46C6DD7BA7 /* IPAZipIndex.swift */; };
 		F0C3E2D189FEEE20885EA251 /* InstallStrategyPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09CC6FC8673360E75B8F869 /* InstallStrategyPlan.swift */; };
+		F00E02FBCBD155EA340B3396 /* LiveContainerInterop.swift in Sources */ = {isa = PBXBuildFile; fileRef = F073C3A28B0EBCFB51B6223F /* LiveContainerInterop.swift */; };
+		F005ACE201005EF566723D3D /* SigningAccountSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F0E92B55732DCF76FB4C2E /* SigningAccountSnapshot.swift */; };
+		F03AA7A583AB61C9B64ACDDE /* SigningAccountViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */; };
+		F0DC2099817F166B0F4D7D55 /* SigningCertificateExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1337,6 +1341,10 @@
 		F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreHelperPlan.swift; path = AltStore/ForkKit/Support/TrollStoreHelperPlan.swift; sourceTree = SOURCE_ROOT; };
 		F0A5D620194FED46C6DD7BA7 /* IPAZipIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IPAZipIndex.swift; path = AltStore/ForkKit/Support/IPAZipIndex.swift; sourceTree = SOURCE_ROOT; };
 		F09CC6FC8673360E75B8F869 /* InstallStrategyPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InstallStrategyPlan.swift; path = AltStore/ForkKit/Support/InstallStrategyPlan.swift; sourceTree = SOURCE_ROOT; };
+		F073C3A28B0EBCFB51B6223F /* LiveContainerInterop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LiveContainerInterop.swift; path = AltStore/ForkKit/Support/LiveContainerInterop.swift; sourceTree = SOURCE_ROOT; };
+		F0F0E92B55732DCF76FB4C2E /* SigningAccountSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningAccountSnapshot.swift; path = AltStore/ForkKit/Support/SigningAccountSnapshot.swift; sourceTree = SOURCE_ROOT; };
+		F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningAccountViewController.swift; path = AltStore/Settings/SigningAccountViewController.swift; sourceTree = SOURCE_ROOT; };
+		F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningCertificateExporter.swift; path = AltStore/Settings/SigningCertificateExporter.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1498,16 +1506,21 @@
 				F060FB0B69737EA948140A9E /* DeviceRegistration.swift */,
 				F08745CF40260CE838D7BF22 /* DeviceUDID.swift */,
 				F0291DAB1B16237F465F65E0 /* FakesignPlan.swift */,
+				F073C3A28B0EBCFB51B6223F /* LiveContainerInterop.swift */,
 				F0344BFC821B2DD39DD773A9 /* MachOEntitlements.swift */,
+				F0F0E92B55732DCF76FB4C2E /* SigningAccountSnapshot.swift */,
 				F02FDF1C5AAA25C3346DACFF /* SigningContextReport.swift */,
 				F038B99CC815209E15D8E40B /* MainThread.swift */,
 				F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */,
 				F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */,
+				F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */,
+				F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3621,6 +3634,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F00E02FBCBD155EA340B3396 /* LiveContainerInterop.swift in Sources */,
+				F005ACE201005EF566723D3D /* SigningAccountSnapshot.swift in Sources */,
+				F03AA7A583AB61C9B64ACDDE /* SigningAccountViewController.swift in Sources */,
+				F0DC2099817F166B0F4D7D55 /* SigningCertificateExporter.swift in Sources */,
 				F08C334DCBFD34290B9429A4 /* IPAZipIndex.swift in Sources */,
 				F0C3E2D189FEEE20885EA251 /* InstallStrategyPlan.swift in Sources */,
 				F0F912EF55035D9FAA8E785E /* TrollStoreHelperRunner.swift in Sources */,

@@ -42,7 +42,20 @@ public struct DiagnosisResolution: Equatable, Sendable {
 public enum DiagnosisRules {
     // MARK: Domains
 
+    /// Log 9 (2026-11-28) proved these constants were wrong: every server failure arrives in
+    /// `AltServer.ServerError` (the domain is derived from the Swift type name by
+    /// `ALTErrorCode.errorDomain`), so `guard input.domain == "AltServerErrorDomain"` never
+    /// matched and all of them — including the JIT "does not support this request" — were
+    /// reported as "Unclassified failure". Both spellings are accepted now.
     public static let altServerErrorDomain = "AltServerErrorDomain"
+    public static let altServerErrorDomains: Set<String> = [
+        "AltServerErrorDomain", "AltStore.ServerError", "AltServer.ServerError", "SideStore.ServerError"
+    ]
+
+    /// True for any AltServer/SideStore server-error domain, current or legacy.
+    public static func isAltServerErrorDomain(_ value: String) -> Bool {
+        self.altServerErrorDomains.contains(value) || value.hasSuffix(".ServerError")
+    }
     public static let altServerInstallationErrorDomain = "AltServerInstallationErrorDomain"
     public static let altServerConnectionErrorDomain = "AltServerConnectionErrorDomain"
     public static let cocoaErrorDomain = "NSCocoaErrorDomain"
@@ -221,7 +234,7 @@ public enum DiagnosisRules {
     // MARK: AltServerError
 
     private static func resolveAltServerError(_ input: FailureInput) -> DiagnosisResolution? {
-        guard input.domain == altServerErrorDomain else { return nil }
+        guard self.isAltServerErrorDomain(input.domain) else { return nil }
 
         // -1 (underlyingError) is a wrapper: diagnose the wrapped error instead.
         if input.code == -1, let underlying = input.underlyingErrors.first {
@@ -361,17 +374,23 @@ public enum DiagnosisRules {
                 stage: .environment
             ))
 
-        case 11: // unknownRequest
-            return DiagnosisResolution(ruleID: "altserver.unknownRequest", rootCause: cause(
-                id: "altserver.unknownRequest",
-                title: "The server does not implement this request",
-                explanation: "The embedded server intentionally does not implement this operation (for example JIT / developer-disk requests, which belong to AltJIT).",
+        case 11: // unknownRequest — on device this is always "Enable JIT"
+            // `EmbeddedServerRequestHandler.handleEnableUnsignedCodeExecutionRequest` answers
+            // `.unknownRequest` on purpose: attaching a debugger to another process needs a
+            // debugserver/developer-disk connection that only AltJIT or a computer's AltServer
+            // can provide, and that is what "AltServer does not support this request." means
+            // (log 9, 2026-11-28, apps LiveContainer and Horizon).
+            return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
+                id: "altserver.jitNotAvailableInProcess",
+                title: "Enabling JIT is not possible from inside AltStore (AltServer would have to attach a debugger)",
+                explanation: "\"Enable JIT\" asks the server to attach to the app's process and mark its memory executable. That is a debugserver operation: AltStore uses it through AltServer over USB/Wi-Fi, or through AltJIT on the same device — the embedded AltServer in this fork deliberately does not implement it, so the request is rejected before anything is attempted. The app itself is unaffected: it was installed correctly, it simply runs without JIT.",
                 remediation: [
-                    "Enable JIT through AltJIT if that is what you were trying to do.",
-                    "Otherwise export the diagnosis report; an unimplemented request is a bug in the fork."
+                    "Apps run without JIT in almost all cases; JIT only matters for emulators and JavaScript engines that were not built with an interpreter fallback.",
+                    "For LiveContainer: do not use \"Enable JIT\" — use JIT-Less mode instead. Settings → Export signing certificate, import it in LiveContainer, then run LiveContainer → Settings → JIT-Less Mode Diagnose → Test.",
+                    "If a specific app really needs JIT, run AltJIT (or AltServer on a computer) — the on-device server in this fork cannot provide it."
                 ],
                 severity: .warning,
-                stage: .transport
+                stage: .installation
             ))
 
         case 12: // unknownResponse
@@ -962,6 +981,28 @@ public enum DiagnosisRules {
                 ],
                 severity: .error,
                 stage: .anisette
+            ))
+
+        case codes.bundleIdentifierUnavailable:
+            // Log 9 (2026-11-28): refreshing AltStore itself failed with
+            //   AltStore.AppleDeveloperError 3011 "The bundle identifier for this app has
+            //   already been registered."
+            // Apple still holds the App ID, but its App ID listing for the team did not return
+            // it, so `FetchProvisioningProfilesOperation.registerAppID` tried to create it again.
+            // The operation now re-fetches once before failing; this rule explains what to do
+            // when even that misses.
+            return DiagnosisResolution(ruleID: "appleID.bundleIdentifierUnavailable", rootCause: cause(
+                id: "appleID.bundleIdentifierUnavailable",
+                title: "Apple still has this App ID but does not list it for your team (3011)",
+                explanation: "Apple refuses to create the App ID because one with this bundle identifier already exists, yet the App ID listing that AltStore fetched did not contain it. Two situations produce that: the identifier belongs to a *different* team (for example SideStore/AltStore was set up once with another Apple ID), or Apple keeps an expired App ID of your team out of the listing until it is deleted. Either way the App ID cannot be created again and cannot be fetched either, so refresh of that app fails at signing.",
+                remediation: [
+                    "Sign out and sign back in with the same Apple ID, then retry: the App ID list is re-fetched with a fresh session and a vanished App ID often reappears.",
+                    "If it still fails for AltStore itself (com.rileytestut.AltStore), reinstall AltStore once through AltServer on a computer: the fresh install registers a new App ID and self-refresh works again.",
+                    "On a paid team, delete the stale identifier at developer.apple.com → Identifiers, then retry; free teams cannot manage identifiers, so reinstalling is the only fix there.",
+                    "Export the Diagnosis Log: install.attempts / the operations list show which bundle identifier was being registered."
+                ],
+                severity: .error,
+                stage: .provisioningProfile
             ))
 
         case codes.incorrectCredentials:

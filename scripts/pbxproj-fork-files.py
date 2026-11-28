@@ -80,11 +80,15 @@ SOURCES = [
     "AltStore/ForkKit/Support/DeviceRegistration.swift",
     "AltStore/ForkKit/Support/DeviceUDID.swift",
     "AltStore/ForkKit/Support/FakesignPlan.swift",
+    "AltStore/ForkKit/Support/LiveContainerInterop.swift",
     "AltStore/ForkKit/Support/MachOEntitlements.swift",
+    "AltStore/ForkKit/Support/SigningAccountSnapshot.swift",
     "AltStore/ForkKit/Support/SigningContextReport.swift",
     "AltStore/ForkKit/Support/MainThread.swift",
     "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",
     "AltStore/ForkKit/Support/TrollStoreHelperPlan.swift",
+    "AltStore/Settings/SigningAccountViewController.swift",
+    "AltStore/Settings/SigningCertificateExporter.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
 ]
 

@@ -170,18 +170,16 @@ public struct ReadinessEngine: Sendable {
         }
 
         if !environment.profilesDirectoryWritable {
-            // Round 13: this directory is *never* a precondition for an install. installd
-            // installs the profile that travels inside the bundle
-            // (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`) when the install
-            // carries AllowInstallLocalProvisioned, so an unwritable /var/MobileDevice (root's,
-            // uid mobile here) only means free-account profile *cleanup* cannot happen here.
-            // Reporting it as a blocker sent two rounds of diagnosis in the wrong direction.
-            let reason = environment.profilesDirectoryProbeError.map { " Probe: \($0)" } ?? ""
+            // Round 14: the previous wording was a 6-line paragraph of POSIX detail that users
+            // read as an error ("is root-owned and not writable … Probe: NSPOSIXErrorDomain
+            // Code=1"). It is neither an error nor actionable: installd installs the profile that
+            // travels inside the bundle. The item is now one sentence, and the probe error moved
+            // to evidence, not the summary line.
             items.append(ReadinessItem(id: "install.profiles-directory",
                                        title: "Provisioning profile directory",
                                        category: .installation,
                                        status: .ready,
-                                       detail: "\(environment.profilesDirectoryPath) is root-owned and not writable by this app (uid mobile). Not required for installs: AltSign embeds the profile in the bundle (embedded.mobileprovision) and installd installs it from there when the install carries AllowInstallLocalProvisioned. The directory only matters for AltDaemon-style cleanup of free-account profiles.\(reason)",
+                                       detail: "Not needed: each app carries its own profile (embedded.mobileprovision) and installd installs it during the install. AltStore only cannot write the system-wide copy at \(environment.profilesDirectoryPath), which affects profile cleanup for free accounts, not installs.",
                                        remediation: []))
         } else {
             items.append(ReadinessItem(id: "install.profiles-directory",

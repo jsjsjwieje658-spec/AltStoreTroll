@@ -293,6 +293,9 @@ extension FetchProvisioningProfilesOperation
                                 
                                 Logger.sideload.notice("Registered new App ID \(appID.bundleIdentifier, privacy: .public)")
                                 
+                                OperationJournalRecorder.shared.note("FetchProvisioningProfiles",
+                                                                     "registered app ID " + appID.bundleIdentifier
+                                                                     + " for " + application.name)
                                 completionHandler(.success(appID))
                             }
                             catch ALTAppleAPIError.maximumAppIDLimitReached
@@ -305,6 +308,20 @@ extension FetchProvisioningProfilesOperation
                                 {
                                     throw ALTAppleAPIError(.maximumAppIDLimitReached)
                                 }
+                            }
+                            catch ALTAppleAPIError.bundleIdentifierUnavailable
+                            {
+                                // 3011 "The bundle identifier for this app has already been
+                                // registered." — Apple has the App ID, the listing above did not
+                                // return it. Re-fetch once with the same session before giving up:
+                                // on device (log 9, 2026-11-28) this is what made AltStore's own
+                                // self-refresh fail forever, because the code went straight to
+                                // `.failure`.
+                                self.resolveAppIDRegisteredButNotListed(application: application,
+                                                                        bundleIdentifier: bundleIdentifier,
+                                                                        team: team,
+                                                                        session: session,
+                                                                        completionHandler: completionHandler)
                             }
                         }
                         catch
@@ -321,6 +338,38 @@ extension FetchProvisioningProfilesOperation
         }
     }
     
+    /// Second chance after Apple answers 3011 (`bundleIdentifierUnavailable`).
+    ///
+    /// Apple refuses to create the App ID, so it exists; the listing that
+    /// `registerAppID` fetched simply did not include it — a session cache issue, or the
+    /// identifier belongs to another team / is filtered out while expired. Re-fetching with the
+    /// same session recovers the common case (`SideStore`/`AltStore` set up twice with two Apple
+    /// IDs, stale listing after a revoke). If the identifier is still absent the operation fails
+    /// with a message that names the identifier, so the report says which one it was.
+    func resolveAppIDRegisteredButNotListed(application: ALTApplication,
+                                            bundleIdentifier: String,
+                                            team: ALTTeam,
+                                            session: ALTAppleAPISession,
+                                            completionHandler: @escaping (Result<ALTAppID, Error>) -> Void)
+    {
+        OperationJournalRecorder.shared.note("FetchProvisioningProfiles",
+                                             "3011 for " + bundleIdentifier + " — re-fetching App IDs once")
+
+        ALTAppleAPI.shared.fetchAppIDs(for: team, session: session) { (appIDs, error) in
+            if let appIDs = try? Result(appIDs, error).get(),
+               let appID = appIDs.first(where: { $0.bundleIdentifier.lowercased() == bundleIdentifier.lowercased() })
+            {
+                OperationJournalRecorder.shared.note("FetchProvisioningProfiles",
+                                                     "3011 resolved: App ID " + appID.bundleIdentifier + " was listed after re-fetch")
+                completionHandler(.success(appID))
+                return
+            }
+
+            completionHandler(.failure(OperationError.bundleIdentifierRegisteredButNotListed(appName: application.name,
+                                                                                             bundleIdentifier: bundleIdentifier)))
+        }
+    }
+
     func updateFeatures(for appID: ALTAppID, app: ALTApplication, team: ALTTeam, session: ALTAppleAPISession, completionHandler: @escaping (Result<ALTAppID, Error>) -> Void)
     {
         var entitlements = app.entitlements

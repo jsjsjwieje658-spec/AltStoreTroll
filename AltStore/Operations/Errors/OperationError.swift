@@ -32,6 +32,11 @@ extension OperationError
         case missingAppGroup = 1012
         case forbidden = 1013
         case sourceNotAdded = 1014
+        // Apple answered 3011 (the App ID exists) but its listing did not contain it, even
+        // after one re-fetch. Round 14, log.zip-9: this is what made AltStore's own
+        // self-refresh fail silently in `Finished refreshing with results: [… already been
+        // registered]`.
+        case bundleIdentifierRegisteredButNotListed = 1015
         
         /* Connection */
         case serverNotFound = 1200
@@ -76,6 +81,10 @@ extension OperationError
         OperationError(code: .maximumAppIDLimitReached, appName: appName, requiredAppIDs: requiredAppIDs, availableAppIDs: availableAppIDs, expirationDate: expirationDate)
     }
     
+    static func bundleIdentifierRegisteredButNotListed(appName: String, bundleIdentifier: String) -> OperationError {
+        OperationError(code: .bundleIdentifierRegisteredButNotListed, appName: appName, bundleIdentifier: bundleIdentifier)
+    }
+
     static func forbidden(failureReason: String? = nil, file: String = #fileID, line: UInt = #line) -> OperationError {
         OperationError(code: .forbidden, failureReason: failureReason, sourceFile: file, sourceLine: line)
     }
@@ -106,6 +115,9 @@ struct OperationError: ALTLocalizedError
     
     @UserInfoValue
     var appName: String?
+
+    @UserInfoValue
+    var bundleIdentifier: String?
     
     @UserInfoValue
     var sourceName: String?
@@ -155,6 +167,10 @@ struct OperationError: ALTLocalizedError
             guard let failureReason = self._failureReason else { return NSLocalizedString("The operation is forbidden.", comment: "") }
             return failureReason
             
+        case .bundleIdentifierRegisteredButNotListed:
+            let bundleIdentifier = self.bundleIdentifier ?? NSLocalizedString("the bundle identifier", comment: "")
+            return String(format: NSLocalizedString("Apple already has the App ID “%@” but did not return it in the App ID list, so it could not be created again.", comment: ""), bundleIdentifier)
+
         case .sourceNotAdded:
             let sourceName = self.sourceName.map { String(format: NSLocalizedString("The source “%@”", comment: ""), $0) } ?? NSLocalizedString("The source", comment: "")
             return String(format: NSLocalizedString("%@ is not added to AltStore.", comment: ""), sourceName)
