@@ -1,0 +1,110 @@
+# Crash triage: when the app disappears with no error
+
+This is the guide for the failure mode that has no error to show: install or refresh
+happens, the app vanishes, Diagnosis is empty, and there is nothing in the log except
+`Embedded server started`.
+
+That combination means the **process** died — not that an operation failed. An operation
+failure always travels back through `Result`/`Error` and lands in Diagnosis, because every
+step in the pipeline reports there. Nothing reached that point, so the app was killed
+from inside a step.
+
+Three things can kill the process that way, and all three are now instrumented:
+
+| Cause | How it kills | What it looks like |
+| --- | --- | --- |
+| `exit(-1)` in C code | ldid (`_assert`, `_syscall`) calls `exit(-1)`; libc runs `atexit`+stdio flush, then the process is gone | No signal, no crash report, stderr message only |
+| Objective-C exception | `NSException` unwinds through Swift frames → `std::terminate`/`abort` | SIGABRT, crash report exists |
+| jetsam (out of memory) | Kernel kills the app | SIGKILL, no app-level trace, memory high |
+
+## 1. The operation journal
+
+`AltStore/ForkKit/Diagnostics/OperationJournal.swift` (logic, unit tested on Linux) and
+`AltStore/Diagnostics/OperationJournalRecorder.swift` (I/O, signal handler) write one JSON
+line per step and **`fsync` every line**, so the last line survives a hard kill.
+
+```
+{"kind":"begin","phase":"ResignApp","timestamp":1764200000,"residentBytes":154000000}
+{"kind":"begin","phase":"unzip","timestamp":1764200001,"residentBytes":156000000}
+{"kind":"end","phase":"unzip","timestamp":1764200004}
+{"kind":"begin","phase":"sign","timestamp":1764200004,"residentBytes":188000000}
+```
+
+* Every `Operation` subclass is journaled automatically from `Operation.main()` /
+  `Operation.finish()`; the phase name is the class name minus `Operation`
+  (`ResignApp`, `InstallApp`, `DownloadApp`, …). No call site needs to remember.
+* Sub-steps are journaled explicitly where one operation does several dangerously
+  different things: `unzip`, `sign` (ldid runs in process here), `zip`, `copy-ipa`,
+  `hash`, `install`, `uninstall`, `profiles-write`.
+* On the next launch, `recoverPreviousSession()` reads the journal and a `begin` without
+  its matching `end` **is** the step the app died in. It becomes a `critical` diagnosis
+  report with `ruleID = crash.unfinishedPhase`, the phase, the resident memory at that
+  moment, how long the step ran, and the tail of captured stderr.
+
+Phases nest as a stack, so the innermost open phase wins: dying inside `sign` inside
+`ResignApp` reports `sign`.
+
+### Reading the report
+
+The report summary names the step, for example:
+
+> App was killed during the "sign" step (no error was reported, so this was exit() or jetsam).
+
+A `resident` figure near the device's jetsam limit plus no signal means memory. A signal
+(`journal.diedFromSignal = yes`) means an exception or a Swift trap. Neither, with a
+normal memory figure, points at `exit()` from C code — i.e. ldid.
+
+## 2. stderr capture
+
+ldid reports *why* it rejects a Mach-O with `fprintf(stderr, …)` and then exits. On a
+device, stderr is `/dev/null`, so that reason was previously lost forever. At launch the
+recorder redirects `stderr`/`stdout` to
+`Library/Diagnosis/stderr.log` (rotated at 256 KB), and the crash report includes its last
+20 lines as `stderr.tail` evidence.
+
+If the phase is `sign` and `stderr.tail` starts with
+
+```
+style: invalid
+```
+
+or contains `Unknown load command`, the IPA being signed is the problem, not the pipeline.
+
+## 3. Crash reports
+
+The signal handler writes the journal line with `write(2)` only (async-signal-safe), then
+re-raises the signal with `SIG_DFL` so iOS still writes a normal crash report. To find it:
+
+**Settings → Privacy & Security → Analytics & Data → Analytics Data →** scroll to
+`AltStore-2026-…` (or `JetsamEvent-…` if iOS killed it for memory).
+
+* `AltStore-…` = the app raised a signal (exception, trap, abort).
+* `JetsamEvent-…` = out of memory; look at `reason` and `memoryStatus`.
+* Neither file = the process called `exit()` (ldid) or was killed by the watchdog. That is
+  the one case where the journal is the *only* evidence, which is why it exists.
+
+## 4. What changed for each suspected cause
+
+| Suspect | Before | Now |
+| --- | --- | --- |
+| ldid `exit(-1)` | invisible | `sign` phase + `stderr.tail` with ldid's reason |
+| OOM from `Data(contentsOf: ipaURL)` in `VerifyAppOperation` | whole IPA in one allocation | `hash` phase streams SHA-256 in 4 MB chunks (`sha256Hex(of:)`) |
+| `try! NWListener` in `ServerManager` | app killed at launch | throws → diagnosis report, app keeps running |
+| `precondition` in `LoopbackChannel.read` | app killed by a malformed frame | `ChannelError.invalidFrame` |
+| `NSClassFromString("LSApplicationWorkspace")!` | app killed in the install queue | guarded lookup → diagnosis report |
+| `installApplication:withOptions:error:` raising `NSException` | app killed before the `catch` ran | `ALTPerformGuardedBOOL` (bridging header) → diagnosis report |
+| `NSFileCoordinator` raising `NSException` while writing profiles | app killed mid-refresh | `ALTPerformGuarded` → diagnosis report |
+
+## 5. If a phase is still not enough
+
+The journal names the step; to get the exact line, attach to the device with Xcode or use
+the console streaming around the install:
+
+```
+log stream --predicate 'process == "AltStore"' --level debug
+```
+
+With the journal saying `sign`, the next question is always the same: does ldid reject the
+specific Mach-O? Extract the app bundle that `ResignApp` was working on and run the same
+`ldid` from the repo over it on a Mac: if it fails there too, the IPA is the problem and
+the fallback is the fakesign + TrollStore-entitlements path (see `DECISIONS.md`, D12).

@@ -90,7 +90,50 @@ final class DiagnosisRecorder {
         return report
     }
 
-    // MARK: Reading
+    /// Records a step where the app's *process ended* (crash journal recovery).
+    ///
+    /// This is the only report that can describe an `exit()`/jetsam death: by the time
+    /// the app is gone there is no error object to hand to `record(_:operation:app:)`,
+    /// only the journal line the previous launch wrote before it died.
+    @discardableResult
+    func recordCrashJournal(phase: String,
+                            explanation: String,
+                            evidence: [DiagnosisEvidence],
+                            journalTail: [String]) -> DiagnosisReport {
+        let stage = JournalAnalysis.stage(forPhase: phase)
+
+        let cause = DiagnosisCause(id: "crash.unfinishedPhase",
+                                   title: "App terminated during \"\(phase)\"",
+                                   explanation: explanation,
+                                   remediation: [
+                                       "Export the full diagnosis log (Settings → Diagnosis → Export) and keep it: this report names the exact step.",
+                                       "If the step is a signing step (resign/sign/zip), the IPA that was being signed is the input — try installing a smaller build or clear the downloaded file and retry.",
+                                       "If resident memory is above ~300 MB, iOS killed the app for memory (jetsam): close other apps before installing.",
+                                       "Look in Settings → Privacy & Security → Analytics Data for an AltStore crash report around the same time; the fork re-raises the signal so the system writes one."
+                                   ],
+                                   severity: .critical,
+                                   stage: stage)
+
+        var allEvidence = Self.makeEvidence(extra: evidence)
+        if !journalTail.isEmpty {
+            allEvidence.append(DiagnosisEvidence(key: "journal.tail", value: journalTail.joined(separator: " ⏎ ")))
+        }
+        let report = DiagnosisReport(operation: nil,
+                                     appName: nil,
+                                     appBundleIdentifier: nil,
+                                     stage: stage,
+                                     domain: "io.altstore.OperationJournal",
+                                     code: 0,
+                                     ruleID: "crash.unfinishedPhase",
+                                     summary: "App was killed during the \"\(phase)\" step (no error was reported, so this was exit() or jetsam).",
+                                     rootCause: cause,
+                                     contributingCauses: [],
+                                     evidence: allEvidence,
+                                     rawDescription: explanation)
+
+        self.persist(report)
+        return report
+    }
 
     func reports() -> [DiagnosisReport] {
         self.store.loadAll().sorted { $0.date > $1.date }
@@ -111,8 +154,38 @@ final class DiagnosisRecorder {
 
     func exportText() -> String {
         let reports = self.reports()
-        guard !reports.isEmpty else { return "No diagnosis reports recorded." }
-        return reports.map { $0.textRepresentation() }.joined(separator: "\n\n" + String(repeating: "-", count: 60) + "\n\n")
+        let body = reports.isEmpty
+            ? "No diagnosis reports recorded."
+            : reports.map { $0.textRepresentation() }.joined(separator: "\n\n" + String(repeating: "-", count: 60) + "\n\n")
+
+        return body + "\n\n" + Self.crashArtifactsText()
+    }
+
+    /// The raw evidence a crash leaves behind: captured stderr (ldid explains its
+    /// rejections there) and the previous session's journal. Included in the export
+    /// because these files cannot be reconstructed after the fact, and "send me the
+    /// export" should be enough to diagnose a killed process.
+    static func crashArtifactsText() -> String {
+        var sections: [String] = []
+        let separator = String(repeating: "-", count: 60)
+
+        let stderrTail = OperationJournalRecorder.stderrTail(maxCharacters: 4000)
+        if !stderrTail.isEmpty {
+            sections.append("=== Captured stderr (last lines, includes ldid output) ===\n" + stderrTail)
+        }
+
+        let journalURL = OperationJournalRecorder.journalURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("operation-journal.previous.jsonl")
+        if let data = try? Data(contentsOf: journalURL),
+           let text = String(data: data, encoding: .utf8),
+           !text.isEmpty {
+            let lines = text.split(separator: "\n").suffix(60).joined(separator: "\n")
+            sections.append("=== Operation journal (previous session, last 60 lines) ===\n" + lines)
+        }
+
+        guard !sections.isEmpty else { return "" }
+        return separator + "\n\n" + sections.joined(separator: "\n\n" + separator + "\n\n")
     }
 
     // MARK: Private

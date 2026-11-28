@@ -16,7 +16,11 @@ import Foundation
 enum ForkBuildStamp {
 
     /// Bump on every behavioural change. Format: date + short description.
-    static let identifier = "2026-11-27-device-udid-hardware"
+    ///
+    /// `crash-journal`: every pipeline step is journaled with fsync, stderr is captured,
+    /// fatal signals are recorded and re-raised, and the Objective-C exception guard is in
+    /// place. If the app still dies, the export names the step it died in.
+    static let identifier = "2026-11-27-crash-journal"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

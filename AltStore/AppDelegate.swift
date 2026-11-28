@@ -46,6 +46,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool
     {
+        // First, before anything can fail: start the crash journal and recover the
+        // previous launch's last step. A process killed by ldid's exit(-1) or by
+        // jetsam reports nothing else, so this journal line is the whole diagnosis.
+        OperationJournalRecorder.shared.start()
+        OperationJournalRecorder.shared.recoverPreviousSession()
+
         // Register default settings before doing anything else.
         UserDefaults.registerDefaults()
         

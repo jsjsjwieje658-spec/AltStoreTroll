@@ -566,6 +566,8 @@
 		F0A3411B009EA1AD5594EE69 /* CorecryptoProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */; };
 		F093D0C5ACBFF39E27805AD7 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */; };
 		F0BD294D110E25EB9C3CA4DA /* DeviceUDID.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08745CF40260CE838D7BF22 /* DeviceUDID.swift */; };
+		F00742B0496944CB887A9E65 /* OperationJournalRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AE8509963BD8B455343CDB /* OperationJournalRecorder.swift */; };
+		F06B746B27A5D96EBA4942AD /* OperationJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F674B99EA40E4296DAEAB5 /* OperationJournal.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1309,6 +1311,8 @@
 		F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CorecryptoProbe.swift; path = AltStore/Diagnostics/CorecryptoProbe.swift; sourceTree = SOURCE_ROOT; };
 		F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceIdentity.swift; path = AltStore/Diagnostics/DeviceIdentity.swift; sourceTree = SOURCE_ROOT; };
 		F08745CF40260CE838D7BF22 /* DeviceUDID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceUDID.swift; path = AltStore/ForkKit/Support/DeviceUDID.swift; sourceTree = SOURCE_ROOT; };
+		F0AE8509963BD8B455343CDB /* OperationJournalRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OperationJournalRecorder.swift; path = AltStore/Diagnostics/OperationJournalRecorder.swift; sourceTree = SOURCE_ROOT; };
+		F0F674B99EA40E4296DAEAB5 /* OperationJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OperationJournal.swift; path = AltStore/ForkKit/Diagnostics/OperationJournal.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1440,6 +1444,7 @@
 				F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */,
 				F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */,
 				F00682265760B3797A57C1E8 /* EntitlementReader.swift */,
+				F0AE8509963BD8B455343CDB /* OperationJournalRecorder.swift */,
 				F0627DA16700AC11A35395DA /* AppReadinessEnvironment.swift */,
 				F029B6F07C93382D9AF43BD4 /* SelfTestRunner.swift */,
 				F0AF4B648B43906A7280DCF1 /* DiagnosisLogViewController.swift */,
@@ -1454,6 +1459,7 @@
 				F0B0FF99BE6061A40B8F3F6A /* DiagnosisRedactor.swift */,
 				F080AF6DB81C27D18771578D /* DiagnosisLogStore.swift */,
 				F00F3A1A4197B83FC24C1503 /* DiagnosisStageInference.swift */,
+				F0F674B99EA40E4296DAEAB5 /* OperationJournal.swift */,
 				F0B7E460895F95C8C909A80E /* ReadinessModels.swift */,
 				F0FF654C78BBE1576E762CF7 /* ReadinessEnvironment.swift */,
 				F06748CF781457FB48609D72 /* ReadinessEngine.swift */,
@@ -1466,6 +1472,8 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 
 
@@ -3570,6 +3578,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F00742B0496944CB887A9E65 /* OperationJournalRecorder.swift in Sources */,
+				F06B746B27A5D96EBA4942AD /* OperationJournal.swift in Sources */,
 				F093D0C5ACBFF39E27805AD7 /* DeviceIdentity.swift in Sources */,
 				F0BD294D110E25EB9C3CA4DA /* DeviceUDID.swift in Sources */,
 				F0A3411B009EA1AD5594EE69 /* CorecryptoProbe.swift in Sources */,

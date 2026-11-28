@@ -1,0 +1,333 @@
+//
+//  OperationJournalRecorder.swift
+//  AltStore (fork: embedded AltServer)
+//
+//  iOS-side half of the crash journal (the testable logic is
+//  ForkKit/Diagnostics/OperationJournal.swift).
+//
+//  Three jobs, all of them about *seeing* a crash that produces no error:
+//
+//   1. Write `begin` / `end` lines for every pipeline step, flushed with fsync, so the
+//      next launch knows exactly which step the process died in.
+//   2. Redirect stderr to a file. ldid (bundled in AltSign) reports the reason it
+//      rejects a Mach-O with `fprintf(stderr, ...)` and then calls `exit(-1)`. On a
+//      device stderr is /dev/null, so this was previously invisible; with the
+//      redirect the reason is still on disk after the process is gone.
+//   3. Install signal handlers that append a `crash` line (only async-signal-safe
+//      calls: write(2)), then re-raise with the default handler so iOS also writes a
+//      normal crash report into Settings → Privacy & Security → Analytics Data.
+//
+
+import Darwin
+import Foundation
+import os.log
+
+import ForkKit
+
+final class OperationJournalRecorder {
+
+    static let shared = OperationJournalRecorder()
+
+    /// Posted after a previous crash has been turned into a diagnosis report.
+    static let didRecoverCrashNotification = Notification.Name("io.altstore.OperationJournal.didRecoverCrash")
+
+    private let log = OSLog(subsystem: "io.altstore.AltStore", category: "OperationJournal")
+    private let queue = DispatchQueue(label: "io.altstore.operationJournal", qos: .utility)
+    private let encoder = JournalAnalysis.encoder()
+
+    private var handle: FileHandle?
+    private var isStarted = false
+    /// Innermost phase currently open, used by `checkpoint()` and by nested phases.
+    private var openPhases: [String] = []
+
+    private init() {}
+
+    // MARK: Locations
+
+    private static var diagnosisDirectoryURL: URL {
+        DiagnosisRecorder.defaultLogURL.deletingLastPathComponent()
+    }
+
+    static var journalURL: URL {
+        self.diagnosisDirectoryURL.appendingPathComponent("operation-journal.jsonl")
+    }
+
+    static var stderrURL: URL {
+        self.diagnosisDirectoryURL.appendingPathComponent("stderr.log")
+    }
+
+    /// Set once at launch, before any handler can fire. Async-signal-safe to read.
+    private static let phaseScratch = UnsafeMutablePointer<CChar>.allocate(capacity: 96)
+    private static let lineScratch = UnsafeMutablePointer<CChar>.allocate(capacity: 192)
+    private static var signalFD: Int32 = -1
+
+    // MARK: Lifecycle
+
+    /// Call as the very first thing in `application(_:didFinishLaunchingWithOptions:)`.
+    func start() {
+        guard !self.isStarted else { return }
+        self.isStarted = true
+
+        self.redirectStandardError()
+
+        do {
+            try FileManager.default.createDirectory(at: Self.diagnosisDirectoryURL, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: Self.journalURL.path) {
+                FileManager.default.createFile(atPath: Self.journalURL.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: Self.journalURL)
+            try handle.seekToEnd()
+            self.handle = handle
+            Self.signalFD = handle.fileDescriptor
+        } catch {
+            os_log("Cannot open operation journal: %{public}@", log: self.log, type: .error, error.localizedDescription)
+        }
+
+        self.installSignalHandlers()
+    }
+
+    private func redirectStandardError() {
+        let path = Self.stderrURL.path
+        try? FileManager.default.createDirectory(at: Self.diagnosisDirectoryURL, withIntermediateDirectories: true)
+
+        // Keep the log from growing without bound across many launches.
+        if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size > 256 * 1024 {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+
+        _ = freopen(path, "a", stderr)
+        _ = freopen(path, "a", stdout)
+        setvbuf(stderr, nil, _IOLBF, 0)
+        setvbuf(stdout, nil, _IOLBF, 0)
+    }
+
+    private func installSignalHandlers() {
+        // Only "the process is being killed" signals. A Swift trap is SIGTRAP/SIGILL,
+        // `abort()` (precondition/fatalError in release) is SIGABRT, and a bad memory
+        // access is SIGSEGV/SIGBUS.
+        for signo in [SIGABRT, SIGILL, SIGSEGV, SIGBUS, SIGTRAP, SIGFPE] {
+            var action = sigaction()
+            action.__sigaction_u.__sa_handler = { received in
+                OperationJournalRecorder.handleFatalSignal(received)
+            }
+            action.sa_flags = SA_RESETHAND
+            sigemptyset(&action.sa_mask)
+            sigaction(signo, &action, nil)
+        }
+    }
+
+    // MARK: Phases
+
+    /// Marks the start of a pipeline phase. Cheap (one small fsync'd write).
+    func begin(_ phase: String, detail: String? = nil) {
+        self.queue.sync {
+            self.openPhases.append(phase)
+            self.write(.begin, phase: phase, detail: detail)
+        }
+        self.updateSignalPhase(phase)
+    }
+
+    /// Marks the end of a phase. `detail` is used for failures so the log keeps the
+    /// reason next to the step.
+    func end(_ phase: String, detail: String? = nil) {
+        self.queue.sync {
+            if let index = self.openPhases.lastIndex(of: phase) {
+                self.openPhases.removeSubrange(index...)
+            }
+            self.write(.end, phase: phase, detail: detail)
+        }
+        self.updateSignalPhase(self.openPhases.last ?? "idle")
+    }
+
+    /// Note inside the current (or given) phase, without changing phase state.
+    func note(_ phase: String? = nil, _ detail: String) {
+        self.queue.sync {
+            self.write(.note, phase: phase ?? self.openPhases.last ?? "idle", detail: detail)
+        }
+    }
+
+    /// Runs `body` between `begin` and `end`, recording the throwing path too.
+    /// Nested use is fine: phases are tracked as a stack.
+    @discardableResult
+    func track<T>(_ phase: String, detail: String? = nil, _ body: () throws -> T) rethrows -> T {
+        self.begin(phase, detail: detail)
+        do {
+            let value = try body()
+            self.end(phase)
+            return value
+        } catch {
+            self.end(phase, detail: "threw: \(error.localizedDescription)")
+            throw error
+        }
+    }
+
+    /// Resident memory right now; the number that separates "jetsam" from "exit()".
+    static func residentMemoryBytes() -> Int64? {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), rebound, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Int64(info.resident_size) : nil
+    }
+
+    // MARK: Reading / recovery
+
+    /// Turns the previous launch's unfinished phase into a diagnosis report.
+    /// Call after `start()`. Returns the phase name that was recovered, if any.
+    @discardableResult
+    func recoverPreviousSession() -> String? {
+        let entries: [JournalEntry]
+        do {
+            let data = try Data(contentsOf: Self.journalURL)
+            entries = JournalAnalysis.decode(data)
+        } catch {
+            return nil
+        }
+
+        guard !entries.isEmpty else { return nil }
+        guard let unfinished = JournalAnalysis.unfinishedPhase(in: entries) else {
+            self.rotateJournal(entries: [])
+            return nil
+        }
+
+        // A phase that never closed because the user force-quit or the watchdog fired
+        // is still worth reporting: either way the step did not complete.
+        let stderrTail = Self.stderrTail()
+        let explanation = JournalAnalysis.explain(unfinished)
+
+        var evidence: [DiagnosisEvidence] = [
+            DiagnosisEvidence(key: "journal.phase", value: unfinished.phase),
+            DiagnosisEvidence(key: "journal.started", value: Self.iso(unfinished.startedAt)),
+            DiagnosisEvidence(key: "journal.diedFromSignal", value: unfinished.diedFromSignal ? "yes" : "no"),
+            DiagnosisEvidence(key: "journal.resident", value: unfinished.residentBytes.map { "\($0)" } ?? "unknown"),
+            DiagnosisEvidence(key: "journal.residentHuman", value: unfinished.residentBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .memory) } ?? "unknown"),
+            DiagnosisEvidence(key: "journal.openPhases", value: unfinished.notes.joined(separator: " | "))
+        ]
+
+        if !stderrTail.isEmpty {
+            evidence.append(DiagnosisEvidence(key: "stderr.tail", value: stderrTail))
+        }
+
+        // A memory number near the jetsam limit plus a non-signal death is jetsam.
+        if let resident = unfinished.residentBytes, resident > 300 * 1024 * 1024, !unfinished.diedFromSignal {
+            evidence.append(DiagnosisEvidence(key: "journal.hint", value: "resident above 300 MB with no signal — consistent with jetsam (out of memory), not exit()"))
+        }
+
+        DiagnosisRecorder.shared.recordCrashJournal(phase: unfinished.phase,
+                                                    explanation: explanation,
+                                                    evidence: evidence,
+                                                    journalTail: entries.suffix(12).map(Self.describe))
+
+        self.rotateJournal(entries: [])
+        NotificationCenter.default.post(name: Self.didRecoverCrashNotification, object: self)
+        return unfinished.phase
+    }
+
+    private func rotateJournal(entries: [JournalEntry]) {
+        self.queue.sync {
+            try? self.handle?.close()
+            self.handle = nil
+
+            let archiveURL = Self.diagnosisDirectoryURL.appendingPathComponent("operation-journal.previous.jsonl")
+            try? FileManager.default.removeItem(at: archiveURL)
+            try? FileManager.default.moveItem(at: Self.journalURL, to: archiveURL)
+
+            FileManager.default.createFile(atPath: Self.journalURL.path, contents: nil)
+            self.handle = try? FileHandle(forWritingTo: Self.journalURL)
+            try? self.handle?.seekToEnd()
+            Self.signalFD = self.handle?.fileDescriptor ?? -1
+        }
+    }
+
+    /// Last lines of captured stderr — this is where ldid's rejection reason lands.
+    static func stderrTail(maxCharacters: Int = 1200) -> String {
+        guard let text = try? String(contentsOf: stderrURL, encoding: .utf8), !text.isEmpty else { return "" }
+        let trimmed = text.split(separator: "\n").suffix(20).joined(separator: "\n")
+        return String(trimmed.suffix(maxCharacters))
+    }
+
+    private static func describe(_ entry: JournalEntry) -> String {
+        let stamp = Self.iso(entry.timestamp)
+        let memory = entry.residentBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .memory) } ?? "-"
+        return "\(stamp) \(entry.kind.rawValue) \(entry.phase) [\(memory)]\(entry.detail.map { " — \($0)" } ?? "")"
+    }
+
+    private static func iso(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    // MARK: Writing
+
+    private func write(_ kind: JournalEntry.Kind, phase: String, detail: String? = nil) {
+        guard let handle = self.handle else { return }
+
+        let entry = JournalEntry(kind: kind,
+                                 phase: phase,
+                                 timestamp: Date(),
+                                 residentBytes: OperationJournalRecorder.residentMemoryBytes(),
+                                 detail: detail)
+
+        guard var data = try? self.encoder.encode(entry) else { return }
+        data.append(0x0A)
+
+        do {
+            try handle.write(contentsOf: data)
+            // fsync on begin: this line is the only thing that survives a hard kill.
+            // end/note are cheap, but the file is tiny (a few KB per install) so we
+            // flush everything and never have to reason about ordering.
+            try handle.synchronize()
+        } catch {
+            os_log("Journal write failed: %{public}@", log: self.log, type: .error, error.localizedDescription)
+        }
+    }
+
+    // MARK: Signal handler (async-signal-safe: write(2) + strlen/memcpy only)
+
+    private func updateSignalPhase(_ phase: String) {
+        _ = phase.withCString { source in
+            strlcpy(Self.phaseScratch, source, 96)
+        }
+    }
+
+    /// Called from a signal handler. Must not allocate, lock, or call into Swift runtime
+    /// machinery; the only calls are write(2)/strlen/memcpy, then the default handler.
+    fileprivate static func handleFatalSignal(_ signo: Int32) {
+        let fd = Self.signalFD
+        if fd >= 0 {
+            let line = Self.lineScratch
+            var offset = 0
+
+            func append(_ text: UnsafePointer<CChar>) {
+                let length = strlen(text)
+                memcpy(line + offset, text, length)
+                offset += length
+            }
+
+            append("{\"kind\":\"crash\",\"phase\":\"")
+            append(UnsafePointer(Self.phaseScratch))
+            append("\",\"signo\":")
+            // Two-digit unsigned formatting without printf (small ints only).
+            var value = signo
+            if value >= 10 {
+                line[offset] = CChar(48 + (value / 10) % 10); offset += 1
+            }
+            line[offset] = CChar(48 + value % 10); offset += 1
+            line[offset] = CChar(125)  // }
+            line[offset + 1] = CChar(10)  // \n
+            offset += 2
+
+            _ = write(fd, line, offset)
+            _ = fsync(fd)
+        }
+
+        // Re-raise with the default action so iOS still writes a crash report the user
+        // can find in Settings → Privacy & Security → Analytics Data.
+        signal(signo, SIG_DFL)
+        raise(signo)
+    }
+}

@@ -49,7 +49,14 @@ class ResignAppOperation: ResultOperation<ALTApplication>, @unchecked Sendable
         let prepareAppProgress = Progress.discreteProgress(totalUnitCount: 2)
         self.progress.addChild(prepareAppProgress, withPendingUnitCount: 3)
         
+        // Journal the sub-steps of resigning separately: unzip, sign (this is where
+        // ldid runs in-process) and re-zip fail in very different ways, and the export
+        // log should not have to guess which one the app died in.
+        OperationJournalRecorder.shared.begin("unzip", detail: app.bundleIdentifier)
+        
         let prepareAppBundleProgress = self.prepareAppBundle(for: app, profiles: profiles) { (result) in
+            OperationJournalRecorder.shared.end("unzip")
+            
             guard let appBundleURL = self.process(result) else { return }
             
             // Resign app bundle
@@ -59,6 +66,9 @@ class ResignAppOperation: ResultOperation<ALTApplication>, @unchecked Sendable
                 // Finish
                 do
                 {
+                    OperationJournalRecorder.shared.begin("copy-ipa", detail: app.bundleIdentifier)
+                    defer { OperationJournalRecorder.shared.end("copy-ipa") }
+                    
                     let destinationURL = InstalledApp.refreshedIPAURL(for: app)
                     try FileManager.default.copyItem(at: resignedURL, to: destinationURL, shouldReplace: true)
                     
@@ -251,10 +261,19 @@ private extension ResignAppOperation
     func resignAppBundle(at fileURL: URL, team: ALTTeam, certificate: ALTCertificate, profiles: [ALTProvisioningProfile], completionHandler: @escaping (Result<URL, Error>) -> Void) -> Progress
     {
         let signer = ALTSigner(team: team, certificate: certificate)
+        
+        let memory = OperationJournalRecorder.residentMemoryBytes() ?? -1
+        OperationJournalRecorder.shared.begin("sign", detail: "resident=\(memory)")
+        
         let progress = signer.signApp(at: fileURL, provisioningProfiles: profiles) { (success, error) in
+            OperationJournalRecorder.shared.end("sign", detail: error.map { "error: \($0.localizedDescription)" })
+            
             do
             {
                 try Result(success, error).get()
+                
+                OperationJournalRecorder.shared.begin("zip", detail: "resident=\(OperationJournalRecorder.residentMemoryBytes() ?? -1)")
+                defer { OperationJournalRecorder.shared.end("zip") }
                 
                 let ipaURL = try FileManager.default.zipAppBundle(at: fileURL)
                 completionHandler(.success(ipaURL))

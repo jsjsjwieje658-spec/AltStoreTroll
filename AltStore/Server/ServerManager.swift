@@ -135,9 +135,32 @@ private extension ServerManager
         self.discoveredServers.append(server)
     }
     
-    func makeListener() -> NWListener
+    // Was `try!`. A listener that cannot be created (port already bound, sandbox
+    // denial) killed the app at launch with a Swift trap and no log entry; now it
+    // becomes a diagnosis report and the rest of the app keeps working.
+    func makeListener() -> NWListener?
     {
-        let listener = try! NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: ALTDeviceListeningSocket)!)
+        guard let port = NWEndpoint.Port(rawValue: ALTDeviceListeningSocket) else {
+            DiagnosisRecorder.shared.recordEvent("Invalid wired-connection listening port \(ALTDeviceListeningSocket)",
+                                                 stage: .transport)
+            return nil
+        }
+        
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: .tcp, on: port)
+        } catch {
+            DiagnosisRecorder.shared.record(error,
+                                            operation: "wiredListener",
+                                            app: nil,
+                                            stageOverride: .transport,
+                                            extraEvidence: [
+                                                DiagnosisEvidence(key: "listener.port", value: "\(ALTDeviceListeningSocket)"),
+                                                DiagnosisEvidence(key: "listener.api", value: "NWListener.tcp")
+                                            ])
+            return nil
+        }
+        
         listener.newConnectionHandler = { [weak self] (connection) in
             self?.incomingConnections?.append(connection)
             self?.incomingConnectionsSemaphore?.signal()

@@ -51,6 +51,18 @@ class Operation: RSTOperation, ProgressReporting, @unchecked Sendable
     
     private var backgroundTaskID: UIBackgroundTaskIdentifier?
     
+    /// Name written to the crash journal while this operation runs. Defaults to the
+    /// class name without the "Operation" suffix, so a crash report says
+    /// "ResignApp" instead of "somewhere in the pipeline".
+    var journalPhase: String {
+        let name = NSStringFromClass(type(of: self))
+        return name.hasSuffix("Operation") ? String(name.dropLast("Operation".count)) : name
+    }
+    
+    private var journalPhaseName: String { self.journalPhase }
+    private let journalLock = NSLock()
+    private var isJournaling = false
+    
     override var isAsynchronous: Bool {
         return true
     }
@@ -76,6 +88,14 @@ class Operation: RSTOperation, ProgressReporting, @unchecked Sendable
     {
         super.main()
         
+        // Crash journal: a step that never reaches finish() is the step the process
+        // died in. Kept out of the way of the operation itself (no throwing, no I/O
+        // failure paths), and flushed to disk by the recorder.
+        self.journalLock.lock()
+        self.isJournaling = true
+        self.journalLock.unlock()
+        OperationJournalRecorder.shared.begin(self.journalPhaseName)
+        
         let name = "com.altstore." + NSStringFromClass(type(of: self))
         self.backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
             guard let backgroundTask = self?.backgroundTaskID else { return }
@@ -90,6 +110,15 @@ class Operation: RSTOperation, ProgressReporting, @unchecked Sendable
     override func finish()
     {
         guard !self.isFinished else { return }
+        
+        self.journalLock.lock()
+        let wasJournaling = self.isJournaling
+        self.isJournaling = false
+        self.journalLock.unlock()
+        if wasJournaling
+        {
+            OperationJournalRecorder.shared.end(self.journalPhaseName)
+        }
         
         super.finish()
         

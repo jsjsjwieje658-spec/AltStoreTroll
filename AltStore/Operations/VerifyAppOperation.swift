@@ -108,13 +108,32 @@ private extension VerifyAppOperation
         // Do nothing if source doesn't provide hash.
         guard let expectedHash = await $appVersion.sha256 else { return }
 
-        let data = try Data(contentsOf: ipaURL)
-        let sha256Hash = SHA256.hash(data: data)
-        let hashString = sha256Hash.compactMap { String(format: "%02x", $0) }.joined()
+        // Streamed, not `Data(contentsOf:)`: reading a 100–300 MB IPA into one allocation
+        // was the single largest memory spike in the whole pipeline and a plausible
+        // reason iOS killed the app (jetsam) with nothing to report.
+        OperationJournalRecorder.shared.begin("hash", detail: ipaURL.lastPathComponent)
+        defer { OperationJournalRecorder.shared.end("hash") }
+
+        let hashString = try Self.sha256Hex(of: ipaURL)
         
         Logger.sideload.debug("Comparing app hash (\(hashString, privacy: .public)) against expected hash (\(expectedHash, privacy: .public))...")
         
         guard hashString == expectedHash else { throw VerificationError.mismatchedHash(hashString, expectedHash: expectedHash, app: app) }
+    }
+    
+    /// SHA-256 of a file read in 4 MB chunks (constant memory regardless of IPA size).
+    static func sha256Hex(of fileURL: URL, chunkSize: Int = 4 * 1024 * 1024) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
     
     func verifyDownloadedVersion(of app: ALTApplication, @AsyncManaged matches appVersion: AppVersion) async throws

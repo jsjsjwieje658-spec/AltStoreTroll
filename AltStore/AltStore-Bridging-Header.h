@@ -117,6 +117,56 @@ static inline BOOL ALTBeginInstallWithInstallCoordination(NSURL * _Nonnull fileU
     return YES;
 }
 
+// ---------------------------------------------------------------------------
+// Objective-C exception guard (fork)
+//
+// Several paths in the embedded server call private frameworks that raise
+// NSException instead of returning an error: LSApplicationWorkspace
+// -installApplication:withOptions:error:, MobileInstallation, and
+// NSFileCoordinator on /var/MobileDevice/ProvisioningProfiles. Swift cannot catch
+// those — the exception unwinds through the Swift frames and the process is killed
+// on the spot, which looks like "the app just closed" with nothing in the log.
+//
+// These two helpers are the only place in the app where @try/@catch is used; they
+// turn such an exception into a string so it can be reported by DiagnosisRecorder.
+// ---------------------------------------------------------------------------
+
+typedef BOOL (^ALTGuardedBOOLBlock)(void);
+typedef void (^ALTGuardedVoidBlock)(void);
+
+static inline BOOL ALTPerformGuardedBOOL(ALTGuardedBOOLBlock _Nonnull block,
+                                         NSString * _Nullable * _Nullable exceptionDescription)
+{
+    @try
+    {
+        return block();
+    }
+    @catch (NSException *exception)
+    {
+        if (exceptionDescription != NULL)
+        {
+            *exceptionDescription = [NSString stringWithFormat:@"%@: %@", exception.name, exception.reason ?: @"(no reason)"];
+        }
+        return NO;
+    }
+}
+
+static inline void ALTPerformGuarded(ALTGuardedVoidBlock _Nonnull block,
+                                     NSString * _Nullable * _Nullable exceptionDescription)
+{
+    @try
+    {
+        block();
+    }
+    @catch (NSException *exception)
+    {
+        if (exceptionDescription != NULL)
+        {
+            *exceptionDescription = [NSString stringWithFormat:@"%@: %@", exception.name, exception.reason ?: @"(no reason)"];
+        }
+    }
+}
+
 // Security.framework SecTask SPI (used by EntitlementReader to report which
 // entitlements the running binary actually has, instead of guessing).
 //

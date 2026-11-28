@@ -20,6 +20,9 @@ import Foundation
 public final class LoopbackChannel {
     public enum ChannelError: Error, Equatable, Sendable {
         case closed
+        /// The peer asked for a negative length. Was a `precondition` (a hard crash);
+        /// a malformed frame must never terminate the app, so it is reported instead.
+        case invalidFrame(String)
     }
 
     private struct PendingRead {
@@ -95,7 +98,10 @@ public final class LoopbackChannel {
     // MARK: Consumer side
 
     public func read(expectedSize: Int, completion: @escaping (Result<Data, ChannelError>) -> Void) {
-        precondition(expectedSize >= 0, "expectedSize must not be negative")
+        guard expectedSize >= 0 else {
+            completion(.failure(.invalidFrame("expectedSize must not be negative (got \(expectedSize))")))
+            return
+        }
 
         self.lock.lock()
         if self.isClosed {

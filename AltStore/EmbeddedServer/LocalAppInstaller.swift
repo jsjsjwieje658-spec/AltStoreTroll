@@ -53,22 +53,89 @@ final class LocalAppInstaller {
                     activeProfiles: Set<String>?,
                     completionHandler: @escaping (Result<Void, Error>) -> Void) {
         self.installQueue.async {
+            OperationJournalRecorder.shared.begin("install", detail: bundleIdentifier)
+            defer { OperationJournalRecorder.shared.end("install") }
+
             // Profiles must be on disk before installd validates the signature.
             if let activeProfiles = activeProfiles {
                 self.removeInactiveFreeProfiles(keeping: activeProfiles)
             }
 
-            let lsApplicationWorkspace = unsafeBitCast(NSClassFromString("LSApplicationWorkspace")!, to: LSApplicationWorkspace.Type.self)
+            guard let lsApplicationWorkspace = Self.launchServicesWorkspaceClass() else {
+                let error = NSError(domain: "io.altstore.embedded.LaunchServices", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "LSApplicationWorkspace is not available in this process.",
+                    NSLocalizedFailureReasonErrorKey: "LaunchServices was not loaded, or the class was renamed. The app has no way to install anything without it."
+                ])
+                DiagnosisRecorder.shared.record(error,
+                                                operation: "install",
+                                                app: nil,
+                                                stageOverride: .installation,
+                                                extraEvidence: [
+                                                    DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
+                                                    DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspaceUnavailable")
+                                                ])
+                completionHandler(.failure(error))
+                return
+            }
 
             let options: [String: Any] = [
                 "CFBundleIdentifier": bundleIdentifier,
                 "AllowInstallLocalProvisioned": NSNumber(value: true)
             ]
 
-            do {
-                try lsApplicationWorkspace.default.installApplication(fileURL, withOptions: options)
+            // Private-framework calls can raise NSException (not NSError); without the
+            // guard the process is killed before the catch block below ever runs.
+            var exceptionDescription: NSString?
+            var installError: Error?
+            let didInstall = ALTPerformGuardedBOOL({
+                do {
+                    try lsApplicationWorkspace.default.installApplication(fileURL, withOptions: options)
+                    return true
+                } catch {
+                    installError = error
+                    return false
+                }
+            }, &exceptionDescription)
+
+            if let exceptionDescription = exceptionDescription {
+                let error = NSError(domain: "io.altstore.embedded.Exception", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "The installer raised an Objective-C exception.",
+                    NSLocalizedFailureReasonErrorKey: exceptionDescription as String
+                ])
+                DiagnosisRecorder.shared.record(error,
+                                                operation: "install",
+                                                app: nil,
+                                                stageOverride: .installation,
+                                                extraEvidence: [
+                                                    DiagnosisEvidence(key: "install.bundleIdentifier", value: bundleIdentifier),
+                                                    DiagnosisEvidence(key: "install.api", value: "LSApplicationWorkspace"),
+                                                    DiagnosisEvidence(key: "install.exception", value: exceptionDescription as String)
+                                                ])
+                completionHandler(.failure(error))
+                return
+            }
+
+            if didInstall {
                 completionHandler(.success(()))
-            } catch {
+            } else if let error = installError {
+                self.handleInstallFailure(error,
+                                          fileURL: fileURL,
+                                          bundleIdentifier: bundleIdentifier,
+                                          options: options,
+                                          completionHandler: completionHandler)
+            } else {
+                completionHandler(.success(()))
+            }
+        }
+    }
+
+    /// Fallback path: iOS 26 returns unimpErr (-4) from LSApplicationWorkspace, so the
+    /// install is retried through InstallCoordination.
+    private func handleInstallFailure(_ error: Error,
+                                      fileURL: URL,
+                                      bundleIdentifier: String,
+                                      options: [String: Any],
+                                      completionHandler: @escaping (Result<Void, Error>) -> Void) {
                 let nsError = error as NSError
                 let operatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
 
@@ -121,16 +188,41 @@ final class LocalAppInstaller {
                                                     ])
                     completionHandler(.failure(error))
                 }
-            }
-        }
     }
 
     func removeApp(forBundleIdentifier bundleIdentifier: String, completionHandler: @escaping (Result<Void, Error>) -> Void) {
         self.installQueue.async {
-            let lsApplicationWorkspace = unsafeBitCast(NSClassFromString("LSApplicationWorkspace")!, to: LSApplicationWorkspace.Type.self)
-            lsApplicationWorkspace.default.uninstallApplication(bundleIdentifier, withOptions: nil)
+            OperationJournalRecorder.shared.begin("uninstall", detail: bundleIdentifier)
+            defer { OperationJournalRecorder.shared.end("uninstall") }
+
+            guard let lsApplicationWorkspace = Self.launchServicesWorkspaceClass() else {
+                completionHandler(.success(()))
+                return
+            }
+
+            var exceptionDescription: NSString?
+            ALTPerformGuarded({
+                _ = lsApplicationWorkspace.default.uninstallApplication(bundleIdentifier, withOptions: nil)
+            }, &exceptionDescription)
+
+            if let exceptionDescription = exceptionDescription {
+                DiagnosisRecorder.shared.record(NSError(domain: "io.altstore.embedded.Exception", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "Uninstalling raised an Objective-C exception.",
+                    NSLocalizedFailureReasonErrorKey: exceptionDescription as String
+                ]), operation: "uninstall", app: nil, stageOverride: .installation, extraEvidence: [
+                    DiagnosisEvidence(key: "uninstall.bundleIdentifier", value: bundleIdentifier)
+                ])
+            }
+
             completionHandler(.success(()))
         }
+    }
+
+    /// Resolves LSApplicationWorkspace without force-unwrapping: a nil class used to be
+    /// an instant crash inside the install queue (`NSClassFromString(...)!`).
+    static func launchServicesWorkspaceClass() -> LSApplicationWorkspace.Type? {
+        guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") else { return nil }
+        return unsafeBitCast(workspaceClass, to: LSApplicationWorkspace.Type.self)
     }
 
     // MARK: Provisioning profiles
@@ -141,6 +233,14 @@ final class LocalAppInstaller {
         let intent = NSFileAccessIntent.writingIntent(with: Self.profilesDirectoryURL, options: [])
 
         self.fileCoordinator.coordinate(with: [intent], queue: self.profilesQueue) { error in
+            OperationJournalRecorder.shared.begin("profiles-write", detail: "\(profiles.count) profiles")
+            defer { OperationJournalRecorder.shared.end("profiles-write") }
+
+            // NSFileCoordinator raises NSException (not NSError) when it cannot coordinate
+            // the profiles directory; that exception used to kill the app here, in the
+            // middle of a refresh, with nothing written to the log.
+            var exceptionDescription: NSString?
+            ALTPerformGuarded({
             do {
                 if let error = error { throw error }
 
@@ -179,6 +279,23 @@ final class LocalAppInstaller {
                                                     DiagnosisEvidence(key: "profiles.count", value: "\(profiles.count)")
                                                 ])
                 completionHandler(.failure(error))
+            }
+
+            }, &exceptionDescription)
+
+            if let exceptionDescription = exceptionDescription {
+                DiagnosisRecorder.shared.record(NSError(domain: "io.altstore.embedded.Exception", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Writing the provisioning profiles raised an Objective-C exception.",
+                    NSLocalizedFailureReasonErrorKey: exceptionDescription as String
+                ]), operation: "installProfiles", app: nil, stageOverride: .provisioningProfile, extraEvidence: [
+                    DiagnosisEvidence(key: "profiles.directory", value: Self.profilesDirectoryURL.path),
+                    DiagnosisEvidence(key: "profiles.count", value: "\(profiles.count)"),
+                    DiagnosisEvidence(key: "profiles.exception", value: exceptionDescription as String)
+                ])
+                completionHandler(.failure(NSError(domain: "io.altstore.embedded.Exception", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Writing the provisioning profiles failed.",
+                    NSLocalizedFailureReasonErrorKey: exceptionDescription as String
+                ])))
             }
 
             // Notify the system so it does not treat the developer certificate as untrusted.
@@ -250,9 +367,8 @@ final class LocalAppInstaller {
     /// Verifies that the app can actually reach the installer, without installing anything.
     /// Returns nil when the probe cannot be performed on this iOS version.
     func probeInstallationAPI() -> Bool {
-        guard NSClassFromString("LSApplicationWorkspace") != nil else { return false }
+        guard let lsApplicationWorkspace = Self.launchServicesWorkspaceClass() else { return false }
 
-        let lsApplicationWorkspace = unsafeBitCast(NSClassFromString("LSApplicationWorkspace")!, to: LSApplicationWorkspace.Type.self)
         // `default` is the only symbol we touch; a nil class would have failed above.
         return lsApplicationWorkspace.default != nil
     }
