@@ -745,7 +745,9 @@ private extension AuthenticationOperation
                     }
                     completionHandler(.success(ALTDevice(name: deviceName, identifier: identifier, type: .iphone)))
 
-                case .alreadyRegistered, .notRegistered:
+                case .alreadyRegistered, .notRegistered, .failed:
+                    // `.failed` cannot occur without an error from `addDevice`, which has
+                    // not run yet — registering is the only sensible next step.
                     self.registerDevice(named: deviceName, udid: udid, team: team, session: session, completionHandler: completionHandler)
                 }
             }
