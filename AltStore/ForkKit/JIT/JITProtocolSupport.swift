@@ -334,12 +334,18 @@ public enum EndpointDiscoveryPlanner {
     /// Stock iOS `lockdownd` rejects `127.0.0.1` immediately after TCP accept (`ECONNRESET` / `EPIPE`),
     /// so loopback must never shadow `10.7.0.1` or Wi-Fi.
     public static func lockdownOrder(_ candidates: [JITEndpointCandidate]) -> [JITEndpointCandidate] {
-        self.orderCandidates(candidates, preferLoopbackFirst: false)
+        self.orderCandidates(candidates, preferLoopbackFirst: false, demoteLoopback: true)
     }
 
     /// Orders and deduplicates candidate endpoints, keeping the highest-priority source for each `(host, port)`.
     public static func orderCandidates(_ candidates: [JITEndpointCandidate],
                                        preferLoopbackFirst: Bool = false) -> [JITEndpointCandidate] {
+        self.orderCandidates(candidates, preferLoopbackFirst: preferLoopbackFirst, demoteLoopback: false)
+    }
+
+    private static func orderCandidates(_ candidates: [JITEndpointCandidate],
+                                        preferLoopbackFirst: Bool,
+                                        demoteLoopback: Bool) -> [JITEndpointCandidate] {
         let normalized: [JITEndpointCandidate] = candidates.compactMap { candidate in
             guard let host = self.normalizeHost(candidate.host) else { return nil }
             var copy = candidate
@@ -348,8 +354,8 @@ public enum EndpointDiscoveryPlanner {
         }
 
         let sorted = normalized.sorted { lhs, rhs in
-            let lhsRank = self.rank(lhs, preferLoopbackFirst: preferLoopbackFirst)
-            let rhsRank = self.rank(rhs, preferLoopbackFirst: preferLoopbackFirst)
+            let lhsRank = self.rank(lhs, preferLoopbackFirst: preferLoopbackFirst, demoteLoopback: demoteLoopback)
+            let rhsRank = self.rank(rhs, preferLoopbackFirst: preferLoopbackFirst, demoteLoopback: demoteLoopback)
             if lhsRank != rhsRank {
                 return lhsRank < rhsRank
             }
@@ -373,14 +379,19 @@ public enum EndpointDiscoveryPlanner {
         return unique
     }
 
-    private static func rank(_ candidate: JITEndpointCandidate, preferLoopbackFirst: Bool) -> Int {
+    private static func rank(_ candidate: JITEndpointCandidate,
+                             preferLoopbackFirst: Bool,
+                             demoteLoopback: Bool) -> Int {
         switch candidate.source {
         case .manual:
             return 0
         case .bonjour:
             return 1
         case .loopback:
-            return preferLoopbackFirst ? 2 : 5
+            if demoteLoopback {
+                return 5
+            }
+            return preferLoopbackFirst ? 2 : 3
         case .vpnUtun:
             return preferLoopbackFirst ? 3 : 2
         case .wifi:

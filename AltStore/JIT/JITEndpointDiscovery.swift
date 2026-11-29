@@ -489,7 +489,8 @@ final class JITEndpointDiscovery {
                 let flags = Darwin.fcntl(fd, F_GETFL, 0)
                 _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
-                var addr = templateAddr.withUnsafeBytes { $0.load(as: sockaddr_in.self) }
+                var addr = sockaddr_in()
+                withUnsafeMutableBytes(of: &addr) { _ = templateAddr.copyBytes(to: $0) }
                 addr.sin_port = port.bigEndian
 
                 let rc = withUnsafePointer(to: &addr) { ptr in

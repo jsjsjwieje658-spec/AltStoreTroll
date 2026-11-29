@@ -390,7 +390,7 @@ final class JITProtocolTests: XCTestCase {
         let req = LockdownProbeCodec.queryTypeRequestPacket()
         XCTAssertGreaterThan(req.count, 4)
         let reqLength = req.prefix(4).withUnsafeBytes { raw in
-            UInt32(bigEndian: raw.load(as: UInt32.self))
+            UInt32(bigEndian: raw.loadUnaligned(as: UInt32.self))
         }
         XCTAssertEqual(Int(reqLength), req.count - 4)
         let reqPlist = try PropertyListSerialization.propertyList(from: Data(req.dropFirst(4)), format: nil) as? [String: Any]

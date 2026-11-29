@@ -198,12 +198,21 @@ enum TrollStoreJIT {
         var childPID: pid_t = 0
         let spawnRc = argv.withUnsafeMutableBufferPointer { argvBuf in
             envp.withUnsafeMutableBufferPointer { envpBuf in
-                posix_spawn(&childPID,
-                            path,
-                            &fileActions,
-                            attrInitialized ? &attr : nil,
-                            argvBuf.baseAddress,
-                            envpBuf.baseAddress)
+                if attrInitialized {
+                    return posix_spawn(&childPID,
+                                       path,
+                                       &fileActions,
+                                       &attr,
+                                       argvBuf.baseAddress,
+                                       envpBuf.baseAddress)
+                } else {
+                    return posix_spawn(&childPID,
+                                       path,
+                                       &fileActions,
+                                       nil,
+                                       argvBuf.baseAddress,
+                                       envpBuf.baseAddress)
+                }
             }
         }
 

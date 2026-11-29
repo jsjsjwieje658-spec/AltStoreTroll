@@ -316,7 +316,7 @@ final class JITSupportTests: XCTestCase {
         XCTAssertEqual(trollStoreCap.availableBackends, [.trollStoreHelper])
         XCTAssertNil(JITSupport.unavailableReason(capability: trollStoreCap))
         XCTAssertTrue(JITSupport.debugserverUnavailableReason(capability: trollStoreCap)?.contains("Lockdown pairing") == true)
-        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: trollStoreCap).contains("Lockdown pairing"))
+        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: trollStoreCap).contains(".mobiledevicepairing"))
 
         let bothFastCap = JITCapability(osMajorVersion: 16,
                                         osMinorVersion: 7,
@@ -335,6 +335,6 @@ final class JITSupportTests: XCTestCase {
             .lockdownDebugServer,
             .selfDetachedHelper,
         ])
-        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: bothFastCap).contains("Lockdown TCP"))
+        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: bothFastCap).contains("Lockdown debugserver"))
     }
 }

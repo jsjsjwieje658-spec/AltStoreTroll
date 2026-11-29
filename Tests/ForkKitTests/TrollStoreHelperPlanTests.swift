@@ -114,7 +114,9 @@ final class TrollStoreHelperPlanTests: XCTestCase {
         XCTAssertEqual(candidates, [
             "/var/containers/Bundle/Application/ABC-123/TrollStore.app/trollstorehelper",
             "/Applications/TrollStore.app/trollstorehelper",
-            "/Applications/TrollStoreLite.app/trollstorehelper"
+            "/Applications/TrollStoreLite.app/trollstorehelper",
+            "/var/jb/Applications/TrollStore.app/trollstorehelper",
+            "/var/jb/Applications/TrollStoreLite.app/trollstorehelper"
         ])
     }
 
