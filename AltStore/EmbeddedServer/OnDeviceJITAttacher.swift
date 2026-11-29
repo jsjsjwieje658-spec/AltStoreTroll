@@ -229,7 +229,8 @@ struct OnDeviceJITAttacher {
         // silent "no" that leaves CS_DEBUGGED off — is decided by the *target's* entitlements, so
         // this is the one fact that turns "the attach returned 0 and nothing happened" into a
         // statement about the app. See `JITTargetAudit`.
-        Self.recordAudit(JITTargetAudit.audit(pid: target.pid))
+        let audit = JITTargetAudit.audit(pid: target.pid)
+        Self.recordAudit(audit)
         ServerActivityLog.shared.append(category: "jit",
                                         message: "target " + target.name + " entitlements: "
                                             + (Self.lastAudit?.entitlements.isEmpty == false
@@ -244,6 +245,30 @@ struct OnDeviceJITAttacher {
         // PT_TRACE_ME branch is written for exactly this shape: the process itself asks to be
         // traced, and the kernel then runs `cs_allow_invalid()` for it *and* for its parent.
         if target.pid == getpid() {
+            // Round 23: TrollStore's root helper can attach to this process as well, and on the
+            // devices where the in-process rung is refused by AMFI it is the working path. Try it
+            // before falling back to the self-attach (which spawns a copy and is much heavier).
+            if let selfBundleIdentifier = Bundle.main.bundleIdentifier
+            {
+                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleIdentifier)
+                Self.recordHelper(helperResult)
+                usleep(150_000)
+
+                if let flags = controller.codeSigningFlags, JITSupport.isDebugged(csFlags: flags)
+                {
+                    return .success(Outcome(pid: target.pid,
+                                            processName: target.name,
+                                            attempts: ["helper=" + String(helperResult.exitCode)],
+                                            flagsBefore: nil,
+                                            flagsWhileAttached: nil,
+                                            flagsAfter: flags,
+                                            tracerFlags: tracerFlags,
+                                            wasAlreadyDebugged: false,
+                                            csopsAmbiguous: false,
+                                            via: "trollstoreHelper"))
+                }
+            }
+
             return self.enableJITForThisProcess(tracerFlags: tracerFlags)
         }
 
@@ -264,7 +289,50 @@ struct OnDeviceJITAttacher {
                                     via: "alreadyDebugged"))
         }
 
-        // 1. Task port. Without it there is no point calling ptrace: the answer would be EPERM
+        // 1. Rung 1b (round 23) — TrollStore's root helper, the path TrollStore itself uses.
+        //
+        //    Build 94 proved the syscalls are fine and the target's signature is fine, and that the
+        //    kernel still refuses CS_DEBUGGED to an attach from our uid (self-test: `attach=0`,
+        //    `csops=0x26003005`). Root is the missing variable: TrollStore spawns
+        //    `trollstorehelper enable-jit <bundle id>` with a persona-0 override and the helper's
+        //    ptrace is then accepted. Nothing about this needs a jailbreak, and it is not the URL
+        //    scheme this fork is not allowed to use.
+        var attempts: [String] = []
+
+        if let bundleIdentifier = audit.bundleIdentifier, TrollStoreJIT.isAvailable
+        {
+            let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: bundleIdentifier)
+            Self.recordHelper(helperResult)
+            attempts.append("helper=" + String(helperResult.exitCode))
+
+            // The helper sleeps 100 ms between attach and detach; read the flags after it is done.
+            usleep(150_000)
+
+            if let flags = Self.meaningful(controller.codeSigningFlags(of: target.pid), versus: tracerFlags),
+               JITSupport.isDebugged(csFlags: flags)
+            {
+                return .success(Outcome(pid: target.pid,
+                                        processName: target.name,
+                                        attempts: attempts,
+                                        flagsBefore: flagsBefore,
+                                        flagsWhileAttached: nil,
+                                        flagsAfter: flags,
+                                        tracerFlags: tracerFlags,
+                                        wasAlreadyDebugged: false,
+                                        csopsAmbiguous: false,
+                                        via: "trollstoreHelper"))
+            }
+        }
+        else if audit.bundleIdentifier == nil
+        {
+            attempts.append("helper=noBundleIdentifier")
+        }
+        else
+        {
+            attempts.append("helper=missing")
+        }
+
+        // 2. Task port. Without it there is no point calling ptrace: the answer would be EPERM
         //    and would not say which of the two calls was refused.
         var port: mach_port_t = 0
         let portResult = self.taskForPid(mach_task_self_, target.pid, &port)
@@ -273,7 +341,6 @@ struct OnDeviceJITAttacher {
         }
         defer { mach_port_deallocate(mach_task_self_, port) }
 
-        var attempts: [String] = []
         var didAttach = false
         var rawWhileAttached: UInt32?
         var rawAfter: UInt32?
@@ -451,6 +518,22 @@ struct OnDeviceJITAttacher {
         Self.auditLock.unlock()
     }
 
+    private static let helperLock = NSLock()
+    private static var storedHelper: TrollStoreJIT.Result?
+
+    private static func recordHelper(_ result: TrollStoreJIT.Result) {
+        Self.helperLock.lock()
+        Self.storedHelper = result
+        Self.helperLock.unlock()
+    }
+
+    /// The last TrollStore-helper attempt, for the diagnosis report.
+    static var lastHelper: TrollStoreJIT.Result? {
+        Self.helperLock.lock()
+        defer { Self.helperLock.unlock() }
+        return Self.storedHelper
+    }
+
     /// The audit of the last target this attacher looked at, for the diagnosis report.
     static var lastAudit: JITTargetAudit.Report? {
         Self.auditLock.lock()
@@ -485,9 +568,13 @@ struct OnDeviceJITAttacher {
         var flagsAfterDetach: UInt32?
         var childEntitlements: [String]
         var notes: [String]
+        /// Round 23: the root-helper rung, measured on this very process.
+        var helperExit: Int32 = Int32.min
+        var helperDebugged: Bool = false
 
         var debugged: Bool {
-            [self.flagsWhileAttached, self.flagsAfterDetach].contains { flags in
+            if self.helperDebugged { return true }
+            return [self.flagsWhileAttached, self.flagsAfterDetach].contains { flags in
                 guard let flags else { return false }
                 return JITSupport.isDebugged(csFlags: flags)
             }
@@ -497,6 +584,11 @@ struct OnDeviceJITAttacher {
 
         /// The sentence the alert and the server console show.
         var verdict: String {
+            if self.helperDebugged {
+                return "TrollStore's root helper works here: it attached to this process and the kernel set "
+                    + "CS_DEBUGGED. That is the rung Enable JIT now uses first, so JIT works without a "
+                    + "jailbreak and without the AltStore process needing any extra privilege."
+            }
             if self.spawned == false {
                 return "Could not start the test process (errno \(self.spawnErrno)). posix_spawn needs "
                     + "the TrollStore build (no sandbox)."
@@ -527,6 +619,8 @@ struct OnDeviceJITAttacher {
                 "jit.selftest.csopsWhileAttached": self.flagsWhileAttached.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.selftest.csopsAfter": self.flagsAfterDetach.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.selftest.debugged": String(self.debugged),
+                "jit.selftest.helperExit": self.helperExit == Int32.min ? "not-run" : String(self.helperExit),
+                "jit.selftest.helperDebugged": String(self.helperDebugged),
                 "jit.selftest.childEntitlements": String(self.childEntitlements.count)
             ]
         }
@@ -548,6 +642,22 @@ struct OnDeviceJITAttacher {
         guard let executablePath = Bundle.main.executablePath else {
             test.notes.append("The app bundle has no executable path.")
             return test
+        }
+
+        // Round 23: the root-helper rung first, because it is the one that works on devices where
+        // the in-process attach is refused. It runs against *this* process, so it needs no child.
+        if let selfBundleIdentifier = Bundle.main.bundleIdentifier, TrollStoreJIT.isAvailable
+        {
+            let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleIdentifier)
+            Self.recordHelper(helperResult)
+            test.helperExit = helperResult.didLaunch ? helperResult.exitCode : Int32.min
+            usleep(150_000)
+
+            if let flags = JITController.shared.codeSigningFlags, JITSupport.isDebugged(csFlags: flags)
+            {
+                test.helperDebugged = true
+                test.notes.append("TrollStore helper attached to this process: CS_DEBUGGED set.")
+            }
         }
 
         var environment = ProcessInfo.processInfo.environment

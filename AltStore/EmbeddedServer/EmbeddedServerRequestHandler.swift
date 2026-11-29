@@ -235,6 +235,15 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                 // Round 21: the target's own signature, which is what AMFI actually consults.
                 // Without these lines the report cannot tell "this build of the app can never be
                 // marked debugged" from "this iOS refuses every attach".
+                // Round 23: whether TrollStore's root helper ran, and what it answered.
+                if let helper = OnDeviceJITAttacher.lastHelper
+                {
+                    for (key, value) in helper.evidence.sorted(by: { $0.key < $1.key })
+                    {
+                        evidence.append(DiagnosisEvidence(key: key, value: value))
+                    }
+                }
+
                 if let audit = OnDeviceJITAttacher.lastAudit
                 {
                     for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key })

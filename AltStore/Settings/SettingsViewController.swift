@@ -1092,8 +1092,6 @@ extension SettingsViewController
         // this is the same label the storyboard shows, and it needs no lookup that could pick the
         // wrong view. See `ensureChevron(on:)` for the chevron itself.
         let label = cell.textLabel
-        label?.font = .boldSystemFont(ofSize: 17)
-        label?.textColor = .white
         label?.numberOfLines = 1
 
         // A static table can hand back a row index the enum does not have if the storyboard and
@@ -1105,6 +1103,13 @@ extension SettingsViewController
             return
         }
 
+        // Round 23 — visual pass on the Settings tab.
+        //
+        // Everything here is *code*, deliberately: round 21 changed these five cells in
+        // Settings.storyboard (removed their `IBUITableViewCellStyleDefault` / `textLabel` binding)
+        // and the tab died on device before it drew, with no .ips. A symbol in the title and a
+        // tinted chevron go through `attributedText` and `tintColor`, which cannot change how the
+        // cells are unarchived.
         let row = ForkRow.allCases[indexPath.row]
         switch row
         {
@@ -1112,23 +1117,76 @@ extension SettingsViewController
             let report = self.cachedReadinessReport
             // Round 20, user's wording: the row is called **Alt Status** (it was "Status — unknown",
             // and "Status" alone was ambiguous next to the server section above it). The state word
-            // stays, because that is the only reason the row exists.
-            label?.text = NSLocalizedString("Alt Status", comment: "") + " — " + report.overall.localizedTitle
+            // stays — now coloured, so the row reads at a glance.
+            label?.attributedText = Self.forkTitle(symbol: "waveform.path.ecg",
+                                                   title: NSLocalizedString("Alt Status", comment: ""),
+                                                   detail: report.overall.localizedTitle,
+                                                   detailColor: Self.color(for: report.overall))
 
         case .moreDetail:
-            label?.text = NSLocalizedString("More detail", comment: "")
+            label?.attributedText = Self.forkTitle(symbol: "person.text.rectangle",
+                                                   title: NSLocalizedString("More detail", comment: ""))
 
         case .certificates:
-            label?.text = NSLocalizedString("Certificates", comment: "")
+            label?.attributedText = Self.forkTitle(symbol: "checkmark.seal",
+                                                   title: NSLocalizedString("Certificates", comment: ""))
 
         case .exportCertificate:
-            label?.text = NSLocalizedString("Export Signing Certificate…", comment: "")
+            label?.attributedText = Self.forkTitle(symbol: "square.and.arrow.up",
+                                                   title: NSLocalizedString("Export Signing Certificate…", comment: ""))
 
         case .enableJIT:
-            label?.text = NSLocalizedString("Enable JIT", comment: "")
+            label?.attributedText = Self.forkTitle(symbol: "bolt.horizontal.fill",
+                                                   title: NSLocalizedString("Enable JIT", comment: ""))
         }
 
         Self.ensureChevron(on: cell)
+    }
+
+    /// One line: a small symbol, the row's name and (for Alt Status) the state word in colour.
+    ///
+    /// The symbol is a `NSTextAttachment`, so it lives inside the label's own text instead of being a
+    /// second view competing with the storyboard's layout.
+    private static func forkTitle(symbol: String,
+                                  title: String,
+                                  detail: String? = nil,
+                                  detailColor: UIColor = .secondaryLabel) -> NSAttributedString
+    {
+        let text = NSMutableAttributedString()
+
+        let configuration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        if let image = UIImage(systemName: symbol, withConfiguration: configuration)?
+            .withTintColor(UIColor(white: 1.0, alpha: 0.85), renderingMode: .alwaysOriginal)
+        {
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = CGRect(x: 0, y: -1.5, width: image.size.width, height: image.size.height)
+            text.append(NSAttributedString(attachment: attachment))
+        }
+
+        text.append(NSAttributedString(string: (text.length > 0 ? "  " : "") + title,
+                                       attributes: [.font: UIFont.boldSystemFont(ofSize: 17),
+                                                    .foregroundColor: UIColor.white]))
+
+        if let detail
+        {
+            text.append(NSAttributedString(string: "  " + detail,
+                                           attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+                                                        .foregroundColor: detailColor]))
+        }
+
+        return text
+    }
+
+    private static func color(for status: ReadinessStatus) -> UIColor
+    {
+        switch status
+        {
+        case .ready: return UIColor(red: 0.30, green: 0.85, blue: 0.45, alpha: 1.0)
+        case .warning: return UIColor(red: 1.00, green: 0.78, blue: 0.25, alpha: 1.0)
+        case .blocked: return UIColor(red: 1.00, green: 0.42, blue: 0.42, alpha: 1.0)
+        case .unknown: return .lightGray
+        }
     }
 
     /// Round 22: exactly one `>`, drawn by UIKit.
@@ -1151,6 +1209,9 @@ extension SettingsViewController
 
         cell.accessoryView = nil
         cell.accessoryType = .disclosureIndicator
+        // The system chevron follows `tintColor`; white at low alpha matches the `Next` asset the
+        // other rows use, so the fork rows do not look like a different table.
+        cell.tintColor = UIColor(white: 1.0, alpha: 0.45)
     }
 
     func perform(forkRow row: ForkRow)

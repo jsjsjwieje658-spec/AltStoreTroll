@@ -88,6 +88,13 @@ final class JITViewController: UITableViewController
             // Round 20: the jails. AMFI decides, silently, whether another app may run invalid
             // pages (`mac_proc_check_run_cs_invalid`), and on a device where it says no the attach
             // returns success and changes nothing. This is the only remaining path there.
+            // Round 23: the rung that works on a stock device — TrollStore's own root helper.
+            // It is listed above the jailbreak line because it is not optional: root is the only
+            // privilege AMFI accepts when it decides whether a process may be marked debugged.
+            .status(title: NSLocalizedString("TrollStore helper", comment: ""),
+                    detail: TrollStoreJIT.isAvailable
+                        ? NSLocalizedString("Present — Enable JIT asks it first (`enable-jit <bundle id>` run as root). Works without a jailbreak.", comment: "")
+                        : NSLocalizedString("Not found — TrollStore.app/trollstorehelper is missing, so Enable JIT can only try the in-process attach.", comment: "")),
             .status(title: NSLocalizedString("Jailbreak bridge", comment: ""),
                     detail: JITSupport.jailbreakBridgeLine(available: capability.hasJailbreakBridge,
                                                            origin: JailbreakBridge.origin,

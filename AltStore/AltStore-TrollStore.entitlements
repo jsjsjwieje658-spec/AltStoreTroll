@@ -49,6 +49,16 @@
 	<key>platform-application</key>
 	<true/>
 
+	<!-- Round 23: needed to start TrollStore's root helper as root.
+	     TrollStore's own app carries exactly this key and its JIT path is a `posix_spawn` with
+	     `posix_spawnattr_set_persona_uid_np(0)` (Shared/TSUtil.m, spawnRoot). Without it the persona
+	     override is refused and the helper exits -1 before it can attach to anything.
+	     This is not one of the entitlements TrollStore's README lists as crashing an app on
+	     iOS 15+/A12+ (that list is com.apple.private.cs.debugger, dynamic-codesigning and
+	     skip-library-validation). -->
+	<key>com.apple.private.persona-mgmt</key>
+	<true/>
+
 	<!-- Run outside the default data container. Needed to read the staging
 	     directory and the shared provisioning-profile directory. -->
 	<key>com.apple.private.security.no-container</key>

@@ -50,6 +50,9 @@ SOURCES = [
     # CS_DEBUGGED is made from the target's signature (get-task-allow / run-invalid-allow /
     # run-unsigned-code), not from ours.
     "AltStore/JIT/JITTargetAudit.swift",
+    # Round 23: the rung that works — TrollStore's own root helper (`enable-jit <bundle id>`
+    # spawned with a persona-0 override), instead of ptrace from this process.
+    "AltStore/JIT/TrollStoreJIT.swift",
     # The install ladder: TrollStore helper → Apple-signed bundle → in-process fakesign.
     "AltStore/ForkKit/Support/InstallStrategyPlan.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).

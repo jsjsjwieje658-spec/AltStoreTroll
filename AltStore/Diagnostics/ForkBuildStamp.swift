@@ -54,6 +54,20 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `trollstore-root-helper-jit`: build 94's self-test proved the syscalls and the target's
+    /// signature were never the problem — `attach=0` and still no CS_DEBUGGED, on a copy of AltStore
+    /// (0x26003005 versus the app's own 0x36003005). What was missing is **privilege**: TrollStore
+    /// does not enable JIT from its app either, it runs `spawnRoot(rootHelperPath(),
+    /// @["enable-jit", appId])` — a `posix_spawn` with `posix_spawnattr_set_persona_uid_np(0)` — and
+    /// the helper's ptrace runs as root. `TrollStoreJIT` now does exactly that (persona SPI + the
+    /// helper's own `enable-jit` command, the same binary, no URL scheme, no jailbreak), and it is
+    /// the first rung of the ladder for both other apps and AltStore itself; the in-process attach
+    /// stays as the fallback and the report now carries `jit.helper.*` and
+    /// `jit.selftest.helperDebugged`. The new entitlement is `com.apple.private.persona-mgmt`, which
+    /// TrollStore.app itself carries. Settings got its visual pass in code (SF Symbol + coloured
+    /// state word + tinted chevron) because round 21 proved that touching those cells in the
+    /// storyboard kills the tab.
+    ///
     /// `settings-crash-revert-and-documents-journal`: build 93 killed the Settings tab on launch of
     /// the screen, and left no .ips — the crash journal could only be read from Settings, i.e. from
     /// the screen that was dying. Two changes: (1) the fork cells' storyboard is back to the
@@ -143,7 +157,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-29-settings-crash-revert-and-documents-journal"
+    static let identifier = "2026-11-29-trollstore-root-helper-jit"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {
