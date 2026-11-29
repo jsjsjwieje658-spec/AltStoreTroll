@@ -111,9 +111,72 @@ enum JailbreakBridge {
 
     // MARK: - What the UI and the report ask
 
-    /// True when a libjailbreak with the debugged call is reachable from this process.
+    /// The honest three-way answer, because build 92's log said `jit.jailbreak: available` and
+    /// `jit.jailbreakReason: no jailbreak` in the same report.
+    ///
+    /// Resolving the symbol proves only that *something* exports it. Dopamine's app bundle and its
+    /// pre-jailbreak files keep a copy of libjailbreak on disk that any process can `dlopen`, so a
+    /// phone that was never jailbroken — or was jailbroken and then rebooted — resolves the symbol
+    /// and still has no daemon to ask. The difference is whether a jailbreak root exists:
+
+    enum State: Equatable {
+        /// A jailbreak root is present and the debugged call resolved: the last rung can work.
+        case available(origin: String)
+        /// The library resolved but no jailbreak root exists: nothing will answer the call.
+        case inactive(origin: String)
+        /// No library at all.
+        case missing
+    }
+
+    static var state: State {
+        guard let resolved = self.resolve() else { return .missing }
+        guard self.jailbreakRoot != nil else { return .inactive(origin: resolved.origin) }
+        return .available(origin: resolved.origin)
+    }
+
+    /// True only when the call can actually reach a daemon — not merely when the symbol exists.
     static var isAvailable: Bool {
-        self.resolve() != nil
+        if case .available = self.state { return true }
+        return false
+    }
+
+    /// True when a library was found but there is no jailbreak to talk to (the build 92 situation).
+    static var isInactive: Bool {
+        if case .inactive = self.state { return true }
+        return false
+    }
+
+    /// One word for the diagnosis report: `available`, `inactive` or `missing`.
+    static var stateName: String {
+        switch self.state {
+        case .available: return "available"
+        case .inactive: return "inactive"
+        case .missing: return "missing"
+        }
+    }
+
+    /// Where a running jailbreak would live, or nil when there is none.
+    ///
+    /// Rootless (`/var/jb`) and rootful (`/`) layouts are both accepted; roothide publishes its
+    /// randomised root through the environment variables read above.
+    private static var jailbreakRoot: String? {
+        for variable in ["JB_ROOT_PATH", "JBROOT", "JailbreakRoot"] {
+            if let root = ProcessInfo.processInfo.environment[variable], !root.isEmpty {
+                return root
+            }
+        }
+
+        for path in ["/var/jb/usr/lib/libjailbreak.dylib",
+                     "/var/jb/basebin/jbctl",
+                     "/var/jb/Applications/Sileo.app",
+                     "/usr/lib/libjailbreak.dylib"]
+        {
+            if FileManager.default.fileExists(atPath: path) {
+                return (path as NSString).deletingLastPathComponent
+            }
+        }
+
+        return nil
     }
 
     /// Where the symbol came from (`/var/jb/usr/lib/libjailbreak.dylib`, …), or nil.
@@ -132,6 +195,11 @@ enum JailbreakBridge {
 
         guard let resolved = self.resolve() else {
             return "libjailbreak is not reachable (no jailbreak on this device, or the symbol is missing)."
+        }
+
+        if self.jailbreakRoot == nil {
+            return "libjailbreak resolved from " + resolved.origin + ", but there is no jailbreak root on "
+                + "this device, so no daemon can answer it. Nothing on the jailbreak rung is expected to work."
         }
 
         let result = resolved.function(UInt64(pid), true)

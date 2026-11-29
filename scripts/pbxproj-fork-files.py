@@ -46,6 +46,10 @@ SOURCES = [
     # Reads an .ipa's ZIP central directory (no unzip) so the installer knows whether the
     # bundle carries embedded.mobileprovision before choosing a strategy.
     "AltStore/ForkKit/Support/IPAZipIndex.swift",
+    # Round 21: reads the *target's* embedded entitlements, because AMFI's decision to skip
+    # CS_DEBUGGED is made from the target's signature (get-task-allow / run-invalid-allow /
+    # run-unsigned-code), not from ours.
+    "AltStore/JIT/JITTargetAudit.swift",
     # The install ladder: TrollStore helper → Apple-signed bundle → in-process fakesign.
     "AltStore/ForkKit/Support/InstallStrategyPlan.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).

@@ -54,6 +54,25 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `target-signature-audit-and-selftest`: build 92 answered the next question itself. AMFI's
+    /// `proc_check_run_cs_invalid` consults the **target's** entitlements — `get-task-allow`, else
+    /// `run-invalid-allow`, else `run-unsigned-code`, else `_permitUnrestrictedDebugging()` — so the
+    /// report now carries them: `JITTargetAudit` reads the target's executable with
+    /// `proc_pidpath` + `MachOEntitlements` and records `jit.target.amfi` (allows/refuses) and the
+    /// three keys. Settings → Enable JIT gained **Test JIT mechanism**, which spawns a throwaway
+    /// copy of this app (known-good signature), attaches to it exactly like the real path and
+    /// records `jit.selftest.*`: that separates "this app can never be marked debugged" from "this
+    /// firmware refuses every attach", instead of leaving both as "JIT doesn't work".
+    /// `JailbreakBridge` also stopped lying: it reported `available` because `dlsym` found the
+    /// symbol in the copy of libjailbreak that sits on disk without a jailbreak, while the same
+    /// report said `no jailbreak` — it now checks for a jailbreak *root* and reports
+    /// available/inactive/missing, and it is not on the JIT path at all.
+    /// Settings → Server Alt is a terminal: black, green monospaced, prompt and cursor, toolbar
+    /// (Clear · Pause · Back) and an explicit ‹ Settings button. The five fork rows are plain cells
+    /// now — the storyboard's `IBUITableViewCellStyleDefault` gave each of them a UIKit-made
+    /// `textLabel`, so the storyboard's own chevron image view was never laid out and no runtime
+    /// accessory could appear next to the text; the chevron is verified in `willDisplay`.
+    ///
     /// `amfi-jailbreak-rung-and-server-console`: build 91's log answered *why* JIT still failed and
     /// the answer is in XNU, not in our code: after a successful attach the kernel calls
     /// `cs_allow_invalid(t)` (bsd/kern/mach_process.c), which returns early — silently, with ptrace
@@ -114,7 +133,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-29-amfi-jailbreak-rung-and-server-console"
+    static let identifier = "2026-11-29-target-signature-audit-and-selftest"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

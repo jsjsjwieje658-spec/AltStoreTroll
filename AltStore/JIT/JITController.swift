@@ -133,6 +133,21 @@ final class JITController {
         return JITSupport.isDebugged(csFlags: flags) ? nil : "The child process ran, but CS_DEBUGGED was not set (flags 0x" + String(flags, radix: 16) + ")."
     }
 
+    /// The target half of `OnDeviceJITAttacher.runSelfTest()`.
+    ///
+    /// This process only exists so the parent has something with a known signature to attach to, so
+    /// it must not run UIKit and must not exit before the parent measures it: it parks in `sleep`.
+    /// The parent kills it when it is done.
+    ///
+    /// Returns true when the caller must stop launching (the probe path).
+    static func performJITProbeIfNeeded() -> Bool {
+        guard ProcessInfo.processInfo.environment[JITSupport.jitProbeMarker] == "1" else { return false }
+
+        while true {
+            sleep(1)
+        }
+    }
+
     /// Called as early as possible from `AppDelegate`. When this process *is* the spawned child,
     /// it becomes traced by its parent and exits immediately.
     ///
@@ -165,7 +180,8 @@ final class JITController {
             "jit.trollstore": String(capability.isTrollStoreInstalled),
             "jit.preferredBackend": capability.preferredBackend.rawValue,
             "jit.jailbreak": capability.hasJailbreakBridge ? "available" : "missing",
-            "jit.jailbreakOrigin": JailbreakBridge.origin ?? "none"
+            "jit.jailbreakOrigin": JailbreakBridge.origin ?? "none",
+            "jit.jailbreakState": JailbreakBridge.stateName
         ]
     }
 }

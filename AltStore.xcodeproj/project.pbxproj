@@ -597,6 +597,7 @@
 		F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FCF985CB6001569240840F /* JailbreakBridge.swift */; };
 		F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */; };
 		F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */; };
+		F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1371,6 +1372,7 @@
 		F0FCF985CB6001569240840F /* JailbreakBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JailbreakBridge.swift; path = "AltStore/JIT/JailbreakBridge.swift"; sourceTree = SOURCE_ROOT; };
 		F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerActivityLog.swift; path = "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift"; sourceTree = SOURCE_ROOT; };
 		F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltServerConsoleViewController.swift; path = "AltStore/Diagnostics/AltServerConsoleViewController.swift"; sourceTree = SOURCE_ROOT; };
+		F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITTargetAudit.swift; path = "AltStore/JIT/JITTargetAudit.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1500,6 +1502,7 @@
 				F05E88E16659AFCF096C3614 /* LocalFakesigner.swift */,
 				F0373C93217AAC41BD5B60BD /* TrollStoreHelperRunner.swift */,
 				F0A5D620194FED46C6DD7BA7 /* IPAZipIndex.swift */,
+				F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */,
 				F09CC6FC8673360E75B8F869 /* InstallStrategyPlan.swift */,
 				F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
@@ -1559,6 +1562,8 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 
 
@@ -3683,6 +3688,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */,
 				F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */,
 				F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */,
 				F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */,
@@ -4597,7 +4603,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4667,7 +4673,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

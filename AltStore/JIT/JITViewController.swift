@@ -28,6 +28,7 @@ final class JITViewController: UITableViewController
     {
         case status(title: String, detail: String)
         case enableSelf
+        case selfTest
         case enableForApp(name: String, bundleIdentifier: String)
         case note(String)
     }
@@ -89,13 +90,26 @@ final class JITViewController: UITableViewController
             // returns success and changes nothing. This is the only remaining path there.
             .status(title: NSLocalizedString("Jailbreak bridge", comment: ""),
                     detail: JITSupport.jailbreakBridgeLine(available: capability.hasJailbreakBridge,
-                                                           origin: JailbreakBridge.origin))
+                                                           origin: JailbreakBridge.origin,
+                                                           inactive: JailbreakBridge.isInactive))
         ]
 
         if !capability.isDebugged, capability.preferredBackend == .selfAttach
         {
             processRows.append(.enableSelf)
         }
+
+        // Round 21: the target's signature is what AMFI consults, so show what the last attempt
+        // found — and give the mechanism a test that does not depend on any installed app.
+        if let audit = OnDeviceJITAttacher.lastAudit
+        {
+            processRows.append(.status(title: NSLocalizedString("Last JIT target", comment: ""),
+                                       detail: (audit.bundleIdentifier ?? audit.executablePath ?? "?")
+                                           + " — AMFI " + audit.amfiVerdict
+                                           + ", " + String(audit.entitlements.count) + " entitlements"))
+        }
+
+        processRows.append(.selfTest)
 
         if let reason = JITSupport.unavailableReason(capability: capability)
         {
@@ -170,6 +184,39 @@ final class JITViewController: UITableViewController
         }
     }
 
+    /// Round 21 — measures the attach mechanism with a target whose signature we control, so a
+    /// failure can be attributed to the app or to the system instead of "JIT doesn't work".
+    private func runSelfTest()
+    {
+        let alert = UIAlertController(title: NSLocalizedString("Test JIT mechanism", comment: ""),
+                                      message: NSLocalizedString("Starting a test process…", comment: ""),
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
+        self.present(alert, animated: true)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let test = OnDeviceJITAttacher.runSelfTest()
+
+            OperationJournalRecorder.shared.note("jit-selftest", test.verdict)
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+
+                alert.dismiss(animated: true)
+
+                let result = UIAlertController(title: test.succeeded
+                                                ? NSLocalizedString("Mechanism works", comment: "")
+                                                : NSLocalizedString("Mechanism refused", comment: ""),
+                                               message: test.verdict,
+                                               preferredStyle: .alert)
+                result.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
+                self.present(result, animated: true)
+
+                self.rebuild()
+            }
+        }
+    }
+
     private func showAlert(message: String)
     {
         let alert = UIAlertController(title: NSLocalizedString("JIT", comment: ""), message: message, preferredStyle: .alert)
@@ -222,6 +269,13 @@ final class JITViewController: UITableViewController
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
 
+        case .selfTest:
+            content.text = NSLocalizedString("Test JIT mechanism", comment: "")
+            content.secondaryText = NSLocalizedString("Attaches to a throwaway copy of AltStore and reports whether this device marks it debuggable. Changes nothing else.", comment: "")
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+
         case .enableForApp(let name, let bundleIdentifier):
             content.text = name
             content.secondaryText = bundleIdentifier
@@ -246,6 +300,9 @@ final class JITViewController: UITableViewController
         {
         case .enableSelf:
             self.enableJITForThisApp()
+
+        case .selfTest:
+            self.runSelfTest()
 
         case .enableForApp(_, let bundleIdentifier):
             if let app = self.installedApps.first(where: { $0.bundleIdentifier == bundleIdentifier })

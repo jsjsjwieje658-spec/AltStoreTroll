@@ -63,6 +63,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             return false
         }
 
+        // Round 21: the target half of Settings → Enable JIT → "Test JIT mechanism". A copy of this
+        // app spawned with this variable set parks in `sleep` so the parent can attach to a process
+        // whose signature is known good; it never reaches UIKit.
+        if JITController.performJITProbeIfNeeded()
+        {
+            return false
+        }
+
         // Round 15: rescue keychain items that only live in the iCloud keychain.
         //
         // A TrollStore/ldid-signed build cannot read the synchronizable keychain, so an install

@@ -147,6 +147,12 @@ public enum JITSupport {
     /// Environment variable that tells the freshly spawned copy "you are the tracer child".
     public static let selfAttachMarker = "ALTSTORE_SELF_JIT_CHILD"
 
+    /// Environment variable that tells a spawned copy of the app "you exist to be attached to".
+    ///
+    /// Round 21: the self-test needs a target whose signature we know, and the only such process on
+    /// a stock device is a copy of this app (get-task-allow + platform-application + no sandbox).
+    public static let jitProbeMarker = "ALTSTORE_JIT_PROBE_CHILD"
+
     // MARK: Process matching
 
     /// One row of `sysctl(KERN_PROC_ALL)`, kept free of platform types so it can be tested.
@@ -204,13 +210,23 @@ public enum JITSupport {
     }
 
     /// One line for the "Jailbreak bridge" row (round 20).
-    public static func jailbreakBridgeLine(available: Bool, origin: String?) -> String {
+    /// Round 21: three answers, not two. A library that resolves without a jailbreak root used to be
+    /// reported as "Available" while the same screen said "no jailbreak".
+    public static func jailbreakBridgeLine(available: Bool, origin: String?, inactive: Bool = false) -> String {
         if available {
             let where_ = origin.map { " (" + $0 + ")" } ?? ""
             return "Available" + where_ + " — the last rung can mark an app debugged even when the "
                 + "kernel refuses the attach."
         }
-        return "Missing — this device is not jailbroken, so the attach is the only rung."
+
+        if inactive {
+            let where_ = origin.map { " (" + $0 + ")" } ?? ""
+            return "Not usable" + where_ + " — the library is on disk but this device has no jailbreak "
+                + "root, so nothing answers the call. Ignore this line: JIT does not need it."
+        }
+
+        return "Missing — no jailbreak on this device. Nothing else changes: the attach is the path, "
+            + "and JIT is designed to work without a jailbreak."
     }
 
     /// Why nothing works, when nothing works.

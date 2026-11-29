@@ -142,7 +142,7 @@ struct OnDeviceJITAttacher {
                                 "jit.attempts": attempts.joined(separator: ","),
                                 "jit.csopsAfter": flags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                                 "jit.tracerCsops": tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                                "jit.jailbreak": JailbreakBridge.isAvailable ? "available" : "missing"]
+                                "jit.jailbreak": JailbreakBridge.stateName]
                 evidence["jit.jailbreakReason"] = jailbreakReason ?? "no jailbreak"
                 return evidence
             case .selfAttachFailed(let reason):
@@ -224,6 +224,18 @@ struct OnDeviceJITAttacher {
 
         let controller = JITController.shared
         let tracerFlags = controller.codeSigningFlags
+
+        // Round 21: read the target's own code signature before touching it. AMFI's answer — the
+        // silent "no" that leaves CS_DEBUGGED off — is decided by the *target's* entitlements, so
+        // this is the one fact that turns "the attach returned 0 and nothing happened" into a
+        // statement about the app. See `JITTargetAudit`.
+        Self.recordAudit(JITTargetAudit.audit(pid: target.pid))
+        ServerActivityLog.shared.append(category: "jit",
+                                        message: "target " + target.name + " entitlements: "
+                                            + (Self.lastAudit?.entitlements.isEmpty == false
+                                               ? String(Self.lastAudit?.entitlements.count ?? 0) + " keys, AMFI "
+                                                   + (Self.lastAudit?.amfiVerdict ?? "?")
+                                               : "unreadable"))
 
         // Rung 0 — the request names this app.
         //
@@ -426,6 +438,174 @@ struct OnDeviceJITAttacher {
             reasons.append(jailbreakReason)
         }
         return .failure(.selfAttachFailed(reason: reasons.joined(separator: " ")))
+    }
+
+    // MARK: - Target audit
+
+    private static let auditLock = NSLock()
+    private static var storedAudit: JITTargetAudit.Report?
+
+    private static func recordAudit(_ report: JITTargetAudit.Report) {
+        Self.auditLock.lock()
+        Self.storedAudit = report
+        Self.auditLock.unlock()
+    }
+
+    /// The audit of the last target this attacher looked at, for the diagnosis report.
+    static var lastAudit: JITTargetAudit.Report? {
+        Self.auditLock.lock()
+        defer { Self.auditLock.unlock() }
+        return Self.storedAudit
+    }
+
+    // MARK: - Self-test (round 21)
+
+    /// Measures the attach mechanism on this device, with a target whose signature we control.
+    ///
+    /// The problem with debugging JIT from user reports is that every failing target is a different
+    /// app with a different signature, so "attach returned 0 but CS_DEBUGGED is missing" says
+    /// nothing about *which* half failed. This test removes that variable: it spawns a copy of this
+    /// very app (so the target certainly has `get-task-allow`, `platform-application` and no
+    /// sandbox), attaches to it exactly the way the real path does, and reads the child's `csops`.
+    ///
+    ///   * child debugged → the mechanism works; a failing app is failing because of its own
+    ///     signature (see `JITTargetAudit`),
+    ///   * child not debugged → the system refuses this kind of attach on this iOS build, and no
+    ///     target can work.
+    ///
+    /// It never touches the user's apps and always kills its child.
+    struct SelfTest {
+        var spawned: Bool
+        var spawnErrno: Int32
+        var childPid: Int32
+        var taskPortResult: kern_return_t
+        var attachResult: CInt
+        var attachErrno: Int32
+        var flagsWhileAttached: UInt32?
+        var flagsAfterDetach: UInt32?
+        var childEntitlements: [String]
+        var notes: [String]
+
+        var debugged: Bool {
+            [self.flagsWhileAttached, self.flagsAfterDetach].contains { flags in
+                guard let flags else { return false }
+                return JITSupport.isDebugged(csFlags: flags)
+            }
+        }
+
+        var succeeded: Bool { self.debugged }
+
+        /// The sentence the alert and the server console show.
+        var verdict: String {
+            if self.spawned == false {
+                return "Could not start the test process (errno \(self.spawnErrno)). posix_spawn needs "
+                    + "the TrollStore build (no sandbox)."
+            }
+            if self.taskPortResult != KERN_SUCCESS {
+                return "iOS refused the task port for the test process (kern_return \(self.taskPortResult))."
+            }
+            if self.attachResult != 0 {
+                return "ptrace was refused for the test process (errno \(self.attachErrno)). "
+                    + "That is the sandbox/entitlement half, not AMFI."
+            }
+            if self.debugged {
+                return "The mechanism works on this device: a process signed like AltStore became CS_DEBUGGED "
+                    + "after the attach. An app that still fails is refusing because of its own signature "
+                    + "(no get-task-allow / run-invalid-allow / run-unsigned-code)."
+            }
+            return "The attach was accepted but the kernel did not set CS_DEBUGGED even on a process signed "
+                + "like AltStore, so this iOS build refuses the debugger policy itself. No userland app can "
+                + "change that; a jailbreak or Apple's own debugger is required on this firmware."
+        }
+
+        var evidence: [String: String] {
+            [
+                "jit.selftest.spawned": String(self.spawned),
+                "jit.selftest.childPid": String(self.childPid),
+                "jit.selftest.taskPort": String(self.taskPortResult),
+                "jit.selftest.attach": String(self.attachResult),
+                "jit.selftest.csopsWhileAttached": self.flagsWhileAttached.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                "jit.selftest.csopsAfter": self.flagsAfterDetach.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                "jit.selftest.debugged": String(self.debugged),
+                "jit.selftest.childEntitlements": String(self.childEntitlements.count)
+            ]
+        }
+    }
+
+    /// Runs the whole test synchronously (a few hundred milliseconds) — call it off the main thread.
+    static func runSelfTest() -> SelfTest {
+        var test = SelfTest(spawned: false,
+                            spawnErrno: 0,
+                            childPid: 0,
+                            taskPortResult: KERN_FAILURE,
+                            attachResult: -1,
+                            attachErrno: 0,
+                            flagsWhileAttached: nil,
+                            flagsAfterDetach: nil,
+                            childEntitlements: [],
+                            notes: [])
+
+        guard let executablePath = Bundle.main.executablePath else {
+            test.notes.append("The app bundle has no executable path.")
+            return test
+        }
+
+        var environment = ProcessInfo.processInfo.environment
+        environment[JITSupport.jitProbeMarker] = "1"
+        environment[JITSupport.selfAttachMarker] = nil
+
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") }
+        envp.append(nil)
+        defer {
+            for pointer in argv where pointer != nil { free(pointer!) }
+            for pointer in envp where pointer != nil { free(pointer!) }
+        }
+
+        var childPid: pid_t = 0
+        let spawnResult = posix_spawn(&childPid, executablePath, nil, nil, argv, envp)
+        guard spawnResult == 0 else {
+            test.spawnErrno = spawnResult
+            return test
+        }
+
+        test.spawned = true
+        test.childPid = childPid
+
+        defer {
+            kill(childPid, SIGKILL)
+            var status: Int32 = 0
+            _ = waitpid(childPid, &status, 0)
+        }
+
+        // Let the child reach its probe loop before attaching to it.
+        usleep(400_000)
+
+        test.childEntitlements = JITTargetAudit.audit(pid: childPid).entitlements
+
+        var port: mach_port_t = 0
+        test.taskPortResult = Self.taskForPid(mach_task_self_, childPid, &port)
+        guard test.taskPortResult == KERN_SUCCESS else { return test }
+        defer { mach_port_deallocate(mach_task_self_, port) }
+
+        test.attachResult = JITController.ptraceCall(JITSupport.ptAttachEXC, childPid, nil, 0)
+        test.attachErrno = errno
+        guard test.attachResult == 0 else { return test }
+
+        usleep(150_000)
+        test.flagsWhileAttached = JITController.shared.codeSigningFlags(of: childPid)
+
+        _ = JITController.ptraceCall(JITSupport.ptDetach, childPid, nil, 0)
+        usleep(100_000)
+        test.flagsAfterDetach = JITController.shared.codeSigningFlags(of: childPid)
+
+        OperationJournalRecorder.shared.note("jit-selftest",
+                                             "debugged=" + String(test.debugged)
+                                             + " attach=" + String(test.attachResult)
+                                             + " csops=" + (test.flagsAfterDetach.map { "0x" + String($0, radix: 16) } ?? "?"))
+        ServerActivityLog.shared.append(category: "jit", message: "self-test: " + test.verdict)
+
+        return test
     }
 
     /// Drops a csops answer that is nil, and keeps the value otherwise.

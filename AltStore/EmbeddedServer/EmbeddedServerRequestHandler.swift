@@ -232,6 +232,17 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                     evidence.append(DiagnosisEvidence(key: "jit.processName", value: name))
                 }
 
+                // Round 21: the target's own signature, which is what AMFI actually consults.
+                // Without these lines the report cannot tell "this build of the app can never be
+                // marked debugged" from "this iOS refuses every attach".
+                if let audit = OnDeviceJITAttacher.lastAudit
+                {
+                    for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key })
+                    {
+                        evidence.append(DiagnosisEvidence(key: key, value: value))
+                    }
+                }
+
                 let error = ALTServerError(.unknownRequest)
                 DiagnosisRecorder.shared.record(error,
                                                 operation: "enableJIT",
