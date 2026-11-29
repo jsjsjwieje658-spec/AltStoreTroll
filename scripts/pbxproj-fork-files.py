@@ -34,6 +34,7 @@ GROUP_NAME = "Fork Additions"
 SOURCES = [
     "AltStore/Components/AltContentUnavailableView.swift",
     "AltStore/EmbeddedServer/EmbeddedServer.swift",
+    "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift",
     "AltStore/EmbeddedServer/LoopbackConnection.swift",
     "AltStore/EmbeddedServer/EmbeddedServerRequestHandler.swift",
     "AltStore/EmbeddedServer/LocalAppInstaller.swift",

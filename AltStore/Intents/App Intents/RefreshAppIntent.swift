@@ -79,6 +79,16 @@ struct RefreshAppIntent: AppIntent
             return .result(dialog: "\(self.app.name) was not installed by AltStore, so it has no expiring profile to refresh.")
         }
 
+        // Round 16: start the embedded AltServer for the duration of the refresh and stop it
+        // afterwards (see EmbeddedServerCoordinator). Without this, a refresh started from
+        // Shortcuts ran in the background, where this fork stops the server by design.
+        let startedBySession = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            EmbeddedServerCoordinator.shared.beginExternalWork(reason: "Shortcuts: Refresh App") { started in
+                continuation.resume(returning: started)
+            }
+        }
+        _ = startedBySession
+
         do
         {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -107,10 +117,12 @@ struct RefreshAppIntent: AppIntent
                 operation.ignoresServerNotFoundError = false
             }
 
+            EmbeddedServerCoordinator.shared.endExternalWork()
             return .result(dialog: "Refreshed \(self.app.name).")
         }
         catch
         {
+            EmbeddedServerCoordinator.shared.endExternalWork()
             throw IntentError(error)
         }
     }

@@ -1103,9 +1103,25 @@ extension SettingsViewController
     /// build these rows in code inside a code-only section; that crashed UIKit
     /// (`-tableview:indentationLevelForRowAtIndexPath:` throws for a static table view — ips
     /// 2026-11-28-130953 and -133342), so the rows moved into the storyboard instead.
+    /// Colour the "detail" line starts from. Round 16 sets `detailTextLabel.textColor = nil` on
+    /// some rows to "reset" it, and `nil` means *black* — invisible on this dark background.
+    static let forkDetailColor = UIColor(white: 1.0, alpha: 0.6)
+
     func configure(forkCell cell: UITableViewCell, at indexPath: IndexPath)
     {
         cell.accessoryType = .disclosureIndicator
+
+        // Round 16 — "chữ của các mục bổ sung bị lồng giữa font chữ mới và cũ".
+        // Cause: the five cells added in round 15 in Settings.storyboard pointed their
+        // `textLabel`/`detailTextLabel` outlets at label ids that did not exist (three of them at
+        // the same template id), so UIKit built its own Subtitle labels *on top of* the two
+        // storyboard labels — two strings drawn at the same spot in two different fonts
+        // (semibold 17 vs boldSystem 17). The cells are rebuilt with correct outlets and one
+        // typography; these lines pin it so a future storyboard edit cannot reintroduce the mix.
+        cell.textLabel?.font = .boldSystemFont(ofSize: 17)
+        cell.detailTextLabel?.font = .systemFont(ofSize: 13)
+        cell.detailTextLabel?.numberOfLines = 2
+        cell.detailTextLabel?.textColor = Self.forkDetailColor
 
         let row = ForkRow.allCases[indexPath.row]
         switch row
@@ -1117,14 +1133,14 @@ extension SettingsViewController
             cell.detailTextLabel?.textColor = Self.color(for: report.overall)
 
         case .moreDetail:
-            cell.detailTextLabel?.textColor = nil
+            cell.detailTextLabel?.textColor = Self.forkDetailColor
             let snapshot = SigningAccountSnapshotStore().load()
             cell.textLabel?.text = NSLocalizedString("More detail", comment: "")
             cell.detailTextLabel?.text = snapshot?.settingsRowDetail(now: Date())
                 ?? NSLocalizedString("How many App IDs, certificates and devices this Apple ID has", comment: "")
 
         case .certificates:
-            cell.detailTextLabel?.textColor = nil
+            cell.detailTextLabel?.textColor = Self.forkDetailColor
             let snapshot = SigningAccountSnapshotStore().load()
             cell.textLabel?.text = NSLocalizedString("Certificates", comment: "")
             if let snapshot
@@ -1139,12 +1155,12 @@ extension SettingsViewController
             }
 
         case .exportCertificate:
-            cell.detailTextLabel?.textColor = nil
+            cell.detailTextLabel?.textColor = Self.forkDetailColor
             cell.textLabel?.text = NSLocalizedString("Export Signing Certificate…", comment: "")
             cell.detailTextLabel?.text = NSLocalizedString("Hand it to LiveContainer (JIT-Less mode)", comment: "")
 
         case .enableJIT:
-            cell.detailTextLabel?.textColor = nil
+            cell.detailTextLabel?.textColor = Self.forkDetailColor
             cell.textLabel?.text = NSLocalizedString("Enable JIT", comment: "")
             let capability = JITController.shared.capability
             cell.detailTextLabel?.text = capability.isDebugged

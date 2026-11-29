@@ -76,6 +76,14 @@ extension OperationError
     
     static func appNotFound(name: String?) -> OperationError { OperationError(code: .appNotFound, appName: name) }
     static func openAppFailed(name: String) -> OperationError { OperationError(code: .openAppFailed, appName: name) }
+
+    /// Round 16: "Enable JIT" failures now carry the *reason* (TrollStore URL scheme off, no
+    /// get-task-allow, …). Before this, the only thing a user ever saw was
+    /// "AltServer does not support this request." — which is true but says nothing about what to
+    /// do, and is the exact message in the round-16 device log.
+    static func jitUnavailable(name: String, reason: String, file: String = #fileID, line: UInt = #line) -> OperationError {
+        OperationError(code: .openAppFailed, failureReason: reason, appName: name, sourceFile: file, sourceLine: line)
+    }
     
     static func maximumAppIDLimitReached(appName: String, requiredAppIDs: Int, availableAppIDs: Int, expirationDate: Date) -> OperationError {
         OperationError(code: .maximumAppIDLimitReached, appName: appName, requiredAppIDs: requiredAppIDs, availableAppIDs: availableAppIDs, expirationDate: expirationDate)

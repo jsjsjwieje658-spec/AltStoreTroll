@@ -127,8 +127,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     {
         // Make sure to update SceneDelegate.sceneDidEnterBackground() as well.
 
-        // Requirement of this fork: the server exists only while the app is open.
-        EmbeddedServer.shared.stop()
+        // Requirement of this fork: the server exists only while the app is open — **except**
+        // inside an external-work session (Shortcuts refresh), where it must stay up until the
+        // refresh finishes and is then stopped by the session itself (round 16).
+        EmbeddedServerCoordinator.shared.suspendIfIdle()
 
         ServerManager.shared.stopDiscovering()
                 

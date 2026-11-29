@@ -221,6 +221,10 @@
 	</array>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
+		<!-- Round 16: TrollStore registers this scheme instead of its own name (TrollStore README,
+		     "URL Scheme"), and Enable JIT has to know whether it is registered before handing over.
+		     Without this entry `canOpenURL` always answers NO. -->
+		<string>apple-magnifier</string>
 		<string>altstore-com.rileytestut.AltStore</string>
 		<string>altstore-com.rileytestut.AltStore.Beta</string>
 		<string>altstore-com.rileytestut.Delta</string>

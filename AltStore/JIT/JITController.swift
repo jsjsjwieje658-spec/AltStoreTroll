@@ -49,6 +49,17 @@ final class JITController {
         return result == 0 ? flags : nil
     }
 
+    /// True when iOS can open `apple-magnifier://` at all, i.e. TrollStore registered its URL
+    /// scheme. Requires `apple-magnifier` in `LSApplicationQueriesSchemes` (Info.plist).
+    ///
+    /// This is the difference between "JIT failed" and "TrollStore is not listening": with the
+    /// scheme off, `UIApplication.open` returns false and the user sees nothing happen at all —
+    /// exactly the state the round-16 log was in.
+    var trollStoreSchemeIsRegistered: Bool {
+        guard let url = URL(string: JITSupport.trollStoreScheme + "://enable-jit") else { return false }
+        return UIApplication.shared.canOpenURL(url)
+    }
+
     var isDebugged: Bool {
         guard let flags = self.codeSigningFlags else { return false }
         return JITSupport.isDebugged(csFlags: flags)
@@ -78,6 +89,14 @@ final class JITController {
     /// method finishes with `stillAlive == false` in that case — that is expected, not a failure.
     func enableJITThroughTrollStore(bundleIdentifier: String, completion: @escaping (Bool) -> Void) {
         guard let url = JITSupport.enableJITURL(bundleIdentifier: bundleIdentifier) else {
+            completion(false)
+            return
+        }
+
+        // Report the real reason in the journal instead of a silent `false`.
+        guard self.trollStoreSchemeIsRegistered else {
+            OperationJournalRecorder.shared.note("enableJIT",
+                                                 "apple-magnifier:// is not registered — TrollStore → Settings → URL Scheme is off")
             completion(false)
             return
         }
@@ -171,6 +190,7 @@ final class JITController {
             "jit.getTaskAllow": String(capability.hasGetTaskAllow),
             "jit.sandboxed": String(capability.isSandboxed),
             "jit.trollstore": String(capability.isTrollStoreInstalled),
+            "jit.schemeRegistered": String(self.trollStoreSchemeIsRegistered),
             "jit.preferredBackend": capability.preferredBackend.rawValue
         ]
     }

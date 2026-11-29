@@ -591,6 +591,7 @@
 		F0CB14331A2648B939964150 /* RefreshAppIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00353008BA11396285F4670 /* RefreshAppIntent.swift */; };
 		F05D15E7BB323F055D820D9D /* DeviceAwareViewAppIntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */; };
 		F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F062676836EDD4BD454EAF1C /* X509Validity.swift */; };
+		F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1359,6 +1360,7 @@
 		F00353008BA11396285F4670 /* RefreshAppIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RefreshAppIntent.swift; path = "AltStore/Intents/App Intents/RefreshAppIntent.swift"; sourceTree = SOURCE_ROOT; };
 		F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceAwareViewAppIntentHandler.swift; path = "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift"; sourceTree = SOURCE_ROOT; };
 		F062676836EDD4BD454EAF1C /* X509Validity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = X509Validity.swift; path = "AltStore/ForkKit/Support/X509Validity.swift"; sourceTree = SOURCE_ROOT; };
+		F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerCoordinator.swift; path = "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1480,6 +1482,7 @@
 			children = (
 				F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */,
 				F0D4E0D611D8B066B2D4D776 /* EmbeddedServer.swift */,
+				F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */,
 				F0DFE4BA84C5E4B7AD0DF214 /* LoopbackConnection.swift */,
 				F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */,
 				F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */,
@@ -1541,6 +1544,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3661,6 +3665,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */,
 				F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */,
 				F05D15E7BB323F055D820D9D /* DeviceAwareViewAppIntentHandler.swift in Sources */,
 				F02FD9E7D565EE83EA4BF6F1 /* JITSupport.swift in Sources */,
@@ -4569,7 +4574,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 88;
+				CURRENT_PROJECT_VERSION = 89;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4639,7 +4644,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 88;
+				CURRENT_PROJECT_VERSION = 89;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

@@ -54,6 +54,19 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `jit-trollstore-path`: log zip of round 16 (build 2.3.12.87) explained the JIT failure and
+    /// the font bug. Every `enableJIT` report said
+    /// `AltServer.ServerError code 11 — "AltServer does not support this request."`, because
+    /// My Apps → Enable JIT still went through `EnableUnsignedCodeExecutionRequest`, which needs a
+    /// debugserver the embedded server does not have. That operation now takes the TrollStore path
+    /// (`apple-magnifier://enable-jit`, with a pre-flight `canOpenURL` check so "URL Scheme is off"
+    /// is reported instead of silence), and the server is only used when the device has no
+    /// TrollStore. Shortcuts refreshes keep an `EmbeddedServerCoordinator` session alive so the
+    /// server outlives `applicationDidEnterBackground` and stops when the last refresh ends. The
+    /// five Settings cells added in round 15 were rebuilt: their `textLabel`/`detailTextLabel`
+    /// outlets pointed at ids that did not exist, so UIKit drew its own labels over the storyboard
+    /// ones — the "lồng font" the user saw.
+    ///
     /// `apple-signed-first`: log.zip-8 proved the previous ordering wrong. Every install ran
     /// `mode=trollstore-fakesign (TrollStore helper missing)` — decided from the *device* — and
     /// installd answered 0xe800801c, while the Apple-signed bundle AltSign had just produced sat
@@ -64,7 +77,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-28-apple-signed-first"
+    static let identifier = "2026-11-28-jit-trollstore-path"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

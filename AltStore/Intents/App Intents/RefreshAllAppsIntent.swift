@@ -159,7 +159,16 @@ private extension RefreshAllAppsIntent
         
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
         let installedApps = await context.perform { InstalledApp.fetchAppsForRefreshingAll(in: context) }
-        
+
+        // Round 16: same session as the iOS 16 path — the embedded AltServer must be listening
+        // while a Shortcuts refresh runs (this fork stops it on background otherwise) and is
+        // stopped again when the refresh ends.
+        _ = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            EmbeddedServerCoordinator.shared.beginExternalWork(reason: "Shortcuts: Refresh All Apps") { started in
+                continuation.resume(returning: started)
+            }
+        }
+
         try await withCheckedThrowingContinuation { continuation in
             let operation = AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: self.presentsNotifications) { (result) in
                 do
@@ -185,6 +194,11 @@ private extension RefreshAllAppsIntent
             }
             
             operation.ignoresServerNotFoundError = false
+
+            // The completion handler above always runs, so the session is closed exactly once.
+            operation.completionBlock = {
+                EmbeddedServerCoordinator.shared.endExternalWork()
+            }
             
             self.progress.addChild(operation.progress, withPendingUnitCount: 1)
             

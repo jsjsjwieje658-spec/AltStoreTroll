@@ -61,7 +61,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate
         
         // Make sure to update AppDelegate.applicationDidEnterBackground() as well.
         
-        EmbeddedServer.shared.stop()
+        // Round 16: keep the embedded server alive while a Shortcuts refresh session is open.
+        EmbeddedServerCoordinator.shared.suspendIfIdle()
         ServerManager.shared.stopDiscovering()
         
         guard let oneMonthAgo = Calendar.current.date(byAdding: .month, value: -1, to: Date()) else { return }

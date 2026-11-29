@@ -70,10 +70,18 @@ final class JITViewController: UITableViewController
 
         var sections: [Section] = []
 
+        let schemeRegistered = controller.trollStoreSchemeIsRegistered
+
         var processRows: [Row] = [
             .status(title: NSLocalizedString("JIT in this process", comment: ""),
                     detail: JITSupport.statusLine(capability: capability)),
-            .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags)
+            .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags),
+            // Round 16: the single thing that made "Enable JIT" look like a no-op on the device —
+            // without TrollStore's URL Scheme, `apple-magnifier://` is answered by nobody.
+            .status(title: NSLocalizedString("TrollStore link (apple-magnifier://)", comment: ""),
+                    detail: schemeRegistered
+                        ? NSLocalizedString("Registered — TrollStore will take over.", comment: "")
+                        : NSLocalizedString("Not registered — open TrollStore → Settings → “URL Scheme” and turn it on.", comment: ""))
         ]
 
         if !capability.isDebugged, capability.isJITAvailable

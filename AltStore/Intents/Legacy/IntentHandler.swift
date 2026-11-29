@@ -110,35 +110,46 @@ private extension IntentHandler
     
     func refreshApps(intent: RefreshAllIntent)
     {
-        DatabaseManager.shared.persistentContainer.performBackgroundTask { (context) in
-            let installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
-            let operation = AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false) { (result) in
-                do
-                {
-                    let results = try result.get()
-                    
-                    for (_, result) in results
+        // Round 16: a Shortcuts refresh runs while AltStore is *in the background*, and this fork
+        // used to stop the embedded AltServer on the first background transition — so the
+        // operation failed with `serverNotFound` and the log looked like "no server at all".
+        //
+        // The session starts the server, keeps a background task alive, and stops the server
+        // again once the refresh has finished (only when the session was the one that started it).
+        EmbeddedServerCoordinator.shared.beginExternalWork(reason: "Shortcuts: Refresh All Apps") { _ in
+            DatabaseManager.shared.persistentContainer.performBackgroundTask { (context) in
+                let installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
+                let operation = AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false) { (result) in
+                    do
                     {
-                        guard case let .failure(error) = result else { continue }
-                        throw error
+                        let results = try result.get()
+
+                        for (_, result) in results
+                        {
+                            guard case let .failure(error) = result else { continue }
+                            throw error
+                        }
+
+                        self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
                     }
-                    
-                    self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
+                    catch ~RefreshErrorCode.noInstalledApps
+                    {
+                        self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
+                    }
+                    catch let error as NSError
+                    {
+                        print("Failed to refresh apps in background.", error)
+                        self.finish(intent, response: RefreshAllIntentResponse.failure(localizedDescription: error.localizedFailureReason ?? error.localizedDescription))
+                    }
+
+                    self.operations[intent] = nil
+
+                    // Refresh finished (successfully or not) ⇒ let the server go.
+                    EmbeddedServerCoordinator.shared.endExternalWork()
                 }
-                catch ~RefreshErrorCode.noInstalledApps
-                {
-                    self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
-                }
-                catch let error as NSError
-                {
-                    print("Failed to refresh apps in background.", error)
-                    self.finish(intent, response: RefreshAllIntentResponse.failure(localizedDescription: error.localizedFailureReason ?? error.localizedDescription))
-                }
-                
-                self.operations[intent] = nil
+
+                self.operations[intent] = operation
             }
-            
-            self.operations[intent] = operation
         }
     }
 }
