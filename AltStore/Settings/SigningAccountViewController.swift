@@ -47,13 +47,25 @@ final class SigningAccountViewController: UITableViewController
         }
     }
 
-    /// One rendered line. `accessory` is only a string so the whole screen stays declarative.
+    /// One rendered line.
+    ///
+    /// Round 19 — the user asked for these two screens to *show* their content instead of listing
+    /// grey sentences ("viết lại ui visual ... hiển thị nội dung trực quan dễ hiểu"). So a row now
+    /// carries an SF Symbol, an optional capacity bar and a colour, and `cellForRowAt` renders them
+    /// with a normal `UIListContentConfiguration` — no custom cell class, so Dynamic Type, dark
+    /// mode and the inset-grouped look keep working exactly as before.
     private struct Row
     {
         var title: String
         var detail: String?
         var detailColor: UIColor = .secondaryLabel
         var showsDisclosure = false
+        /// SF Symbol name, e.g. `checkmark.seal.fill`.
+        var symbol: String?
+        var symbolColor: UIColor = .secondaryLabel
+        /// 0…1 for "2 of 3 used" rows; nil hides the bar.
+        var capacity: Double?
+        var capacityColor: UIColor = .systemBlue
         /// Non-nil for certificate rows: the serial number to revoke.
         var revokeSerialNumber: String?
     }
@@ -373,22 +385,27 @@ final class SigningAccountViewController: UITableViewController
             // Round 15, task 8: this screen shows *certificate information only*. No account
             // rows, no App IDs, no devices, no profiles — those live in "More detail".
             let rows = snapshot.certificates.map { certificate -> Row in
-                var detail = certificate.isActive
-                    ? NSLocalizedString("In use for signing · serial ", comment: "") + certificate.shortSerialNumber
-                    : NSLocalizedString("Not in use · serial ", comment: "") + certificate.shortSerialNumber
+                var parts: [String] = []
                 if let machineName = certificate.machineName, !machineName.isEmpty
                 {
-                    detail += " · " + machineName
+                    parts.append(machineName)
                 }
+                parts.append(NSLocalizedString("Serial ", comment: "") + certificate.shortSerialNumber)
                 if let expiration = certificate.expirationDate
                 {
-                    detail += " · " + snapshot.expirationDescription(for: expiration, now: now)
+                    parts.append(snapshot.expirationDescription(for: expiration, now: now))
                 }
 
                 return Row(title: certificate.displayName,
-                           detail: detail,
-                           detailColor: certificate.isActive ? .label : .secondaryLabel,
+                           detail: parts.joined(separator: " · "),
+                           // The colour answers the only question this screen is opened for:
+                           // "is this certificate still good, and is it the one signing apps?"
+                           detailColor: Self.expirationColor(for: certificate.expirationDate, now: now)
+                               ?? (certificate.isActive ? .label : .secondaryLabel),
                            showsDisclosure: false,
+                           symbol: certificate.isActive ? "checkmark.seal.fill" : "seal",
+                           symbolColor: certificate.isActive ? .systemGreen : .secondaryLabel,
+                           capacity: nil,
                            revokeSerialNumber: certificate.serialNumber)
             }
 
@@ -397,7 +414,9 @@ final class SigningAccountViewController: UITableViewController
                 sections.append(SectionModel(title: nil,
                                              footer: nil,
                                              rows: [Row(title: NSLocalizedString("No certificate", comment: ""),
-                                                        detail: NSLocalizedString("Apple has no development certificate for this Apple ID. AltStore creates one the next time it signs an app.", comment: ""))]))
+                                                        detail: NSLocalizedString("Apple has no development certificate for this Apple ID. AltStore creates one the next time it signs an app.", comment: ""),
+                                                        symbol: "seal",
+                                                        symbolColor: .systemOrange)]))
             }
             else
             {
@@ -408,13 +427,29 @@ final class SigningAccountViewController: UITableViewController
 
         case .moreDetail:
             // Round 15, task 9: three numbers, then the lists behind them.
+            // "2 of 3 used" as a bar, because the number is the only thing this screen is about:
+            // a free Apple ID is limited to 3 App IDs and 2 certificates, and when the limit is
+            // reached installs start failing — the bar shows how close that is at a glance.
+            let appIDUsage = Self.capacity(count: snapshot.appIDs.count, limit: SigningAccountSnapshot.freeAppIDLimit)
+            let certificateUsage = Self.capacity(count: snapshot.certificates.count, limit: SigningAccountSnapshot.freeCertificateLimit)
+
             let counts: [Row] = [
                 Row(title: NSLocalizedString("App IDs", comment: ""),
-                    detail: String(format: NSLocalizedString("%d of %d used", comment: ""), snapshot.appIDs.count, SigningAccountSnapshot.freeAppIDLimit)),
+                    detail: String(format: NSLocalizedString("%d of %d used", comment: ""), snapshot.appIDs.count, SigningAccountSnapshot.freeAppIDLimit),
+                    symbol: "app.badge.fill",
+                    symbolColor: .systemBlue,
+                    capacity: appIDUsage,
+                    capacityColor: appIDUsage >= 1 ? .systemOrange : .systemBlue),
                 Row(title: NSLocalizedString("Certificates", comment: ""),
-                    detail: String(format: NSLocalizedString("%d of %d used", comment: ""), snapshot.certificates.count, SigningAccountSnapshot.freeCertificateLimit)),
+                    detail: String(format: NSLocalizedString("%d of %d used", comment: ""), snapshot.certificates.count, SigningAccountSnapshot.freeCertificateLimit),
+                    symbol: "checkmark.seal.fill",
+                    symbolColor: .systemGreen,
+                    capacity: certificateUsage,
+                    capacityColor: certificateUsage >= 1 ? .systemOrange : .systemGreen),
                 Row(title: NSLocalizedString("Devices", comment: ""),
-                    detail: String(format: NSLocalizedString("%d registered", comment: ""), snapshot.devices.count))
+                    detail: String(format: NSLocalizedString("%d registered", comment: ""), snapshot.devices.count),
+                    symbol: "iphone",
+                    symbolColor: .systemPurple)
             ]
 
             sections.append(SectionModel(title: NSLocalizedString("THIS APPLE ID", comment: ""),
@@ -426,7 +461,9 @@ final class SigningAccountViewController: UITableViewController
                 let rows = snapshot.devices.map { device in
                     Row(title: device.name,
                         detail: device.typeName + " · " + device.identifier + (device.isThisDevice ? NSLocalizedString(" · this iPhone", comment: "") : ""),
-                        detailColor: device.isThisDevice ? .label : .secondaryLabel)
+                        detailColor: device.isThisDevice ? .label : .secondaryLabel,
+                        symbol: device.isThisDevice ? "iphone.gen3" : "iphone",
+                        symbolColor: device.isThisDevice ? .systemPurple : .secondaryLabel)
                 }
                 sections.append(SectionModel(title: NSLocalizedString("DEVICES", comment: ""), footer: nil, rows: rows))
             }
@@ -435,7 +472,10 @@ final class SigningAccountViewController: UITableViewController
             {
                 let rows = snapshot.appIDs.map { appID in
                     Row(title: appID.bundleIdentifier,
-                        detail: appID.name + (appID.expirationDate.map { " · " + snapshot.expirationDescription(for: $0, now: now) } ?? ""))
+                        detail: appID.name + (appID.expirationDate.map { " · " + snapshot.expirationDescription(for: $0, now: now) } ?? ""),
+                        detailColor: Self.expirationColor(for: appID.expirationDate, now: now) ?? .secondaryLabel,
+                        symbol: "app.fill",
+                        symbolColor: .systemBlue)
                 }
                 sections.append(SectionModel(title: NSLocalizedString("APP IDS", comment: ""),
                                              footer: NSLocalizedString("App IDs are created when an app is installed and deleted when it is removed.", comment: ""),
@@ -507,10 +547,27 @@ final class SigningAccountViewController: UITableViewController
         content.secondaryTextProperties.color = row.detailColor
         content.textProperties.numberOfLines = 0
         content.secondaryTextProperties.numberOfLines = 0
+
+        if let symbol = row.symbol
+        {
+            content.image = UIImage(systemName: symbol)
+            content.imageProperties.tintColor = row.symbolColor
+            content.imageProperties.maximumSize = CGSize(width: 28, height: 24)
+            content.imageProperties.reservedLayoutSize = CGSize(width: 28, height: 24)
+        }
+
         cell.contentConfiguration = content
 
         cell.textLabel?.numberOfLines = 0
         cell.detailTextLabel?.numberOfLines = 0
+
+        if let capacity = row.capacity
+        {
+            cell.accessoryView = Self.capacityView(value: capacity, tint: row.capacityColor)
+            cell.accessoryType = .none
+            cell.selectionStyle = .none
+            return cell
+        }
 
         if self.mode == .certificates, row.revokeSerialNumber != nil
         {
@@ -549,6 +606,42 @@ final class SigningAccountViewController: UITableViewController
         // The only selectable row is the sign-in prompt: the user asked for it, so presenting the
         // Apple ID sheet here is expected (and `finish` swallows a cancel without a toast).
         self.refresh()
+    }
+
+    // MARK: - Visual helpers
+
+    /// Fraction of a free-Apple-ID limit that is used, clamped to 0…1.
+    private static func capacity(count: Int, limit: Int) -> Double {
+        guard limit > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(count) / Double(limit)))
+    }
+
+    /// A 56×4 pt bar in the accessory slot: the "2 of 3 used" number as a picture.
+    private static func capacityView(value: Double, tint: UIColor) -> UIView {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 56, height: 12))
+        let bar = UIProgressView(progressViewStyle: .default)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.progress = Float(value)
+        bar.progressTintColor = tint
+        bar.trackTintColor = UIColor.white.withAlphaComponent(0.15)
+        container.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            bar.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
+    }
+
+    /// Red once expired or within a week, orange within a month, otherwise no opinion
+    /// (the caller falls back to its own colour).
+    private static func expirationColor(for date: Date?, now: Date) -> UIColor? {
+        guard let date else { return nil }
+        let days = date.timeIntervalSince(now) / (24 * 60 * 60)
+        if days <= 0 { return .systemRed }
+        if days <= 7 { return .systemRed }
+        if days <= 30 { return .systemOrange }
+        return nil
     }
 
     // MARK: - Revoke

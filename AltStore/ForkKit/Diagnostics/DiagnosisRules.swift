@@ -88,6 +88,7 @@ public enum DiagnosisRules {
         if let resolution = resolveFileSystemAndPermissionError(input) { return resolution }
         if let resolution = resolveNetworkError(input) { return resolution }
         if let resolution = resolveTransportError(input) { return resolution }
+        if let resolution = resolveOperationError(input) { return resolution }
         return fallback(input)
     }
 
@@ -118,6 +119,39 @@ public enum DiagnosisRules {
             severity: .error,
             stage: .resigning
         ))
+    }
+
+    // MARK: Operation errors
+
+    /// `AltStore.OperationError` codes that used to fall through to "Unclassified failure".
+    ///
+    /// Round 19 log: two `enableJIT` reports were `AltStore.OperationError 1011` and the report only
+    /// said "Unclassified failure". 1011 is `openAppFailed`: the operation could not start the app
+    /// before attaching, because it used AltStore's own `altstore-<bundle id>://` scheme, which does
+    /// not exist for apps TrollStore installed. The operation now launches through LaunchServices
+    /// first (`JITAppLauncher`), so this rule mostly documents the past — and names it if it ever
+    /// comes back.
+    private static func resolveOperationError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == "AltStore.OperationError" else { return nil }
+
+        switch input.code {
+        case 1011: // openAppFailed
+            return DiagnosisResolution(ruleID: "operation.openAppFailed", rootCause: cause(
+                id: "operation.openAppFailed",
+                title: "The app could not be started, so nothing was attached",
+                explanation: "Enable JIT has to attach to a running process. Starting the app is the step before that, and it failed: neither LaunchServices nor the app's AltStore URL scheme opened it. The attach was therefore never attempted, and the app itself is unaffected.",
+                remediation: [
+                    "Open the app by hand, leave it on screen, then switch back to AltStore and tap Enable JIT again.",
+                    "Apps installed by TrollStore have no AltStore URL scheme; this build starts them through LaunchServices, so a failure here means LaunchServices itself refused (the app may be uninstalled or disabled).",
+                    "Send the log if it repeats with the app open: the journal line `enableJIT` names which launch attempt failed."
+                ],
+                severity: .warning,
+                stage: .installation
+            ))
+
+        default:
+            return nil
+        }
     }
 
     // MARK: In-process signer (ldid)

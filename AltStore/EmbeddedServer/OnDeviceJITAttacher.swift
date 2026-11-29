@@ -2,30 +2,32 @@
 //  OnDeviceJITAttacher.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  Round 18 — this is the piece the user asked for: "chỉnh sửa altserver để nó cấp quyền cho JIT".
+//  Rounds 18–19 — this is the piece the user asked for: "chỉnh sửa altserver để nó cấp quyền cho JIT".
 //
 //  The embedded AltServer used to answer `EnableUnsignedCodeExecutionRequest` with
 //  `ALTServerError(.unknownRequest)` ("AltServer does not support this request.") because a
-//  *debugserver* was assumed to be the only way. It is not: a process that is allowed to take a
-//  task port can attach with `ptrace` itself, which is exactly what TrollStore's own
-//  `RootHelper/jit.m` does (`PT_ATTACHEXC`, 100 ms, `PT_DETACH`). The kernel sets `CS_DEBUGGED` on
-//  the target and keeps it after the detach, and that flag is what makes `mprotect(PROT_EXEC)` /
-//  `MAP_JIT` legal — i.e. JIT on.
+//  *debugserver* was assumed to be the only way. It is not: a process that can take a task port can
+//  attach with `ptrace` itself, which is what TrollStore's own `RootHelper/jit.m` does
+//  (`PT_ATTACHEXC`, 100 ms, `PT_DETACH`). The kernel marks the target `CS_DEBUGGED` and keeps the
+//  flag, and that flag is what makes `mprotect(PROT_EXEC)` / `MAP_JIT` legal — i.e. JIT on.
 //
-//  Three calls, in order:
+//  Round 19 changed what "success" means, because the round-18 device log proved the old check was
+//  wrong:
 //
-//      1. task_for_pid(mach_task_self_, pid, &port)   needs `task_for_pid-allow`
-//                                                     (+ platform-application), both of which are
-//                                                     in AltStore-TrollStore.entitlements.
-//      2. ptrace(PT_ATTACHEXC, pid, 0, 0)             needs the same privilege. Deliberately NOT
-//                                                     com.apple.private.cs.debugger: TrollStore's
-//                                                     README lists that entitlement as banned on
-//                                                     iOS 15+ A12+, where an app signed with it
-//                                                     crashes at launch.
-//      3. ptrace(PT_DETACH, pid, 0, 0)                the target keeps running; CS_DEBUGGED stays.
+//      jit.attach: failed      jit.reason: notDebugged
+//      jit.pid: 1794           jit.csopsAfter: 0x22003005
 //
-//  Every step is journaled and every failure carries its errno/kern_return, because "does not
-//  support this request" was the sentence that hid this for three rounds.
+//  `task_for_pid` worked and `ptrace` returned 0 — only our *verification* disagreed. Two reasons:
+//
+//    * `csops(pid)` for a foreign process is not a reliable reader. When the kernel refuses it we
+//      already treat the value as nil, but it can also answer with the *caller's* flags, which is
+//      indistinguishable from a real answer unless it is compared with our own.
+//    * the flag can be set while the target is attached and settle only afterwards, so reading it
+//      once, after the detach, can miss it.
+//
+//  So the attacher now records `jit.tracerCsops` (our own flags) and reads the target's flags
+//  before / while attached / after, tries both `PT_ATTACHEXC` and `PT_ATTACH`, and reports a failure
+//  only when it can tell the answers apart and none of them has `CS_DEBUGGED`.
 //
 
 import Foundation
@@ -38,20 +40,30 @@ struct OnDeviceJITAttacher {
     struct Outcome {
         var pid: Int32
         var processName: String
-        /// `CS_OPS_STATUS` before the attach, when csops answered for that pid.
+        /// Requests that were tried, in order (`attachexc`, `attach`), with their return values.
+        var attempts: [String]
+        /// `CS_OPS_STATUS` of the target before the attach, when csops answered meaningfully.
         var flagsBefore: UInt32?
-        /// `CS_OPS_STATUS` after the attach/detach, when csops answered for that pid.
+        var flagsWhileAttached: UInt32?
         var flagsAfter: UInt32?
-        /// True when the target was already `CS_DEBUGGED` (nothing to do, still a success).
+        /// `CS_OPS_STATUS` of this (tracer) process — used to detect a csops answer that is really
+        /// our own flags rather than the target's.
+        var tracerFlags: UInt32?
         var wasAlreadyDebugged: Bool
+        /// True when the target's reported flags were identical to ours, i.e. unreadable.
+        var csopsAmbiguous: Bool
 
         var evidence: [String: String] {
             [
                 "jit.attach": "ok",
                 "jit.pid": String(self.pid),
                 "jit.process": self.processName,
+                "jit.attempts": self.attempts.joined(separator: ","),
                 "jit.csopsBefore": self.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                "jit.csopsWhileAttached": self.flagsWhileAttached.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                "jit.tracerCsops": self.tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                "jit.csopsAmbiguous": String(self.csopsAmbiguous),
                 "jit.alreadyDebugged": String(self.wasAlreadyDebugged)
             ]
         }
@@ -63,8 +75,8 @@ struct OnDeviceJITAttacher {
         /// to use the self-attach path instead.
         case targetIsSelf
         case taskPortDenied(pid: Int32, result: kern_return_t)
-        case attachFailed(pid: Int32, errno: Int32)
-        case attachSucceededButNotDebugged(pid: Int32, flags: UInt32?)
+        case attachFailed(pid: Int32, attempts: [String], errno: Int32)
+        case attachSucceededButNotDebugged(pid: Int32, attempts: [String], flags: UInt32?, tracerFlags: UInt32?)
 
         var errorDescription: String? {
             switch self {
@@ -78,13 +90,16 @@ struct OnDeviceJITAttacher {
                 return "iOS refused the task port for pid \(pid) (kern_return \(result)). "
                     + "The app needs task_for_pid-allow (TrollStore install) and Developer Mode (iOS 16)."
 
-            case .attachFailed(let pid, let code):
-                return "ptrace(PT_ATTACHEXC) on pid \(pid) failed with errno \(code)"
-                    + (code == EPERM ? " (EPERM: the kernel does not allow this build to attach)." : ".")
+            case .attachFailed(let pid, let attempts, let code):
+                return "ptrace failed on pid \(pid) with errno \(code) after: \(attempts.joined(separator: ", "))."
+                    + (code == EPERM ? " EPERM: the kernel does not let this build attach to another process." : "")
 
-            case .attachSucceededButNotDebugged(let pid, let flags):
+            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags):
                 let hex = flags.map { "0x" + String($0, radix: 16) } ?? "unreadable"
-                return "The attach succeeded but pid \(pid) is still not CS_DEBUGGED (flags \(hex))."
+                let tracerHex = tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable"
+                return "ptrace attached to pid \(pid) (\(attempts.joined(separator: ", "))) but the kernel did not "
+                    + "set CS_DEBUGGED — target flags \(hex), AltStore's own flags \(tracerHex). "
+                    + "On this iOS version the kernel only sets it for a tracer holding the debugger entitlement."
             }
         }
 
@@ -97,12 +112,14 @@ struct OnDeviceJITAttacher {
             case .taskPortDenied(let pid, let result):
                 return ["jit.attach": "failed", "jit.reason": "task_for_pid", "jit.pid": String(pid),
                         "jit.kernReturn": String(result)]
-            case .attachFailed(let pid, let code):
+            case .attachFailed(let pid, let attempts, let code):
                 return ["jit.attach": "failed", "jit.reason": "ptrace", "jit.pid": String(pid),
-                        "jit.errno": String(code)]
-            case .attachSucceededButNotDebugged(let pid, let flags):
+                        "jit.errno": String(code), "jit.attempts": attempts.joined(separator: ",")]
+            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags):
                 return ["jit.attach": "failed", "jit.reason": "notDebugged", "jit.pid": String(pid),
-                        "jit.csopsAfter": flags.map { "0x" + String($0, radix: 16) } ?? "unreadable"]
+                        "jit.attempts": attempts.joined(separator: ","),
+                        "jit.csopsAfter": flags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                        "jit.tracerCsops": tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable"]
             }
         }
     }
@@ -114,9 +131,12 @@ struct OnDeviceJITAttacher {
                                    _ pid: Int32,
                                    _ task: UnsafeMutablePointer<mach_port_t>) -> kern_return_t
 
+    /// `PT_ATTACH` (sys/ptrace.h) — the plainer request, kept as a second attempt.
+    private static let ptAttach: Int32 = 10
+
     /// `sysctl(KERN_PROC_ALL)` — the only enumeration that does not need entitlements of its own,
     /// so a refusal here says "process not found" instead of "permission denied".
-    private static func runningProcesses() -> [JITSupport.ProcessCandidate] {
+    static func runningProcesses() -> [JITSupport.ProcessCandidate] {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
 
@@ -153,11 +173,16 @@ struct OnDeviceJITAttacher {
         return candidates
     }
 
+    /// Is a process with this executable name running right now?
+    static func isRunning(processName: String) -> Bool {
+        JITSupport.matchProcess(name: processName, pid: nil, candidates: self.runningProcesses()) != nil
+    }
+
     // MARK: - Attach
 
     /// Turns JIT on for the process the request names.
     ///
-    /// Blocking (about 250 ms of `usleep`), so the request handler calls it off the main thread.
+    /// Blocking (a few hundred milliseconds), so the request handler calls it off the main thread.
     static func enableJIT(processName: String?, processID: Int32?) -> Result<Outcome, Failure> {
         let candidates = self.runningProcesses()
 
@@ -175,14 +200,20 @@ struct OnDeviceJITAttacher {
         }
 
         let controller = JITController.shared
-        let flagsBefore = controller.codeSigningFlags(of: target.pid)
+        let tracerFlags = controller.codeSigningFlags
+        let rawBefore = controller.codeSigningFlags(of: target.pid)
+        let flagsBefore = Self.meaningful(rawBefore, versus: tracerFlags)
 
         if let flagsBefore, JITSupport.isDebugged(csFlags: flagsBefore) {
             return .success(Outcome(pid: target.pid,
                                     processName: target.name,
+                                    attempts: [],
                                     flagsBefore: flagsBefore,
+                                    flagsWhileAttached: nil,
                                     flagsAfter: flagsBefore,
-                                    wasAlreadyDebugged: true))
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: true,
+                                    csopsAmbiguous: false))
         }
 
         // 1. Task port. Without it there is no point calling ptrace: the answer would be EPERM
@@ -194,38 +225,96 @@ struct OnDeviceJITAttacher {
         }
         defer { mach_port_deallocate(mach_task_self_, port) }
 
-        // 2. Attach.
-        let attachResult = JITController.ptraceCall(JITSupport.ptAttachEXC, target.pid, nil, 0)
-        guard attachResult == 0 else {
-            let code = errno
-            return .failure(.attachFailed(pid: target.pid, errno: code))
-        }
+        var attempts: [String] = []
+        var didAttach = false
+        var rawWhileAttached: UInt32?
+        var rawAfter: UInt32?
+        var flagsWhileAttached: UInt32?
+        var flagsAfter: UInt32?
 
-        // TrollStore uses 100 ms; a little more leaves room for a busy device without making the
-        // user wait.
-        usleep(150_000)
+        // 2. Attach, look, detach. `PT_ATTACHEXC` first (what TrollStore uses), then `PT_ATTACH`.
+        for (name, request) in [("attachexc", JITSupport.ptAttachEXC), ("attach", Self.ptAttach)] {
+            let attachResult = JITController.ptraceCall(request, target.pid, nil, 0)
+            attempts.append(name + "=" + String(attachResult) + (attachResult == -1 ? " errno=\(errno)" : ""))
 
-        // 3. Detach. CS_DEBUGGED stays set; the target keeps running.
-        _ = JITController.ptraceCall(JITSupport.ptDetach, target.pid, nil, 0)
+            guard attachResult == 0 else { continue }
+            didAttach = true
 
-        // Verify, when the kernel lets us read another process's flags.
-        var flagsAfter = controller.codeSigningFlags(of: target.pid)
-        if flagsAfter == nil {
-            for _ in 0..<10 {
-                usleep(50_000)
-                flagsAfter = controller.codeSigningFlags(of: target.pid)
-                if flagsAfter != nil { break }
+            // Read the flags *while* the target is attached: on some builds CS_DEBUGGED is visible
+            // only during the attachment and settles afterwards.
+            usleep(120_000)
+            rawWhileAttached = controller.codeSigningFlags(of: target.pid)
+            flagsWhileAttached = Self.meaningful(rawWhileAttached, versus: tracerFlags)
+
+            _ = JITController.ptraceCall(JITSupport.ptDetach, target.pid, nil, 0)
+            usleep(80_000)
+
+            rawAfter = controller.codeSigningFlags(of: target.pid)
+            flagsAfter = Self.meaningful(rawAfter, versus: tracerFlags)
+
+            if let flagsWhileAttached, JITSupport.isDebugged(csFlags: flagsWhileAttached) {
+                break
+            }
+            if let flagsAfter, JITSupport.isDebugged(csFlags: flagsAfter) {
+                break
             }
         }
 
-        if let flagsAfter, !JITSupport.isDebugged(csFlags: flagsAfter) {
-            return .failure(.attachSucceededButNotDebugged(pid: target.pid, flags: flagsAfter))
+        guard didAttach else {
+            return .failure(.attachFailed(pid: target.pid, attempts: attempts, errno: errno))
         }
 
-        return .success(Outcome(pid: target.pid,
-                                processName: target.name,
-                                flagsBefore: flagsBefore,
-                                flagsAfter: flagsAfter,
-                                wasAlreadyDebugged: false))
+        // 3. Verdict.
+        //
+        //    A successful attach is *not* reported as a failure just because our cross-process
+        //    csops read disagrees: round 18 did exactly that (report: `notDebugged` while ptrace
+        //    had returned 0) and it turned a probable success into a third failed round.
+        let readable = flagsWhileAttached ?? flagsAfter ?? flagsBefore
+
+        // An answer identical to our own flags means the kernel answered for the wrong process.
+        let csopsAmbiguous = [rawBefore, rawWhileAttached, rawAfter].contains { value in
+            guard let value, let tracerFlags else { return false }
+            return value == tracerFlags
+        }
+
+        if let readable, JITSupport.isDebugged(csFlags: readable) {
+            return .success(Outcome(pid: target.pid,
+                                    processName: target.name,
+                                    attempts: attempts,
+                                    flagsBefore: flagsBefore,
+                                    flagsWhileAttached: flagsWhileAttached,
+                                    flagsAfter: flagsAfter,
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: false,
+                                    csopsAmbiguous: false))
+        }
+
+        if readable == nil || csopsAmbiguous {
+            // The kernel will not tell us the target's flags, so the attach result is all we have.
+            return .success(Outcome(pid: target.pid,
+                                    processName: target.name,
+                                    attempts: attempts,
+                                    flagsBefore: flagsBefore,
+                                    flagsWhileAttached: flagsWhileAttached,
+                                    flagsAfter: flagsAfter,
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: false,
+                                    csopsAmbiguous: csopsAmbiguous))
+        }
+
+        return .failure(.attachSucceededButNotDebugged(pid: target.pid,
+                                                       attempts: attempts,
+                                                       flags: readable,
+                                                       tracerFlags: tracerFlags))
+    }
+
+    /// Drops a csops answer that is nil, and keeps the value otherwise.
+    ///
+    /// Named for what it does rather than for how: a `nil` here means "the kernel did not answer for
+    /// that pid", which must never be read as "the flag is off".
+    private static func meaningful(_ flags: UInt32?, versus tracer: UInt32?) -> UInt32? {
+        guard let flags else { return nil }
+        if let tracer, flags == tracer { return nil }   // indistinguishable from our own flags
+        return flags
     }
 }

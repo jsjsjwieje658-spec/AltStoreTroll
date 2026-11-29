@@ -593,6 +593,7 @@
 		F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F062676836EDD4BD454EAF1C /* X509Validity.swift */; };
 		F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */; };
 		F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */; };
+		F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1363,6 +1364,7 @@
 		F062676836EDD4BD454EAF1C /* X509Validity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = X509Validity.swift; path = "AltStore/ForkKit/Support/X509Validity.swift"; sourceTree = SOURCE_ROOT; };
 		F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerCoordinator.swift; path = "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift"; sourceTree = SOURCE_ROOT; };
 		F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OnDeviceJITAttacher.swift; path = "AltStore/EmbeddedServer/OnDeviceJITAttacher.swift"; sourceTree = SOURCE_ROOT; };
+		F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITAppLauncher.swift; path = "AltStore/JIT/JITAppLauncher.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1537,6 +1539,7 @@
 				F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */,
 				F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */,
 				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
+				F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */,
 				F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */,
 				F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */,
 				F02807C2D1E30A83136D5638 /* DeviceApps.swift */,
@@ -1547,6 +1550,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3669,6 +3673,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */,
 				F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */,
 				F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */,
 				F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */,
@@ -4579,7 +4584,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 90;
+				CURRENT_PROJECT_VERSION = 91;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4649,7 +4654,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 90;
+				CURRENT_PROJECT_VERSION = 91;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

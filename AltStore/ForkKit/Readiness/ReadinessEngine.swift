@@ -336,47 +336,7 @@ public struct ReadinessEngine: Sendable {
                                        remediation: ["Sign in in Settings."]))
         }
 
-        if let expiration = environment.sessionExpirationDate {
-            let remaining = expiration.timeIntervalSince(now)
-            if remaining <= 0 {
-                items.append(ReadinessItem(id: "account.session",
-                                           title: "Authentication session",
-                                           category: .account,
-                                           status: .warning,
-                                           detail: "Expired. The next request will require a fresh sign-in.",
-                                           remediation: ["Sign in again."]))
-            } else if remaining < self.thresholds.sessionWarningInterval {
-                items.append(ReadinessItem(id: "account.session",
-                                           title: "Authentication session",
-                                           category: .account,
-                                           status: .warning,
-                                           detail: "Expires \(Self.dateFormatter.string(from: expiration)).",
-                                           remediation: ["Refresh apps soon to extend it."]))
-            } else {
-                items.append(ReadinessItem(id: "account.session",
-                                           title: "Authentication session",
-                                           category: .account,
-                                           status: .ready,
-                                           detail: "Valid until \(Self.dateFormatter.string(from: expiration)).",
-                                           remediation: []))
-            }
-        } else {
-            items.append(ReadinessItem(id: "account.session",
-                                       title: "Authentication session",
-                                       category: .account,
-                                       status: .unknown,
-                                       detail: "No cached session.",
-                                       remediation: []))
-        }
 
-        if !environment.isBackgroundRefreshEnabled {
-            items.append(ReadinessItem(id: "account.backgroundRefresh",
-                                       title: "Background refresh",
-                                       category: .account,
-                                       status: .warning,
-                                       detail: "Disabled in Settings. Apps will expire without being refreshed.",
-                                       remediation: ["Enable Background Refresh."]))
-        }
 
         return items
     }

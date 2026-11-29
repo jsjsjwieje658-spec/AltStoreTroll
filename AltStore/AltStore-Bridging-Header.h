@@ -46,6 +46,15 @@ NS_ASSUME_NONNULL_BEGIN
 // two identifier fields are needed here, so the class is declared minimally.
 - (NSArray *)allInstalledApplications;
 
+// Round 19: -[LSApplicationWorkspace openApplicationWithBundleID:].
+//
+// Why it is needed for JIT: "Enable JIT" has to attach to a *running* process. The fork used to
+// launch the target with AltStore's own `altstore-<bundle id>://` URL scheme, which only exists for
+// apps AltStore installed itself — for an app installed by TrollStore that scheme is absent, so
+// `UIApplication.open` answered false and the operation failed with `OperationError 1011
+// (openAppFailed)` before the attach was ever attempted (two such reports in the round-19 log).
+- (BOOL)openApplicationWithBundleID:(NSString *)bundleIdentifier;
+
 @end
 
 @interface LSApplicationProxy : NSObject

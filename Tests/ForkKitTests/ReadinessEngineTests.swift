@@ -120,12 +120,25 @@ final class ReadinessEngineTests: XCTestCase {
         XCTAssertEqual(report.overall, .warning)
     }
 
-    func testExpiringSessionWarns() {
+    /// Round 19: the user asked for the authentication-session numbers to be removed from the
+    /// Status row, so the readiness report must not contain the item at all — not even as a
+    /// warning that would show up in the Settings header.
+    func testAuthenticationSessionIsNotReported() {
         var environment = self.readyEnvironment()
         environment.sessionExpirationDate = Date().addingTimeInterval(60 * 60)
 
         let report = self.engine.evaluate(environment)
-        XCTAssertEqual(report.items.first { $0.id == "account.session" }?.status, .warning)
+        XCTAssertNil(report.items.first { $0.id == "account.session" })
+    }
+
+    /// Same reason: Background Refresh lost its switch in round 18, so an item that warns
+    /// "disabled in Settings" could never be cleared.
+    func testBackgroundRefreshIsNotReported() {
+        var environment = self.readyEnvironment()
+        environment.isBackgroundRefreshEnabled = false
+
+        let report = self.engine.evaluate(environment)
+        XCTAssertNil(report.items.first { $0.id == "account.backgroundRefresh" })
     }
 
     func testNotSignedInBlocksAccount() {

@@ -98,6 +98,7 @@ SOURCES = [
     # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",
+    "AltStore/JIT/JITAppLauncher.swift",
     "AltStore/JIT/JITController.swift",
     "AltStore/JIT/JITViewController.swift",
     # Round 15, tasks 4 + 5: Shortcuts inventory (LaunchServices) and single-app refresh.

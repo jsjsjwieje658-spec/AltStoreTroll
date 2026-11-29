@@ -5,20 +5,27 @@
 //  Created by Riley Testut on 9/1/21.
 //  Copyright © 2021 Riley Testut. All rights reserved.
 //
-//  Round 18 — the request is no longer rejected, and no longer handed to TrollStore.
+//  Round 19 — the client side of "AltServer grants JIT".
 //
 //  Timeline of this file, because three rounds guessed wrong in a row:
 //
 //   * Upstream: AltServer attaches with a debugserver over USB/Wi-Fi. Our embedded server has no
-//     debugserver, so it answered `ALTServerError(.unknownRequest)` — the sentence
-//     "AltServer does not support this request." that appears in the round-16/17 logs.
-//   * Round 16: added a TrollStore URL hand-off as an alternative. It never ran on the device:
-//     build 89's report still shows `AltServer.ServerError 11`, i.e. the operation went to the
-//     server branch, so the hand-off was never attempted.
-//   * Round 18 (this file): the *server* now performs the attach itself
-//     (`OnDeviceJITAttacher`), so the client is back to the upstream shape — one request, one
-//     response — and the only new thing here is that a failure says which syscall was refused
-//     instead of repeating "does not support this request".
+//     debugserver, so it answered `ALTServerError(.unknownRequest)` — "AltServer does not support
+//     this request.", the sentence in the round-16/17 logs.
+//   * Round 16: added a TrollStore URL hand-off. Build 89's report proved it never ran.
+//   * Round 18: the embedded server attaches itself (`OnDeviceJITAttacher`). Build 90's report
+//     showed the attach *was* attempted; two other attempts failed earlier with
+//     `OperationError 1011 (openAppFailed)` and two with `connectionFailed`, both fixed here.
+//   * Round 19 (this file):
+//       - the target app is started with `JITAppLauncher` (LaunchServices first) instead of
+//         AltStore's `altstore-<bundle id>://` scheme, which does not exist for apps TrollStore
+//         installed — that is the whole cause of the 1011 failures;
+//       - the embedded server is kept alive for the duration of the attempt with an
+//         `EmbeddedServerCoordinator` session — that is the cause of the `connectionFailed` ones;
+//       - the "wait for didEnterBackground" gate is gone. It was written for the upstream flow,
+//         where AltStore had to be backgrounded before the *server* could attach. Our server
+//         attaches whenever the process is running, so waiting for a background transition only
+//         made the operation hang when the app was already in the foreground.
 //
 
 import UIKit
@@ -57,98 +64,149 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
         
         guard let server = self.context.server, let installedApp = self.context.installedApp else { return self.finish(.failure(OperationError.invalidParameters)) }
         guard let udid = DeviceIdentity.udid else { return self.finish(.failure(OperationError.unknownUDID)) }
-        
-        Logger.altjit.notice("Enabling JIT for app \(installedApp.bundleIdentifier, privacy: .public)...")
-        
+        guard let appContext = installedApp.managedObjectContext else { return self.finish(.failure(OperationError.invalidApp)) }
+
+        // `InstalledApp` is a Core Data object: read it on its own queue, then continue on main.
+        appContext.perform {
+            guard let bundle = Bundle(url: installedApp.fileURL),
+                  let processName = bundle.executableURL?.lastPathComponent
+            else
+            {
+                DispatchQueue.main.async { self.finish(.failure(OperationError.invalidApp)) }
+                return
+            }
+
+            let appName = installedApp.name
+            let bundleIdentifier = installedApp.bundleIdentifier
+            let openAppURL = installedApp.openAppURL
+
+            DispatchQueue.main.async {
+                self.start(server: server,
+                           udid: udid,
+                           appName: appName,
+                           bundleIdentifier: bundleIdentifier,
+                           openAppURL: openAppURL,
+                           processName: processName)
+            }
+        }
+    }
+
+    private func start(server: Server,
+                       udid: String,
+                       appName: String,
+                       bundleIdentifier: String,
+                       openAppURL: URL,
+                       processName: String)
+    {
+        Logger.altjit.notice("Enabling JIT for app \(bundleIdentifier, privacy: .public)...")
+
         // Clear the previous attach result: otherwise a failure from an earlier attempt could be
         // reported for a successful one.
         JITAttachReportStore.shared.record(failure: nil)
 
-        installedApp.managedObjectContext?.perform {
-            guard let bundle = Bundle(url: installedApp.fileURL),
-                  let processName = bundle.executableURL?.lastPathComponent
-            else { return self.finish(.failure(OperationError.invalidApp)) }
-            
-            let appName = installedApp.name
-            let openAppURL = installedApp.openAppURL
-            
-            ServerManager.shared.connect(to: server) { result in
-                switch result
+        // The embedded server is what performs the attach, so it has to be listening. Without this
+        // the operation failed with `connectionFailed` whenever the server had been stopped (two
+        // such reports in the round-19 log).
+        EmbeddedServerCoordinator.shared.beginExternalWork(reason: "Enable JIT") { [weak self] _ in
+            guard let self else { return }
+
+            JITAppLauncher.ensureRunning(bundleIdentifier: bundleIdentifier,
+                                         processName: processName,
+                                         openAppURL: openAppURL) { launchResult in
+                if case .failed(let reason) = launchResult
                 {
-                case .failure(let error):
+                    OperationJournalRecorder.shared.note("enableJIT", "launch failed: " + reason)
+                    let error = OperationError.jitUnavailable(name: appName, reason: reason)
+                    self.endSession()
+                    self.postResultNotification(success: false,
+                                                title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), appName),
+                                                body: reason)
                     self.finish(.failure(error))
-                    
-                case .success(let connection):
-                    Logger.altjit.debug("Sending enable JIT request...")
-                    
-                    DispatchQueue.main.async {
-                        
-                        // Launch app to make sure it is running in foreground.
-                        UIApplication.shared.open(openAppURL) { success in
-                            guard success else { return self.finish(.failure(OperationError.openAppFailed(name: appName))) }
-                            
-                            // Combine immediately finishes if an error is thrown, but we want to wait at least until app enters background.
-                            // As a workaround, we set error type to Never and use Result<Void, Error> as the value type instead.
-                            let result = Future<Result<Void, Error>, Never> { promise in
-                                let request = EnableUnsignedCodeExecutionRequest(udid: udid, processName: processName)
-                                connection.send(request) { result in
-                                    Logger.altjit.debug("Sent enable JIT request!")
-                                    
-                                    switch result
-                                    {
-                                    case .failure(let error): promise(.success(.failure(error)))
-                                    case .success:
-                                        Logger.altjit.debug("Waiting for enable JIT response...")
-                                        connection.receiveResponse() { result in
-                                            switch result
-                                            {
-                                            case .failure(let error):
-                                                Logger.altjit.error("Failed to receive enable JIT response. \(error.localizedDescription, privacy: .public)")
-                                                promise(.success(.failure(error)))
-                                                
-                                            case .success(.error(let response)):
-                                                Logger.altjit.error("Failed to enable JIT. \(response.error.localizedDescription, privacy: .public)")
-                                                promise(.success(.failure(self.attachError(from: response.error, appName: appName))))
-                                                
-                                            case .success(.enableUnsignedCodeExecution):
-                                                Logger.altjit.notice("Successfully enabled JIT!")
-                                                promise(.success(.success(())))
-                                                
-                                            case .success:
-                                                Logger.altjit.notice("Received unknown enable JIT response.")
-                                                promise(.success(.failure(ALTServerError(.unknownResponse))))
-                                            }
-                                        }
-                                    }
+                    return
+                }
+
+                self.sendAttachRequest(server: server,
+                                       udid: udid,
+                                       processName: processName,
+                                       appName: appName)
+            }
+        }
+    }
+
+    // MARK: - Request
+
+    private func sendAttachRequest(server: Server,
+                                   udid: String,
+                                   processName: String,
+                                   appName: String)
+    {
+        ServerManager.shared.connect(to: server) { [weak self] result in
+            guard let self else { return }
+
+            switch result
+            {
+            case .failure(let error):
+                self.endSession()
+                self.finish(.failure(error))
+
+            case .success(let connection):
+                Logger.altjit.debug("Sending enable JIT request...")
+
+                let request = EnableUnsignedCodeExecutionRequest(udid: udid, processName: processName)
+                connection.send(request) { result in
+                    switch result
+                    {
+                    case .failure(let error):
+                        self.endSession()
+                        self.finish(.failure(error))
+
+                    case .success:
+                        Logger.altjit.debug("Waiting for enable JIT response...")
+                        connection.receiveResponse { result in
+                            // The server attaches off-main, so the result arrives on its queue.
+                            DispatchQueue.main.async {
+                                self.endSession()
+
+                                switch result
+                                {
+                                case .failure(let error):
+                                    Logger.altjit.error("Failed to receive enable JIT response. \(error.localizedDescription, privacy: .public)")
+                                    let wrapped = self.attachError(from: error, appName: appName)
+                                    self.postResultNotification(success: false,
+                                                                title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), appName),
+                                                                body: wrapped.localizedDescription)
+                                    self.finish(.failure(wrapped))
+
+                                case .success(.error(let response)):
+                                    Logger.altjit.error("Failed to enable JIT. \(response.error.localizedDescription, privacy: .public)")
+                                    let wrapped = self.attachError(from: response.error, appName: appName)
+                                    self.postResultNotification(success: false,
+                                                                title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), appName),
+                                                                body: wrapped.localizedDescription)
+                                    self.finish(.failure(wrapped))
+
+                                case .success(.enableUnsignedCodeExecution):
+                                    Logger.altjit.notice("Successfully enabled JIT!")
+                                    self.postResultNotification(success: true,
+                                                                title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
+                                                                body: NSLocalizedString("JIT stays on until you quit the app.", comment: ""))
+                                    self.finish(.success(()))
+
+                                case .success:
+                                    Logger.altjit.notice("Received unknown enable JIT response.")
+                                    self.finish(.failure(ALTServerError(.unknownResponse)))
                                 }
                             }
-                            
-                            //TODO: Handle case where app does not enter background (e.g. iPad multitasking).
-                            self.cancellable = result
-                                .combineLatest(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification, object: nil))
-                                .first()
-                                .receive(on: DispatchQueue.main)
-                                .sink { (result, _) in
-                                    switch result
-                                    {
-                                    case .failure(let error):
-                                        self.postResultNotification(success: false,
-                                                                    title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), appName),
-                                                                    body: error.localizedDescription)
-                                        
-                                    case .success:
-                                        self.postResultNotification(success: true,
-                                                                    title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
-                                                                    body: NSLocalizedString("JIT will remain enabled until you quit the app.", comment: ""))
-                                    }
-                                    
-                                    self.finish(result)
-                                }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func endSession()
+    {
+        EmbeddedServerCoordinator.shared.endExternalWork()
     }
 
     // MARK: - Errors

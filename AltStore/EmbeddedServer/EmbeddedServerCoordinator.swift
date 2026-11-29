@@ -134,6 +134,20 @@ final class EmbeddedServerCoordinator {
         self.releaseBackgroundTask()
     }
 
+    /// Keeps the server up for an operation that needs it, without the caller having to pair
+    /// `beginExternalWork`/`endExternalWork`. Closes itself after `timeout` seconds.
+    ///
+    /// Round 19: `FindServerOperation` starts the server and calls this, so a refresh or a JIT
+    /// attach that begins while the app is in the background no longer talks to a server that was
+    /// stopped a moment earlier (`connectionFailed` in the round-19 log).
+    func holdForOperations(reason: String = "operation", timeout: TimeInterval = 60) {
+        self.beginExternalWork(reason: reason, timeout: 5.0) { _ in }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            self?.endExternalWork()
+        }
+    }
+
     // MARK: - Background transitions
 
     /// Thay cho `EmbeddedServer.shared.stop()` trong `applicationDidEnterBackground` /

@@ -60,6 +60,19 @@ class FindServerOperation: ResultOperation<Server>, @unchecked Sendable
         CFNotificationCenterPostNotification(notificationCenter, .wiredServerConnectionAvailableRequest, nil, nil, true)
         
         self.discoverLocalServer()
+
+        // Round 19: start the in-process server instead of hoping it is already running.
+        //
+        // `EmbeddedServer` is stopped whenever the app goes to the background (round 16 keeps it
+        // alive only inside a Shortcuts session), so any operation started after a background trip
+        // used to fail with `connectionFailed` — two of the round-19 JIT reports did exactly that.
+        // Starting it here is safe: this process *is* the server, and `start()` is idempotent.
+        if !EmbeddedServer.shared.isRunning
+        {
+            OperationJournalRecorder.shared.note("server-session", "find-server: starting the embedded server")
+            EmbeddedServer.shared.start()
+            EmbeddedServerCoordinator.shared.holdForOperations()
+        }
         
         // Wait for either callback or timeout.
         DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {

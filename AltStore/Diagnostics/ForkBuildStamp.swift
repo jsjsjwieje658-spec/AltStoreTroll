@@ -54,6 +54,16 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `jit-launch-and-honest-verdict`: build 90's log showed the attach *was* attempted
+    /// (`task_for_pid` ok, `ptrace` returned 0) but two earlier attempts died with
+    /// `OperationError 1011 (openAppFailed)` and two with `connectionFailed`, and the verifier
+    /// reported `notDebugged` from a cross-process `csops` read. Round 19: the target is started
+    /// through `LSApplicationWorkspace -openApplicationWithBundleID:` (apps TrollStore installed
+    /// have no AltStore URL scheme), the embedded server is kept alive with a coordinator session,
+    /// and the verdict no longer calls a successful attach a failure when csops cannot answer for
+    /// the target. Status no longer shows the authentication-session numbers, and the Certificates
+    /// / More detail screens render symbols, capacity bars and colour-coded expiry.
+    ///
     /// `server-jit-attach`: the TrollStore URL hand-off is gone (it never ran: build 89's report
     /// still showed `AltServer.ServerError 11`, so `JITCapability.isJITAvailable` was false on the
     /// device). The embedded server now grants JIT itself — `OnDeviceJITAttacher` does
@@ -87,7 +97,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-29-server-jit-attach"
+    static let identifier = "2026-11-29-jit-launch-and-honest-verdict"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {
