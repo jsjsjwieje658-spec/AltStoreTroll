@@ -1,77 +1,91 @@
 //
 //  JITSupport.swift
-//  ForkKit
+//  AltStoreForkKit
 //
-//  Round 15 — "make JIT actually work on this device".
+//  Round 18 — JIT is granted by *our own server*, not by TrollStore's URL scheme.
 //
-//  What the research established (see RESEARCH_NOTES.md, sources cross-checked)
-//  ---------------------------------------------------------------------------
-//  * `AltJIT/` in this repo is a **Mac CLI**: it runs `pymobiledevice3 lockdown start-tunnel`,
-//    then `developer debugserver start-server`, then attaches `lldb`. It cannot run on the
-//    iPhone by itself, which is why the embedded server rejects "Enable JIT" (error 11).
-//  * On iOS 16.7.x the only on-device paths are:
-//      1. TrollStore 2.0.12+ URL scheme: `apple-magnifier://enable-jit?bundle-id=<id>`.
-//         TrollStore opens the app, `ptrace(PT_ATTACHEXC)` for ~100 ms, `PT_DETACH`, and the
-//         kernel leaves `CS_DEBUGGED` set on that process — which is exactly what JIT needs.
-//         Requires the *target* app to carry `get-task-allow`, and TrollStore's "URL Scheme"
-//         setting to be on.
-//      2. Self-attach: spawn a copy of our own binary and have the child call
-//         `ptrace(PT_TRACE_ME)`; the parent ends up `CS_DEBUGGED` too. Used by UTM SE,
-//         PojavLauncher (`ccaa941`) and CMCLauncher. Requires `get-task-allow` and no sandbox.
-//  * StikDebug/debugserver needs iOS 17.4+ (`com.apple.dt.serviced`/RSD), so it is not an
-//    option on 16.7.x.
+//  History, because it explains the shape of this file:
 //
-//  This file is the platform-independent half: it decides what is possible, builds the URLs
-//  and owns every sentence the UI shows. `AltStore/JIT/JITController.swift` does the syscalls.
+//   * Round 15 added a TrollStore hand-off (`apple-magnifier://enable-jit?bundle-id=…`). It is the
+//     documented way for a jailed app to get JIT on iOS 14–16, but on this device it never ran:
+//     build 89 (`2026-11-28-jit-trollstore-path`) still produced `AltServer.ServerError 11`
+//     reports, i.e. `JITCapability.isJITAvailable` was false and the server path was taken.
+//   * Round 18 removes that mechanism and implements the grant **inside the embedded server**,
+//     which is what the user asked for: `task_for_pid` + `ptrace(PT_ATTACHEXC)` + `PT_DETACH`, the
+//     same three calls TrollStore's own `RootHelper/jit.m` makes. The kernel sets `CS_DEBUGGED` on
+//     the target and keeps it after the detach, which is what allows `mprotect(PROT_EXEC)`.
+//
+//  What that needs (and why the app is only able to do it when TrollStore installed it):
+//
+//   * `task_for_pid-allow` + `platform-application` in the app's entitlements. Both are in
+//     AltStore-TrollStore.entitlements. `com.apple.private.cs.debugger` would be the other way,
+//     but TrollStore's README lists it as *banned* on iOS 15+ A12+ devices — an app signed with it
+//     crashes on launch — so it is deliberately absent.
+//   * Developer Mode on iOS 16+ (`Settings → Privacy & Security → Developer Mode`).
+//   * The target app must have `get-task-allow`; TrollStore installs everything with it, an app
+//     installed with an Apple ID never has it.
+//
+//  Everything in this file is platform-independent so `swift test` can pin it on Linux; the
+//  syscalls live in `AltStore/EmbeddedServer/OnDeviceJITAttacher.swift`.
 //
 
 import Foundation
 
-/// How JIT can be obtained for a given app on this device.
 public enum JITBackend: String, Codable, CaseIterable, Sendable {
-    /// `apple-magnifier://enable-jit?bundle-id=…` — TrollStore attaches and detaches.
-    case trollStoreURLScheme
-    /// Parent spawns itself, child calls `ptrace(PT_TRACE_ME)`.
+
+    /// The embedded server performs `task_for_pid` + `ptrace(PT_ATTACHEXC)`/`PT_DETACH` on the
+    /// target. Needs `task_for_pid-allow` in this app's entitlements.
+    case serverAttach
+
+    /// This app spawns a copy of itself whose only job is `ptrace(PT_TRACE_ME)`; the kernel then
+    /// marks both processes `CS_DEBUGGED`. Only helps *this* process.
     case selfAttach
-    /// Nothing on this device can do it (e.g. app signed with a free developer profile).
+
+    /// Nothing on this device can do it (e.g. the app was signed with a free Apple ID).
     case unavailable
 
     public var localizedTitle: String {
         switch self {
-        case .trollStoreURLScheme: return "TrollStore"
-        case .selfAttach: return "Self-attach (ptrace)"
-        case .unavailable: return "Not available"
+        case .serverAttach: return "the embedded AltServer"
+        case .selfAttach: return "a self-attach"
+        case .unavailable: return "nothing on this device"
         }
     }
 }
 
-/// Why a backend is or is not usable, in a form the UI can render and tests can pin.
 public struct JITCapability: Equatable, Sendable {
 
+    /// Kept for the Settings/diagnosis text: only a TrollStore install carries the entitlements
+    /// the attach needs.
     public var isTrollStoreInstalled: Bool
     public var hasGetTaskAllow: Bool
     public var isSandboxed: Bool
-    /// `csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once a debugger attached, i.e. JIT is allowed.
+    /// `csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once something attached to this process.
     public var isDebugged: Bool
+    /// `task_for_pid-allow` from our own entitlements: the one key that decides whether the
+    /// embedded server can attach to another process at all.
+    public var hasTaskForPidAllow: Bool
 
     public init(isTrollStoreInstalled: Bool = false,
                 hasGetTaskAllow: Bool = false,
                 isSandboxed: Bool = true,
-                isDebugged: Bool = false) {
+                isDebugged: Bool = false,
+                hasTaskForPidAllow: Bool = false) {
         self.isTrollStoreInstalled = isTrollStoreInstalled
         self.hasGetTaskAllow = hasGetTaskAllow
         self.isSandboxed = isSandboxed
         self.isDebugged = isDebugged
+        self.hasTaskForPidAllow = hasTaskForPidAllow
     }
 
     /// Backends that can work here, best first.
     public var availableBackends: [JITBackend] {
         var backends: [JITBackend] = []
-        // TrollStore's own path is preferred: it does not touch our process lifetime, and the
-        // user already sees the TrollStore banner.
-        if self.isTrollStoreInstalled, self.hasGetTaskAllow {
-            backends.append(.trollStoreURLScheme)
+        if self.hasTaskForPidAllow {
+            backends.append(.serverAttach)
         }
+        // Self-attach is the fallback: it needs get-task-allow and no sandbox, and it cannot help
+        // any process other than this one.
         if self.hasGetTaskAllow, !self.isSandboxed {
             backends.append(.selfAttach)
         }
@@ -103,33 +117,63 @@ public enum JITSupport {
         (csFlags & self.csDebuggedFlag) == self.csDebuggedFlag
     }
 
-    // MARK: TrollStore URL scheme
+    // MARK: ptrace requests
 
-    /// The scheme TrollStore registers instead of its own name (TrollStore README → "URL Scheme").
-    /// It deliberately replaces `apple-magnifier` so jailbreak detection cannot see TrollStore.
-    public static let trollStoreScheme = "apple-magnifier"
-
-    /// `apple-magnifier://enable-jit?bundle-id=<bundle identifier>`.
-    public static func enableJITURL(bundleIdentifier: String) -> URL? {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        guard let encoded = bundleIdentifier.addingPercentEncoding(withAllowedCharacters: allowed),
-              !encoded.isEmpty else { return nil }
-        return URL(string: "\(self.trollStoreScheme)://enable-jit?bundle-id=\(encoded)")
-    }
-
-    /// Recognises the request we build, so a log line can show what was attempted.
-    public static func isEnableJITURL(_ url: URL) -> Bool {
-        url.scheme == self.trollStoreScheme && url.host == "enable-jit"
-    }
-
-    // MARK: Self-attach
+    /// `PT_ATTACHEXC` (sys/ptrace.h) — attach and deliver Mach exceptions instead of signals.
+    /// This is what TrollStore's `jit.m` uses; it is also what lets the target keep running
+    /// normally after the detach.
+    public static let ptAttachEXC: Int32 = 14
+    /// `PT_DETACH` (sys/ptrace.h). `CS_DEBUGGED` stays set afterwards — the flag is per-process,
+    /// not per-attachment, and the kernel never clears it until the process exits.
+    public static let ptDetach: Int32 = 11
+    /// `PT_TRACE_ME` (sys/ptrace.h) — used by the self-attach child.
+    public static let ptTraceMe: Int32 = 0
 
     /// Environment variable that tells the freshly spawned copy "you are the tracer child".
     public static let selfAttachMarker = "ALTSTORE_SELF_JIT_CHILD"
 
-    /// `PT_TRACE_ME` (sys/ptrace.h) — 0.
-    public static let ptTraceMe: Int32 = 0
+    // MARK: Process matching
+
+    /// One row of `sysctl(KERN_PROC_ALL)`, kept free of platform types so it can be tested.
+    public struct ProcessCandidate: Equatable, Sendable {
+        public var pid: Int32
+        public var name: String
+
+        public init(pid: Int32, name: String) {
+            self.pid = pid
+            self.name = name
+        }
+    }
+
+    /// `struct kinfo_proc.extern_proc.p_comm` is a 16-byte C string, i.e. 15 usable characters.
+    /// `LiveContainer` fits; `AltStore` fits; anything longer arrives truncated and must still
+    /// match, otherwise "Enable JIT" would answer "process not found" for a running app.
+    public static let processNameLimit = 15
+
+    /// Picks the process the server should attach to.
+    ///
+    /// Order: an explicit pid wins when it is in the list; then an exact (case-insensitive) name
+    /// match; then the truncated-`p_comm` match. Deliberately *not* fuzzy beyond that: attaching
+    /// to the wrong process would hand JIT to an app the user did not ask for.
+    public static func matchProcess(name: String?,
+                                    pid: Int32?,
+                                    candidates: [ProcessCandidate]) -> ProcessCandidate? {
+        if let pid, pid > 0, let match = candidates.first(where: { $0.pid == pid }) {
+            return match
+        }
+
+        guard let name, !name.isEmpty else { return nil }
+
+        if let exact = candidates.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            return exact
+        }
+
+        // Truncated match: only when the requested name is longer than what p_comm can hold, so a
+        // short name can never accidentally match a different, longer process.
+        guard name.count > self.processNameLimit else { return nil }
+        let prefix = String(name.prefix(self.processNameLimit))
+        return candidates.first(where: { $0.name.caseInsensitiveCompare(prefix) == .orderedSame })
+    }
 
     // MARK: What the user is told
 
@@ -139,7 +183,7 @@ public enum JITSupport {
             return "JIT is enabled in this process (CS_DEBUGGED)."
         }
         if capability.isJITAvailable {
-            return "JIT is not enabled yet — it can be enabled with \(capability.preferredBackend.localizedTitle)."
+            return "JIT is not on yet — the embedded AltServer can attach to an app and turn it on."
         }
         return "This build cannot enable JIT by itself."
     }
@@ -148,27 +192,59 @@ public enum JITSupport {
     public static func unavailableReason(capability: JITCapability) -> String? {
         guard !capability.isJITAvailable else { return nil }
 
-        if !capability.hasGetTaskAllow {
-            return "JIT needs the get-task-allow entitlement, which this build does not have. "
-                + "Install the TrollStore build of AltStore (AltStore-TrollStore.entitlements ships with it), "
-                + "or sign in with a developer certificate and use AltJIT on a Mac."
+        if !capability.hasTaskForPidAllow {
+            return "This build cannot attach to other processes: it has no task_for_pid-allow "
+                + "entitlement. That key only survives on a TrollStore install "
+                + "(AltStore-TrollStore.entitlements). A build signed with an Apple ID cannot do it."
         }
         return "This build has get-task-allow but runs inside the app sandbox, so it cannot attach "
-            + "to itself. Use the TrollStore URL-scheme path instead."
+            + "to itself. Install the TrollStore build instead."
     }
 
-    /// What the TrollStore path needs from the user. Kept next to the code that uses it so the
-    /// screen and the report cannot drift apart.
-    public static let trollStoreRequirements: [String] = [
-        "TrollStore 2.0.12 or newer (the version that added “Open with JIT”).",
-        "TrollStore → Settings → “URL Scheme” turned ON. With it off, the link opens Magnifier instead.",
-        "The app you want JIT for must have get-task-allow — every app TrollStore installs from this build does."
+    /// What the server-side attach needs from the system and the user. Kept next to the code that
+    /// uses it so the screen and the report cannot drift apart.
+    public static let attachRequirements: [String] = [
+        "AltStore must be installed by TrollStore: the attach needs task_for_pid-allow and "
+            + "platform-application, which only a TrollStore install keeps.",
+        "iOS 16 needs Developer Mode: Settings → Privacy & Security → Developer Mode → on, then restart.",
+        "The app being enabled must have get-task-allow. Every app TrollStore installs has it; an "
+            + "app installed with an Apple ID never does.",
+        "JIT lasts until the app is quit. iOS does not keep it across launches."
     ]
 
     /// The honest limitation: certificates from a free Apple ID do not carry get-task-allow, so
     /// apps installed through Apple-signed provisioning profiles cannot get JIT this way.
     public static let provisioningProfileLimitation =
         "Apps installed through an Apple provisioning profile (free or paid developer account) cannot get "
-        + "JIT on-device: their profile has no get-task-allow. For those, AltJIT running on a Mac (or "
-        + "AltServer on a computer) is the only option."
+        + "JIT on-device: their profile has no get-task-allow, and the attach needs it. For those, AltJIT "
+        + "running on a Mac (or AltServer on a computer) is the only option."
+}
+
+/// The reason the last server-side attach failed, written by the request handler (which runs the
+/// syscalls) and read by `EnableJITOperation` (which builds the user-facing message).
+///
+/// Why a store instead of the wire protocol: `ErrorResponse` can only carry an `ALTServerError`,
+/// whose text for `.unknownRequest` is the famously unhelpful "AltServer does not support this
+/// request." — the exact sentence in the round-16 and round-17 logs. Client and server live in the
+/// same process here, so the detail can travel beside the response instead of inside it.
+public final class JITAttachReportStore: @unchecked Sendable {
+
+    public static let shared = JITAttachReportStore()
+
+    private let lock = NSLock()
+    private var _lastFailure: String?
+
+    public init() {}
+
+    public var lastFailure: String? {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self._lastFailure
+    }
+
+    public func record(failure: String?) {
+        self.lock.lock()
+        self._lastFailure = failure
+        self.lock.unlock()
+    }
 }

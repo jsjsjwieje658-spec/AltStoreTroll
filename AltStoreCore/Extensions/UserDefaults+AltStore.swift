@@ -126,7 +126,12 @@ public extension UserDefaults
         let preferredAppSorting: AppSorting = if #available(iOS 15, *) { .default } else { .name }
         
         var defaults = [
-            #keyPath(UserDefaults.isBackgroundRefreshEnabled): true,
+            // Round 18: Background Refresh is **off** by default. The user asked for the row to be
+            // removed (`đợt 18`: "xoá 2 mục này đi hẳn"), and the feature never worked on iOS 16 in
+            // this fork — the embedded server is stopped on background, so a scheduled refresh ran
+            // against no server. Leaving the default at `true` would keep scheduling work that
+            // cannot succeed, with no switch left to turn it off.
+            #keyPath(UserDefaults.isBackgroundRefreshEnabled): false,
             #keyPath(UserDefaults.isLegacyDeactivationSupported): isLegacyDeactivationSupported,
             #keyPath(UserDefaults.activeAppLimitIncludesExtensions): activeAppLimitIncludesExtensions,
             #keyPath(UserDefaults.localServerSupportsRefreshing): localServerSupportsRefreshing,

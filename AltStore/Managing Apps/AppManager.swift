@@ -1035,12 +1035,10 @@ extension AppManager
         let context = Context()
         context.installedApp = installedApp
         
-        // Round 16: on a TrollStore device JIT is granted by TrollStore in its own process, so
-        // waiting for (and failing on) a server would block the only path that works. The server
-        // lookup is kept for the AltServer-over-USB case, where it is genuinely required.
-        let needsServer = !JITController.shared.capability.isJITAvailable
-
-        let findServerOperation = needsServer ? self.findServer(context: context) { _ in } : nil
+        // Round 18: JIT is granted *by the server* now (`OnDeviceJITAttacher`), so the server
+        // lookup is required again on every path. Round 16 skipped it when TrollStore could take
+        // over; that route is gone.
+        let findServerOperation = self.findServer(context: context) { _ in }
         
         let enableJITOperation = EnableJITOperation(context: context)
         enableJITOperation.resultHandler = { (result) in
@@ -1055,10 +1053,7 @@ extension AppManager
                 completionHandler(.failure(error))
             }
         }
-        if let findServerOperation
-        {
-            enableJITOperation.addDependency(findServerOperation)
-        }
+        enableJITOperation.addDependency(findServerOperation)
         
         self.run([enableJITOperation], context: context, requiresSerialQueue: true)
     }

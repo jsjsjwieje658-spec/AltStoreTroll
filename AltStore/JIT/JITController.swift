@@ -2,17 +2,19 @@
 //  JITController.swift
 //  AltStore
 //
-//  Round 15 — turning JIT on, on-device.
+//  Round 18 — the on-device JIT syscalls, minus the TrollStore URL hand-off.
 //
-//  ForkKit/JIT/JITSupport.swift explains *what* is possible and owns the wording; this file is
-//  the only place that performs syscalls and opens URLs:
+//  ForkKit/JIT/JITSupport.swift explains *what* is possible and owns the wording; this file owns
+//  `csops` for this process and the self-attach fallback:
 //
-//    * `csops(CS_OPS_STATUS)`            → is this process already CS_DEBUGGED?
-//    * `UIApplication.open(apple-magnifier://enable-jit?bundle-id=…)` → TrollStore attaches.
-//    * `posix_spawn(self)` + child `ptrace(PT_TRACE_ME)` → parent becomes CS_DEBUGGED.
+//    * `csops(CS_OPS_STATUS)`                       → is this process already CS_DEBUGGED?
+//    * `posix_spawn(self)` + child `ptrace(PT_TRACE_ME)` → this process becomes CS_DEBUGGED.
 //
-//  Everything is opt-in: no JIT attempt happens unless the user taps a button, because
-//  self-attach replaces nothing but does spawn a second copy of the process for a moment.
+//  Turning JIT on for *another* app is done by the embedded server
+//  (`AltStore/EmbeddedServer/OnDeviceJITAttacher.swift`), because that is where the AltServer
+//  request arrives. The TrollStore URL scheme that round 15 added is gone: build 89 proved it was
+//  never reached on the device (`JITCapability.isJITAvailable` was false, so `EnableJITOperation`
+//  fell through to the server and the server rejected the request).
 //
 
 import UIKit
@@ -38,26 +40,22 @@ final class JITController {
     /// declared here instead of relying on a bridging header (this file also compiles for the
     /// extension targets where that header does not exist).
     @_silgen_name("ptrace")
-    private static func ptraceCall(_ request: CInt, _ pid: pid_t, _ address: UnsafeMutableRawPointer?, _ data: CInt) -> CInt
+    static func ptraceCall(_ request: CInt, _ pid: pid_t, _ address: UnsafeMutableRawPointer?, _ data: CInt) -> CInt
 
-    /// Current `CS_OPS_STATUS` flags, or nil when csops refused (sandboxed build).
+    /// Current `CS_OPS_STATUS` flags of this process, or nil when csops refused.
     var codeSigningFlags: UInt32? {
-        var flags: UInt32 = 0
-        let result = withUnsafeMutablePointer(to: &flags) { pointer in
-            CSOps.call(getpid(), JITSupport.csOpsStatus, UnsafeMutableRawPointer(pointer), MemoryLayout<UInt32>.size)
-        }
-        return result == 0 ? flags : nil
+        self.codeSigningFlags(of: getpid())
     }
 
-    /// True when iOS can open `apple-magnifier://` at all, i.e. TrollStore registered its URL
-    /// scheme. Requires `apple-magnifier` in `LSApplicationQueriesSchemes` (Info.plist).
-    ///
-    /// This is the difference between "JIT failed" and "TrollStore is not listening": with the
-    /// scheme off, `UIApplication.open` returns false and the user sees nothing happen at all —
-    /// exactly the state the round-16 log was in.
-    var trollStoreSchemeIsRegistered: Bool {
-        guard let url = URL(string: JITSupport.trollStoreScheme + "://enable-jit") else { return false }
-        return UIApplication.shared.canOpenURL(url)
+    /// `CS_OPS_STATUS` flags of another process. Needs the same privileges as the attach itself
+    /// (`task_for_pid-allow`); returns nil when the kernel refuses, which the attacher reports as
+    /// "unknown" rather than as a failure.
+    func codeSigningFlags(of pid: pid_t) -> UInt32? {
+        var flags: UInt32 = 0
+        let result = withUnsafeMutablePointer(to: &flags) { pointer in
+            CSOps.call(pid, JITSupport.csOpsStatus, UnsafeMutableRawPointer(pointer), MemoryLayout<UInt32>.size)
+        }
+        return result == 0 ? flags : nil
     }
 
     var isDebugged: Bool {
@@ -71,45 +69,16 @@ final class JITController {
         let entitlements = EntitlementReader.entitlements
 
         let hasGetTaskAllow = (entitlements["get-task-allow"] as? Bool) == true
+        let hasTaskForPidAllow = (entitlements["task_for_pid-allow"] as? Bool) == true
+            || (entitlements["platform-application"] as? Bool) == true
         let isSandboxed = (entitlements["com.apple.private.security.no-sandbox"] as? Bool) != true
             && (entitlements["com.apple.private.security.no-container"] as? Bool) != true
 
         return JITCapability(isTrollStoreInstalled: environment.isInstalledByTrollStore || environment.trollStoreAppInstalled,
                              hasGetTaskAllow: hasGetTaskAllow,
                              isSandboxed: isSandboxed,
-                             isDebugged: self.isDebugged)
-    }
-
-    // MARK: - TrollStore URL scheme
-
-    /// Asks TrollStore to re-open `bundleIdentifier` with JIT and waits for the round trip.
-    ///
-    /// TrollStore attaches with `PT_ATTACHEXC` for ~100 ms and detaches; the kernel keeps
-    /// `CS_DEBUGGED` on the target. For our own bundle AltStore will be relaunched, so this
-    /// method finishes with `stillAlive == false` in that case — that is expected, not a failure.
-    func enableJITThroughTrollStore(bundleIdentifier: String, completion: @escaping (Bool) -> Void) {
-        guard let url = JITSupport.enableJITURL(bundleIdentifier: bundleIdentifier) else {
-            completion(false)
-            return
-        }
-
-        // Report the real reason in the journal instead of a silent `false`.
-        guard self.trollStoreSchemeIsRegistered else {
-            OperationJournalRecorder.shared.note("enableJIT",
-                                                 "apple-magnifier:// is not registered — TrollStore → Settings → URL Scheme is off")
-            completion(false)
-            return
-        }
-
-        OperationJournalRecorder.shared.note("enableJIT", "open " + url.absoluteString)
-
-        // `UIApplication.open` must run on the main thread and needs a scene to be foreground.
-        DispatchQueue.main.async {
-            UIApplication.shared.open(url, options: [:]) { opened in
-                OperationJournalRecorder.shared.note("enableJIT", "trollstore-handoff opened=" + String(opened))
-                completion(opened)
-            }
-        }
+                             isDebugged: self.isDebugged,
+                             hasTaskForPidAllow: hasTaskForPidAllow)
     }
 
     // MARK: - Self-attach
@@ -119,6 +88,8 @@ final class JITController {
     ///
     /// The child never reaches `UIApplicationMain`: `AppDelegate` sees `JITSupport.selfAttachMarker`
     /// in the environment, calls `ptrace`, and `_exit(0)`s immediately (see `performSelfAttachIfNeeded`).
+    ///
+    /// This only ever helps this process. Another app is handled by the server attacher.
     func enableJITThroughSelfAttach() -> String? {
         guard let executablePath = Bundle.main.executablePath else {
             return "The app bundle has no executable path."
@@ -188,9 +159,9 @@ final class JITController {
             "jit.csops": flags,
             "jit.debugged": String(capability.isDebugged),
             "jit.getTaskAllow": String(capability.hasGetTaskAllow),
+            "jit.taskForPidAllow": String(capability.hasTaskForPidAllow),
             "jit.sandboxed": String(capability.isSandboxed),
             "jit.trollstore": String(capability.isTrollStoreInstalled),
-            "jit.schemeRegistered": String(self.trollStoreSchemeIsRegistered),
             "jit.preferredBackend": capability.preferredBackend.rawValue
         ]
     }

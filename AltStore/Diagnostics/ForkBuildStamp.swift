@@ -54,6 +54,16 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `server-jit-attach`: the TrollStore URL hand-off is gone (it never ran: build 89's report
+    /// still showed `AltServer.ServerError 11`, so `JITCapability.isJITAvailable` was false on the
+    /// device). The embedded server now grants JIT itself — `OnDeviceJITAttacher` does
+    /// `task_for_pid` + `ptrace(PT_ATTACHEXC)` + `PT_DETACH`, the same three calls TrollStore's
+    /// `RootHelper/jit.m` makes — and `AltStore-TrollStore.entitlements` carries
+    /// `task_for_pid-allow` for it. `com.apple.private.cs.debugger` is deliberately not used: the
+    /// TrollStore README lists it as banned on iOS 15+ A12+, where it crashes the app at launch.
+    /// Settings lost two rows (Background Refresh, Add to Siri…) and the fork rows are one line
+    /// each again (no sub-label, one chevron).
+    ///
     /// `jit-trollstore-path`: log zip of round 16 (build 2.3.12.87) explained the JIT failure and
     /// the font bug. Every `enableJIT` report said
     /// `AltServer.ServerError code 11 — "AltServer does not support this request."`, because
@@ -77,7 +87,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-28-jit-trollstore-path"
+    static let identifier = "2026-11-29-server-jit-attach"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

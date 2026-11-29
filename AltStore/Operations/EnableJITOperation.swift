@@ -5,25 +5,20 @@
 //  Created by Riley Testut on 9/1/21.
 //  Copyright © 2021 Riley Testut. All rights reserved.
 //
-//  Round 16 — "JIT vẫn chưa bật được".
+//  Round 18 — the request is no longer rejected, and no longer handed to TrollStore.
 //
-//  Bằng chứng từ log của user (`reports.jsonl`, 4 bản ghi `operation: enableJIT`):
+//  Timeline of this file, because three rounds guessed wrong in a row:
 //
-//      domain: AltServer.ServerError  code: 11  ("AltServer does not support this request.")
-//      jit.processName: Dopamine      jit.processID: unknown
-//      jit.reason: The embedded server has no debugserver; use JIT-Less mode …
-//
-//  Tức là: user bấm **đúng chỗ** (My Apps → app → Enable JIT), nhưng chỗ đó đi qua đường
-//  `ALTServer` cũ — đường này cần một *debugserver* trong AltServer, và bản embedded trong fork
-//  **không có** (AltJIT/Commands/EnableJIT.swift là CLI trên Mac, chạy pymobiledevice3 + lldb).
-//  Màn Settings → Enable JIT của đợt 16 thì chạy được, nhưng nó nằm ở cuối Settings nên user
-//  không dùng tới.
-//
-//  Vì vậy đợt này **thay ruột** operation này: nó không còn gọi server nữa mà dùng đúng cơ chế
-//  duy nhất chạy được trên máy — TrollStore attach tạm thời (`apple-magnifier://enable-jit`),
-//  với self-attach dự phòng. Đường server cũ được giữ lại nguyên vẹn nhưng chỉ dùng khi máy
-//  **không** có TrollStore (ví dụ app ký bằng AltServer trên máy tính), và khi đó lỗi 11 vẫn được
-//  giải thích đúng như trước.
+//   * Upstream: AltServer attaches with a debugserver over USB/Wi-Fi. Our embedded server has no
+//     debugserver, so it answered `ALTServerError(.unknownRequest)` — the sentence
+//     "AltServer does not support this request." that appears in the round-16/17 logs.
+//   * Round 16: added a TrollStore URL hand-off as an alternative. It never ran on the device:
+//     build 89's report still shows `AltServer.ServerError 11`, i.e. the operation went to the
+//     server branch, so the hand-off was never attempted.
+//   * Round 18 (this file): the *server* now performs the attach itself
+//     (`OnDeviceJITAttacher`), so the client is back to the upstream shape — one request, one
+//     response — and the only new thing here is that a failure says which syscall was refused
+//     instead of repeating "does not support this request".
 //
 
 import UIKit
@@ -54,94 +49,21 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
     {
         super.main()
         
-        let capability = JITController.shared.capability
-
-        // Round 16: path that actually works on a TrollStore device. It needs no server, so a
-        // `findServer` failure in `context.error` must NOT block it any more (that was one of the
-        // reasons "Enable JIT" could fail before anything was attempted).
-        if capability.isJITAvailable, let installedApp = self.context.installedApp
-        {
-            self.enableJIT(withTrollStore: installedApp, capability: capability)
-            return
-        }
-
         if let error = self.context.error
         {
             self.finish(.failure(error))
             return
         }
         
-        self.enableJIT(withServer: capability)
-    }
-
-    // MARK: - TrollStore path
-
-    private func enableJIT(withTrollStore installedApp: InstalledApp, capability: JITCapability)
-    {
-        let bundleIdentifier = installedApp.bundleIdentifier
-        let appName = installedApp.name
-
-        OperationJournalRecorder.shared.note("enableJIT",
-                                             "trollstore path: " + bundleIdentifier
-                                             + " backend=" + capability.preferredBackend.rawValue
-                                             + " schemeRegistered=" + String(JITController.shared.trollStoreSchemeIsRegistered))
-
-        JITController.shared.enableJITThroughTrollStore(bundleIdentifier: bundleIdentifier) { [weak self] opened in
-            guard let self else { return }
-
-            DispatchQueue.main.async {
-                if opened
-                {
-                    self.postResultNotification(success: true,
-                                                title: String(format: NSLocalizedString("Enabling JIT for %@…", comment: ""), appName),
-                                                body: NSLocalizedString("TrollStore is reopening the app with JIT. A “JIT” notification appears when it is done.", comment: ""))
-
-                    OperationJournalRecorder.shared.note("enableJIT", "handed " + bundleIdentifier + " to TrollStore")
-                    self.finish(.success(()))
-                }
-                else
-                {
-                    // The single most common cause, and the one the previous message never said:
-                    // TrollStore's URL scheme is off, so `apple-magnifier://` opens Magnifier (or
-                    // nothing) instead of TrollStore.
-                    let reason: String
-                    if !JITController.shared.trollStoreSchemeIsRegistered
-                    {
-                        reason = NSLocalizedString("TrollStore is not answering the apple-magnifier:// link. Open TrollStore → Settings → “URL Scheme” and turn it on, then try again.", comment: "")
-                    }
-                    else
-                    {
-                        reason = NSLocalizedString("TrollStore did not take over the request. Make sure TrollStore 2.0.12 or newer is installed.", comment: "")
-                    }
-
-                    let error = OperationError.jitUnavailable(name: appName, reason: reason)
-                    OperationJournalRecorder.shared.note("enableJIT", "failed: " + reason)
-
-                    DiagnosisRecorder.shared.record(error,
-                                                    operation: "enableJIT",
-                                                    app: installedApp,
-                                                    stageOverride: .installation,
-                                                    extraEvidence: JITController.shared.evidence.map { DiagnosisEvidence(key: $0.key, value: $0.value) })
-
-                    self.postResultNotification(success: false,
-                                                title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), appName),
-                                                body: reason)
-
-                    self.finish(.failure(error))
-                }
-            }
-        }
-    }
-
-    // MARK: - AltServer path (unchanged behaviour)
-
-    private func enableJIT(withServer capability: JITCapability)
-    {
         guard let server = self.context.server, let installedApp = self.context.installedApp else { return self.finish(.failure(OperationError.invalidParameters)) }
         guard let udid = DeviceIdentity.udid else { return self.finish(.failure(OperationError.unknownUDID)) }
         
         Logger.altjit.notice("Enabling JIT for app \(installedApp.bundleIdentifier, privacy: .public)...")
         
+        // Clear the previous attach result: otherwise a failure from an earlier attempt could be
+        // reported for a successful one.
+        JITAttachReportStore.shared.record(failure: nil)
+
         installedApp.managedObjectContext?.perform {
             guard let bundle = Bundle(url: installedApp.fileURL),
                   let processName = bundle.executableURL?.lastPathComponent
@@ -154,12 +76,6 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                 switch result
                 {
                 case .failure(let error):
-                    // Round 16: say *why* on a device without TrollStore, instead of forwarding a
-                    // bare AltServer error that reads like a network problem.
-                    if let reason = JITSupport.unavailableReason(capability: capability)
-                    {
-                        OperationJournalRecorder.shared.note("enableJIT", "no on-device path: " + reason)
-                    }
                     self.finish(.failure(error))
                     
                 case .success(let connection):
@@ -190,11 +106,11 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                                                 Logger.altjit.error("Failed to receive enable JIT response. \(error.localizedDescription, privacy: .public)")
                                                 promise(.success(.failure(error)))
                                                 
-                                            case .success(.error(let response)): 
+                                            case .success(.error(let response)):
                                                 Logger.altjit.error("Failed to enable JIT. \(response.error.localizedDescription, privacy: .public)")
-                                                promise(.success(.failure(response.error)))
+                                                promise(.success(.failure(self.attachError(from: response.error, appName: appName))))
                                                 
-                                            case .success(.enableUnsignedCodeExecution): 
+                                            case .success(.enableUnsignedCodeExecution):
                                                 Logger.altjit.notice("Successfully enabled JIT!")
                                                 promise(.success(.success(())))
                                                 
@@ -233,6 +149,33 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                 }
             }
         }
+    }
+
+    // MARK: - Errors
+
+    /// The wire protocol can only carry an `ALTServerError`, whose text for `.unknownRequest` is
+    /// the unhelpful "AltServer does not support this request.". The server records the real
+    /// reason (which syscall, which errno) in `JITAttachReportStore`, so it is substituted here.
+    private func attachError(from error: Error, appName: String) -> Error
+    {
+        guard let reason = JITAttachReportStore.shared.lastFailure else { return error }
+
+        let capability = JITController.shared.capability
+        let hint: String
+        if !capability.hasTaskForPidAllow
+        {
+            hint = " " + (JITSupport.unavailableReason(capability: capability) ?? "")
+        }
+        else if !capability.isTrollStoreInstalled
+        {
+            hint = " Install AltStore through TrollStore: the attach needs its entitlements."
+        }
+        else
+        {
+            hint = ""
+        }
+
+        return OperationError.jitUnavailable(name: appName, reason: reason + hint)
     }
 
     // MARK: - Notifications

@@ -184,27 +184,57 @@ struct EmbeddedServerRequestHandler: RequestHandler {
     func handleEnableUnsignedCodeExecutionRequest(_ request: EnableUnsignedCodeExecutionRequest,
                                                   for connection: Connection,
                                                   completionHandler: @escaping (Result<EnableUnsignedCodeExecutionResponse, Error>) -> Void) {
-        // The embedded server installs already-signed apps only: "Enable JIT" needs a
-        // debugserver attach (AltJIT, or AltServer on a computer), which an in-process server
-        // cannot provide. Rejecting is correct; staying silent about *why* is not — log 9
-        // (2026-11-28) recorded three of these as "Unclassified failure" because the error
-        // domain did not match any rule. The journal line plus the
-        // `altserver.jitNotAvailableInProcess` rule now name it, and the LiveContainer case
-        // gets the JIT-Less instructions instead of a dead end.
-        OperationJournalRecorder.shared.note("enableUnsignedCodeExecution",
-                                             "rejected: the embedded server cannot attach a debugger (request from "
-                                             + (request.processName ?? "unknown process") + ")")
-        let error = ALTServerError(.unknownRequest)
-        DiagnosisRecorder.shared.record(error,
-                                        operation: "enableJIT",
-                                        app: nil,
-                                        stageOverride: .installation,
-                                        extraEvidence: [
-                                            DiagnosisEvidence(key: "jit.processName", value: request.processName ?? "unknown"),
-                                            DiagnosisEvidence(key: "jit.processID", value: request.processID.map(String.init) ?? "unknown"),
-                                            DiagnosisEvidence(key: "jit.reason", value: "The embedded server has no debugserver; use JIT-Less mode (LiveContainer) or AltJIT.")
-                                        ])
-        completionHandler(.failure(error))
+        // Round 18: the server *does* implement this request now. It used to reject it with
+        // "AltServer does not support this request." on the assumption that only a debugserver
+        // could grant JIT; a second look at how TrollStore does it (RootHelper/jit.m) showed that
+        // task_for_pid + ptrace(PT_ATTACHEXC) + PT_DETACH is enough, and this app carries the
+        // entitlements for it (task_for_pid-allow, platform-application).
+        let processName = request.processName
+        let processID = request.processID.map { Int32($0) }
+
+        OperationJournalRecorder.shared.note("enableJIT",
+                                             "server attach requested for "
+                                             + (processName ?? processID.map(String.init) ?? "unknown process"))
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = OnDeviceJITAttacher.enableJIT(processName: processName, processID: processID)
+
+            switch result {
+            case .success(let outcome):
+                OperationJournalRecorder.shared.note("enableJIT",
+                                                     "attached pid " + String(outcome.pid) + " ("
+                                                     + outcome.processName + "), csops "
+                                                     + (outcome.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "?")
+                                                     + " -> "
+                                                     + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
+
+                JITAttachReportStore.shared.record(failure: nil)
+                completionHandler(.success(EnableUnsignedCodeExecutionResponse()))
+
+            case .failure(let failure):
+                let reason = failure.errorDescription ?? "The attach failed."
+
+                OperationJournalRecorder.shared.note("enableJIT", "attach failed: " + reason)
+                JITAttachReportStore.shared.record(failure: reason)
+
+                // The report has to be able to answer "which call was refused, with what code".
+                var evidence = failure.evidence.map { DiagnosisEvidence(key: $0.key, value: $0.value) }
+                evidence.append(DiagnosisEvidence(key: "jit.reason", value: reason))
+                if let name = processName
+                {
+                    evidence.append(DiagnosisEvidence(key: "jit.processName", value: name))
+                }
+
+                let error = ALTServerError(.unknownRequest)
+                DiagnosisRecorder.shared.record(error,
+                                                operation: "enableJIT",
+                                                app: nil,
+                                                stageOverride: .installation,
+                                                extraEvidence: evidence)
+
+                completionHandler(.failure(error))
+            }
+        }
     }
 
     // MARK: Helpers

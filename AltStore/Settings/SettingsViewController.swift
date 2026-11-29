@@ -25,7 +25,6 @@ extension SettingsViewController
         case account
         case patreon
         case display
-        case appRefresh
         case instructions
         case techyThings
         case credits
@@ -57,12 +56,6 @@ extension SettingsViewController
         case email
         case username
         case type
-    }
-    
-    fileprivate enum AppRefreshRow: Int, CaseIterable
-    {
-        case backgroundRefresh
-        case addToSiri
     }
     
     fileprivate enum CreditsRow: Int, CaseIterable
@@ -115,7 +108,6 @@ class SettingsViewController: UITableViewController
     @IBOutlet private var accountEmailLabel: UILabel!
     @IBOutlet private var accountTypeLabel: UILabel!
     
-    @IBOutlet private var backgroundRefreshSwitch: UISwitch!
     @IBOutlet private var enforceThreeAppLimitSwitch: UISwitch!
     @IBOutlet private var disableResponseCachingSwitch: UISwitch!
     @IBOutlet private var manageInstalledAppsSwitch: UISwitch!
@@ -292,7 +284,6 @@ private extension SettingsViewController
         
         #endif
         
-        self.backgroundRefreshSwitch.isOn = UserDefaults.standard.isBackgroundRefreshEnabled
         self.enforceThreeAppLimitSwitch.isOn = !UserDefaults.standard.ignoreActiveAppsLimit
         self.disableResponseCachingSwitch.isOn = UserDefaults.standard.responseCachingDisabled
         self.manageInstalledAppsSwitch.isOn = UserDefaults.shared.shouldManageInstalledApps
@@ -351,16 +342,6 @@ private extension SettingsViewController
             settingsHeaderFooterView.button.setTitle(NSLocalizedString("SIGN OUT", comment: ""), for: .normal)
             settingsHeaderFooterView.button.addTarget(self, action: #selector(SettingsViewController.signOut(_:)), for: .primaryActionTriggered)
             settingsHeaderFooterView.button.isHidden = false
-            
-        case .appRefresh:
-            if isHeader
-            {
-                settingsHeaderFooterView.primaryLabel.text = NSLocalizedString("REFRESHING APPS", comment: "")
-            }
-            else
-            {
-                settingsHeaderFooterView.secondaryLabel.text = NSLocalizedString("Enable Background Refresh to automatically refresh apps in the background when connected to the same Wi-Fi as AltServer.", comment: "")
-            }
             
         case .display:
             if isHeader
@@ -428,7 +409,7 @@ private extension SettingsViewController
         
         switch section
         {
-        case .appRefresh, .instructions, .macDirtyCow: return true
+        case .instructions, .macDirtyCow: return true
         default: return false
         }
         
@@ -544,11 +525,6 @@ private extension SettingsViewController
         self.present(alertController, animated: true, completion: nil)
     }
     
-    @IBAction func toggleIsBackgroundRefreshEnabled(_ sender: UISwitch)
-    {
-        UserDefaults.standard.isBackgroundRefreshEnabled = sender.isOn
-    }
-    
     @IBAction func toggleEnforceThreeAppLimit(_ sender: UISwitch)
     {
         UserDefaults.standard.ignoreActiveAppsLimit = !sender.isOn
@@ -567,16 +543,6 @@ private extension SettingsViewController
     @IBAction func toggleManageInstalledApps(_ sender: UISwitch)
     {
         UserDefaults.shared.shouldManageInstalledApps = sender.isOn
-    }
-    
-    @IBAction func addRefreshAppsShortcut()
-    {
-        guard let shortcut = INShortcut(intent: INInteraction.refreshAllApps().intent) else { return }
-        
-        let viewController = INUIAddVoiceShortcutViewController(shortcut: shortcut)
-        viewController.delegate = self
-        viewController.modalPresentationStyle = .formSheet
-        self.present(viewController, animated: true, completion: nil)
     }
     
     func clearCache()
@@ -764,7 +730,6 @@ extension SettingsViewController
         case .account: return (self.activeTeam == nil) ? 0 : 4
         #endif
             
-        case .appRefresh: return AppRefreshRow.allCases.count
         default: return super.tableView(tableView, numberOfRowsInSection: section)
         }
     }
@@ -809,7 +774,7 @@ extension SettingsViewController
         case .account where self.activeTeam == nil: return nil
         #endif
             
-        case .signIn, .account, .fork, .patreon, .display, .appRefresh, .techyThings, .credits, .support, .macDirtyCow, .debug:
+        case .signIn, .account, .fork, .patreon, .display, .techyThings, .credits, .support, .macDirtyCow, .debug:
             let headerView = tableView.dequeueReusableHeaderFooterView(withIdentifier: "HeaderFooterView") as! SettingsHeaderFooterView
             self.prepare(headerView, for: settingsSection, isHeader: true)
             return headerView
@@ -831,7 +796,7 @@ extension SettingsViewController
         case .signIn where self.activeTeam != nil: return nil
         #endif
             
-        case .signIn, .patreon, .display, .appRefresh, .techyThings, .macDirtyCow:
+        case .signIn, .patreon, .display, .techyThings, .macDirtyCow:
             let footerView = tableView.dequeueReusableHeaderFooterView(withIdentifier: "HeaderFooterView") as! SettingsHeaderFooterView
             self.prepare(footerView, for: settingsSection, isHeader: false)
             return footerView
@@ -878,7 +843,7 @@ extension SettingsViewController
         case .account where self.activeTeam == nil: return 1.0
         #endif
             
-        case .signIn, .account, .fork, .patreon, .display, .appRefresh, .techyThings, .credits, .support, .macDirtyCow, .debug:
+        case .signIn, .account, .fork, .patreon, .display, .techyThings, .credits, .support, .macDirtyCow, .debug:
             let height = self.preferredHeight(for: self.prototypeHeaderFooterView, in: settingsSection, isHeader: true)
             return height
             
@@ -903,7 +868,7 @@ extension SettingsViewController
         case .account where self.activeTeam == nil: return 1.0
         #endif
             
-        case .signIn, .patreon, .display, .appRefresh, .techyThings, .macDirtyCow:
+        case .signIn, .patreon, .display, .techyThings, .macDirtyCow:
             let height = self.preferredHeight(for: self.prototypeHeaderFooterView, in: settingsSection, isHeader: false)
             return height
             
@@ -930,14 +895,6 @@ extension SettingsViewController
 
         case .signIn: 
             self.signIn()
-            
-        case .appRefresh:
-            let row = AppRefreshRow.allCases[indexPath.row]
-            switch row
-            {
-            case .backgroundRefresh: break
-            case .addToSiri: self.addRefreshAppsShortcut()
-            }
             
         case .techyThings:
             let row = TechyThingsRow.allCases[indexPath.row]
@@ -1103,25 +1060,22 @@ extension SettingsViewController
     /// build these rows in code inside a code-only section; that crashed UIKit
     /// (`-tableview:indentationLevelForRowAtIndexPath:` throws for a static table view — ips
     /// 2026-11-28-130953 and -133342), so the rows moved into the storyboard instead.
-    /// Colour the "detail" line starts from. Round 16 sets `detailTextLabel.textColor = nil` on
-    /// some rows to "reset" it, and `nil` means *black* — invisible on this dark background.
-    static let forkDetailColor = UIColor(white: 1.0, alpha: 0.6)
-
+    /// Round 18 — the five fork rows are one line each again.
+    ///
+    /// The user's list, verbatim: "bỏ chú thích bên dưới tên các mục đi cũng như xoá cứ tự cũ còn
+    /// thừa để lại '>' giờ có tận 2 cái >". Both had one cause each:
+    ///
+    ///  * the sub-label was a second, 13 pt line — the rows are now plain `textLabel` cells, built
+    ///    exactly like the original Settings rows (bold 17, rowHeight 51, `Next` chevron image);
+    ///  * the second ">" came from setting `accessoryType = .disclosureIndicator` *and* the
+    ///    storyboard cell already carrying the `Next` imageView. The accessory is gone; the chevron
+    ///    is the one in the storyboard, like every row above.
     func configure(forkCell cell: UITableViewCell, at indexPath: IndexPath)
     {
-        cell.accessoryType = .disclosureIndicator
-
-        // Round 16 — "chữ của các mục bổ sung bị lồng giữa font chữ mới và cũ".
-        // Cause: the five cells added in round 15 in Settings.storyboard pointed their
-        // `textLabel`/`detailTextLabel` outlets at label ids that did not exist (three of them at
-        // the same template id), so UIKit built its own Subtitle labels *on top of* the two
-        // storyboard labels — two strings drawn at the same spot in two different fonts
-        // (semibold 17 vs boldSystem 17). The cells are rebuilt with correct outlets and one
-        // typography; these lines pin it so a future storyboard edit cannot reintroduce the mix.
+        cell.accessoryType = .none
         cell.textLabel?.font = .boldSystemFont(ofSize: 17)
-        cell.detailTextLabel?.font = .systemFont(ofSize: 13)
-        cell.detailTextLabel?.numberOfLines = 2
-        cell.detailTextLabel?.textColor = Self.forkDetailColor
+        cell.textLabel?.textColor = .white
+        cell.textLabel?.numberOfLines = 1
 
         let row = ForkRow.allCases[indexPath.row]
         switch row
@@ -1129,45 +1083,18 @@ extension SettingsViewController
         case .serverStatus:
             let report = self.cachedReadinessReport
             cell.textLabel?.text = NSLocalizedString("Status", comment: "") + " — " + report.overall.localizedTitle
-            cell.detailTextLabel?.text = report.headline
-            cell.detailTextLabel?.textColor = Self.color(for: report.overall)
 
         case .moreDetail:
-            cell.detailTextLabel?.textColor = Self.forkDetailColor
-            let snapshot = SigningAccountSnapshotStore().load()
             cell.textLabel?.text = NSLocalizedString("More detail", comment: "")
-            cell.detailTextLabel?.text = snapshot?.settingsRowDetail(now: Date())
-                ?? NSLocalizedString("How many App IDs, certificates and devices this Apple ID has", comment: "")
 
         case .certificates:
-            cell.detailTextLabel?.textColor = Self.forkDetailColor
-            let snapshot = SigningAccountSnapshotStore().load()
             cell.textLabel?.text = NSLocalizedString("Certificates", comment: "")
-            if let snapshot
-            {
-                cell.detailTextLabel?.text = String(format: NSLocalizedString("%d of %d used — tap to view or revoke", comment: ""),
-                                                    snapshot.certificates.count,
-                                                    SigningAccountSnapshot.freeCertificateLimit)
-            }
-            else
-            {
-                cell.detailTextLabel?.text = NSLocalizedString("View and revoke the certificates of this Apple ID", comment: "")
-            }
 
         case .exportCertificate:
-            cell.detailTextLabel?.textColor = Self.forkDetailColor
             cell.textLabel?.text = NSLocalizedString("Export Signing Certificate…", comment: "")
-            cell.detailTextLabel?.text = NSLocalizedString("Hand it to LiveContainer (JIT-Less mode)", comment: "")
 
         case .enableJIT:
-            cell.detailTextLabel?.textColor = Self.forkDetailColor
             cell.textLabel?.text = NSLocalizedString("Enable JIT", comment: "")
-            let capability = JITController.shared.capability
-            cell.detailTextLabel?.text = capability.isDebugged
-                ? NSLocalizedString("On — this app already has JIT", comment: "")
-                : (capability.isJITAvailable
-                    ? NSLocalizedString("Off — tap to turn it on", comment: "")
-                    : NSLocalizedString("Not available for this build", comment: ""))
         }
     }
 

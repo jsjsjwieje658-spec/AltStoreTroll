@@ -2,7 +2,7 @@
 //  JITViewController.swift
 //  AltStore
 //
-//  Round 15 — the "Enable JIT" screen behind Settings.
+//  Round 18 — the "Enable JIT" screen behind Settings, without TrollStore's URL scheme.
 //
 //  Design constraints that came out of the round-14 crashes:
 //    * no row-level table updates (plain `reloadData` only),
@@ -70,21 +70,23 @@ final class JITViewController: UITableViewController
 
         var sections: [Section] = []
 
-        let schemeRegistered = controller.trollStoreSchemeIsRegistered
-
         var processRows: [Row] = [
             .status(title: NSLocalizedString("JIT in this process", comment: ""),
                     detail: JITSupport.statusLine(capability: capability)),
             .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags),
-            // Round 16: the single thing that made "Enable JIT" look like a no-op on the device —
-            // without TrollStore's URL Scheme, `apple-magnifier://` is answered by nobody.
-            .status(title: NSLocalizedString("TrollStore link (apple-magnifier://)", comment: ""),
-                    detail: schemeRegistered
-                        ? NSLocalizedString("Registered — TrollStore will take over.", comment: "")
-                        : NSLocalizedString("Not registered — open TrollStore → Settings → “URL Scheme” and turn it on.", comment: ""))
+            // Round 18: the two facts that decide whether the server can attach at all. They are
+            // the first things a diagnosis log is read for now.
+            .status(title: NSLocalizedString("task_for_pid-allow", comment: ""),
+                    detail: capability.hasTaskForPidAllow
+                        ? NSLocalizedString("Present — the embedded AltServer can attach.", comment: "")
+                        : NSLocalizedString("Missing — this build cannot attach. Install through TrollStore.", comment: "")),
+            .status(title: NSLocalizedString("get-task-allow", comment: ""),
+                    detail: capability.hasGetTaskAllow
+                        ? NSLocalizedString("Present.", comment: "")
+                        : NSLocalizedString(" Missing — this build cannot be debugged, so no JIT.", comment: ""))
         ]
 
-        if !capability.isDebugged, capability.isJITAvailable
+        if !capability.isDebugged, capability.preferredBackend == .selfAttach
         {
             processRows.append(.enableSelf)
         }
@@ -98,23 +100,23 @@ final class JITViewController: UITableViewController
                                 footer: JITSupport.provisioningProfileLimitation,
                                 rows: processRows))
 
-        // Every installed app, so JIT can be turned on for Delta / LiveContainer / GBox without
-        // going through TrollStore by hand.
+        // Every installed app, so JIT can be turned on for LiveContainer / Delta / GBox from here:
+        // the request goes to the embedded AltServer, which attaches and detaches.
         self.installedApps = self.fetchInstalledApps()
 
-        if capability.isTrollStoreInstalled, !self.installedApps.isEmpty
+        if !self.installedApps.isEmpty
         {
             let rows = self.installedApps.map { app in
                 Row.enableForApp(name: app.name, bundleIdentifier: app.bundleIdentifier)
             }
             sections.append(Section(title: NSLocalizedString("OTHER APPS", comment: ""),
-                                    footer: NSLocalizedString("Opens the app through TrollStore, which attaches for a moment so the kernel grants JIT. TrollStore must have “URL Scheme” enabled.", comment: ""),
+                                    footer: NSLocalizedString("Sends an Enable JIT request to the embedded AltServer, which attaches to the app for a moment. The app must be running — tap Enable JIT after opening it.", comment: ""),
                                     rows: rows))
         }
 
         sections.append(Section(title: NSLocalizedString("REQUIREMENTS", comment: ""),
                                 footer: nil,
-                                rows: JITSupport.trollStoreRequirements.map { Row.note("• " + $0) }))
+                                rows: JITSupport.attachRequirements.map { Row.note("• " + $0) }))
 
         self.sections = sections
         self.tableView.reloadData()
@@ -131,50 +133,38 @@ final class JITViewController: UITableViewController
 
     // MARK: - Actions
 
-    private func enableJITForThisApp(using backend: JITBackend)
+    private func enableJITForThisApp()
     {
-        let bundleIdentifier = Bundle.main.bundleIdentifier ?? "io.altstore.AltStore"
-
-        switch backend
+        if let reason = JITController.shared.enableJITThroughSelfAttach()
         {
-        case .trollStoreURLScheme, .unavailable:
-            JITController.shared.enableJITThroughTrollStore(bundleIdentifier: bundleIdentifier) { [weak self] opened in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if !opened
-                    {
-                        self.showFailure(NSLocalizedString("TrollStore did not take over the request. Check that TrollStore has “URL Scheme” enabled, then try again.", comment: ""))
-                    }
-                    self.rebuild()
-                }
-            }
-
-        case .selfAttach:
-            if let reason = JITController.shared.enableJITThroughSelfAttach()
-            {
-                self.showFailure(reason)
-            }
-            self.rebuild()
+            self.showAlert(message: reason)
         }
+        self.rebuild()
     }
 
     private func enableJIT(for app: InstalledApp)
     {
-        let bundleIdentifier = app.bundleIdentifier
         let name = app.name
 
-        JITController.shared.enableJITThroughTrollStore(bundleIdentifier: bundleIdentifier) { [weak self] opened in
+        AppManager.shared.enableJIT(for: app) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                let message = opened
-                    ? String(format: NSLocalizedString("TrollStore is opening %@ with JIT.", comment: ""), name)
-                    : String(format: NSLocalizedString("Could not hand %@ to TrollStore. Enable “URL Scheme” in TrollStore settings and try again.", comment: ""), name)
-                self.showFailure(message)
+
+                switch result
+                {
+                case .success:
+                    self.showAlert(message: String(format: NSLocalizedString("The embedded AltServer attached to %@. JIT stays on until the app is quit.", comment: ""), name))
+
+                case .failure(let error):
+                    self.showAlert(message: error.localizedDescription)
+                }
+
+                self.rebuild()
             }
         }
     }
 
-    private func showFailure(_ message: String)
+    private func showAlert(message: String)
     {
         let alert = UIAlertController(title: NSLocalizedString("JIT", comment: ""), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
@@ -221,7 +211,7 @@ final class JITViewController: UITableViewController
 
         case .enableSelf:
             content.text = NSLocalizedString("Enable JIT for AltStore", comment: "")
-            content.secondaryText = NSLocalizedString("Uses TrollStore’s hand-off when available, otherwise a self-attach.", comment: "")
+            content.secondaryText = NSLocalizedString("Spawns a short-lived copy of AltStore so the kernel marks both processes debuggable.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -249,7 +239,7 @@ final class JITViewController: UITableViewController
         switch self.sections[indexPath.section].rows[indexPath.row]
         {
         case .enableSelf:
-            self.enableJITForThisApp(using: JITController.shared.capability.preferredBackend)
+            self.enableJITForThisApp()
 
         case .enableForApp(_, let bundleIdentifier):
             if let app = self.installedApps.first(where: { $0.bundleIdentifier == bundleIdentifier })

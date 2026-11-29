@@ -374,25 +374,22 @@ public enum DiagnosisRules {
                 stage: .environment
             ))
 
-        case 11: // unknownRequest — on device this is always "Enable JIT"
-            // `EmbeddedServerRequestHandler.handleEnableUnsignedCodeExecutionRequest` answers
-            // `.unknownRequest` on purpose: attaching a debugger to another process needs a
-            // debugserver/developer-disk connection that only AltJIT or a computer's AltServer
-            // can provide, and that is what "AltServer does not support this request." means
-            // (log 9, 2026-11-28, apps LiveContainer and Horizon).
+        case 11: // unknownRequest — on device this is the "Enable JIT" request
+            // Round 18: the embedded server no longer rejects this request blindly. It runs
+            // `OnDeviceJITAttacher` (task_for_pid + ptrace(PT_ATTACHEXC)/PT_DETACH), and the
+            // failure detail — which syscall, which errno/kern_return — is attached to the report
+            // as `jit.*` evidence. So this rule is now only the fallback wording, and it says what
+            // to check rather than the old "use Settings → Enable JIT / TrollStore" dead end.
             return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
                 id: "altserver.jitNotAvailableInProcess",
-                // Round 15: no longer true for the TrollStore build — Settings → Enable JIT can
-                // hand an app to TrollStore, which attaches and detaches and leaves CS_DEBUGGED
-                // behind. The rule now says what the *server* cannot do instead of claiming
-                // JIT is impossible.
-                title: "This server call cannot enable JIT — use Settings → Enable JIT instead",
-                explanation: "\"Enable JIT\" asks the server to attach to the app's process and mark its memory executable. That is a debugserver operation: AltStore uses it through AltServer over USB/Wi-Fi, or through AltJIT on the same device — the embedded AltServer in this fork deliberately does not implement it, so the request is rejected before anything is attempted. The app itself is unaffected: it was installed correctly, it simply runs without JIT.",
+                title: "The embedded AltServer could not attach to grant JIT",
+                explanation: "\"Enable JIT\" asks the embedded AltServer to take a task port on the app and attach with ptrace for a moment; the kernel then sets CS_DEBUGGED, which is what allows executable memory. The request arrived and the server attempted it, but one of the steps was refused. The `jit.*` fields of this report name the step: `jit.attach`, `jit.reason`, `jit.errno`/`jit.kernReturn`, `jit.taskForPidAllow`, `jit.csopsAfter`.",
                 remediation: [
-                    "Apps run without JIT in almost all cases; JIT only matters for emulators and JavaScript engines that were not built with an interpreter fallback.",
-                    "For LiveContainer: do not use \"Enable JIT\" — use JIT-Less mode instead. Settings → Export signing certificate, import it in LiveContainer, then run LiveContainer → Settings → JIT-Less Mode Diagnose → Test.",
-                    "For a specific app, open AltStore → Settings → Enable JIT (round 15): it hands the app to TrollStore, which attaches for a moment so iOS grants JIT. Only TrollStore-installed apps qualify — an app signed with a free Apple ID has no get-task-allow.",
-                    "Without TrollStore (or for an app signed with an Apple certificate), run AltJIT on a Mac: the copy of AltJIT in this repository attaches over USB."
+                    "The app must be running when you tap Enable JIT: the server attaches to a live process. Open it, switch back, and retry.",
+                    "The app must have get-task-allow. Every app TrollStore installs has it; an app installed with an Apple ID never does, and no on-device path can grant it JIT.",
+                    "AltStore itself must be the TrollStore build (it needs task_for_pid-allow + platform-application). Check Settings → Enable JIT: both rows must say Present.",
+                    "iOS 16 also needs Developer Mode: Settings → Privacy & Security → Developer Mode → on, then restart.",
+                    "For LiveContainer specifically, a JIT-Less setup is more reliable anyway: Settings → Export Signing Certificate, import it in LiveContainer, then LiveContainer → Settings → JIT-Less Mode Diagnose → Test."
                 ],
                 severity: .warning,
                 stage: .installation

@@ -35,6 +35,15 @@
 	<key>get-task-allow</key>
 	<true/>
 
+	<!-- Round 18: the embedded AltServer grants JIT itself with
+	     task_for_pid(mach_task_self_, pid) + ptrace(PT_ATTACHEXC)/PT_DETACH, the same three calls
+	     TrollStore's RootHelper/jit.m makes. `task_for_pid-allow` is what the kernel checks for the
+	     task port. Deliberately NOT com.apple.private.cs.debugger: TrollStore's README lists it as
+	     banned on iOS 15+ A12+ (an app signed with it crashes at launch). TrollStore preserves this
+	     key on install; a build signed with an Apple ID cannot have it. -->
+	<key>task_for_pid-allow</key>
+	<true/>
+
 	<!-- Required by TrollStore: makes the process a "platform" application, which
 	     is what allows the private mobileinstall SPI to be honoured at all. -->
 	<key>platform-application</key>
