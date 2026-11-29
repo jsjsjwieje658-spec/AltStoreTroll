@@ -54,6 +54,23 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `amfi-jailbreak-rung-and-server-console`: build 91's log answered *why* JIT still failed and
+    /// the answer is in XNU, not in our code: after a successful attach the kernel calls
+    /// `cs_allow_invalid(t)` (bsd/kern/mach_process.c), which returns early — silently, with ptrace
+    /// already having returned 0 — when AMFI's `mac_proc_check_run_cs_invalid()` says no
+    /// (bsd/kern/kern_cs.c). The log shows exactly that: `attachexc=0`, target `0x22003005` with no
+    /// `CS_DEBUGGED`. `com.apple.private.cs.debugger` would change AMFI's answer and is exactly what
+    /// this fork may not use, so the ladder gained two entitlement-free rungs: `PT_TRACE_ME` for
+    /// "Enable JIT" on AltStore itself (`targetIsSelf` used to be a dead end — two of them in the
+    /// log) and `jbclient_platform_set_process_debugged` from libjailbreak for everything else on a
+    /// jailbroken device. The launch path also stopped trusting LaunchServices (`1011` twice):
+    /// it reads the target's own `CFBundleURLSchemes` from its Info.plist and, if that is refused
+    /// too, says "open the app and tap again" instead of "denied permission".
+    /// Settings: the fork rows now set their own chevron at runtime (`Next` by name, system
+    /// accessory only when there is no image view, never both), `Status` is called **Alt Status**,
+    /// `View Error Log` is **View Diagnosis Log**, and the new **Server Alt** row opens a console
+    /// fed only by the embedded server (`ServerActivityLog`).
+    ///
     /// `jit-launch-and-honest-verdict`: build 90's log showed the attach *was* attempted
     /// (`task_for_pid` ok, `ptrace` returned 0) but two earlier attempts died with
     /// `OperationError 1011 (openAppFailed)` and two with `connectionFailed`, and the verifier
@@ -97,7 +114,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-29-jit-launch-and-honest-verdict"
+    static let identifier = "2026-11-29-amfi-jailbreak-rung-and-server-console"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

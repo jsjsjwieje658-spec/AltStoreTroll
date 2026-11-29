@@ -594,6 +594,9 @@
 		F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */; };
 		F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */; };
 		F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */; };
+		F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FCF985CB6001569240840F /* JailbreakBridge.swift */; };
+		F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */; };
+		F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1365,6 +1368,9 @@
 		F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerCoordinator.swift; path = "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift"; sourceTree = SOURCE_ROOT; };
 		F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OnDeviceJITAttacher.swift; path = "AltStore/EmbeddedServer/OnDeviceJITAttacher.swift"; sourceTree = SOURCE_ROOT; };
 		F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITAppLauncher.swift; path = "AltStore/JIT/JITAppLauncher.swift"; sourceTree = SOURCE_ROOT; };
+		F0FCF985CB6001569240840F /* JailbreakBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JailbreakBridge.swift; path = "AltStore/JIT/JailbreakBridge.swift"; sourceTree = SOURCE_ROOT; };
+		F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerActivityLog.swift; path = "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift"; sourceTree = SOURCE_ROOT; };
+		F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltServerConsoleViewController.swift; path = "AltStore/Diagnostics/AltServerConsoleViewController.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1540,16 +1546,20 @@
 				F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */,
 				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
 				F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */,
+				F0FCF985CB6001569240840F /* JailbreakBridge.swift */,
 				F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */,
 				F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */,
 				F02807C2D1E30A83136D5638 /* DeviceApps.swift */,
 				F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */,
 				F00353008BA11396285F4670 /* RefreshAppIntent.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
+				F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */,
+				F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3673,6 +3683,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */,
+				F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */,
+				F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */,
 				F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */,
 				F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */,
 				F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */,
@@ -4584,7 +4597,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 91;
+				CURRENT_PROJECT_VERSION = 92;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4654,7 +4667,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 91;
+				CURRENT_PROJECT_VERSION = 92;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

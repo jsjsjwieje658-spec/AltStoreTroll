@@ -99,6 +99,10 @@ SOURCES = [
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",
     "AltStore/JIT/JITAppLauncher.swift",
+    # Round 20: `jbclient_platform_set_process_debugged` via dlopen, for jailbroken devices —
+    # the only rung that can set CS_DEBUGGED when AMFI refuses the attach and we are not allowed
+    # to use com.apple.private.cs.debugger.
+    "AltStore/JIT/JailbreakBridge.swift",
     "AltStore/JIT/JITController.swift",
     "AltStore/JIT/JITViewController.swift",
     # Round 15, tasks 4 + 5: Shortcuts inventory (LaunchServices) and single-app refresh.
@@ -106,6 +110,10 @@ SOURCES = [
     "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift",
     "AltStore/Intents/App Intents/RefreshAppIntent.swift",
     "AltStore/ForkKit/Transport/LoopbackChannel.swift",
+    # Round 20: Settings → Server Alt. The ring buffer of what the embedded server did (ForkKit so
+    # the tests cover it) and the console screen that renders it.
+    "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift",
+    "AltStore/Diagnostics/AltServerConsoleViewController.swift",
 ]
 
 

@@ -417,12 +417,13 @@ public enum DiagnosisRules {
             return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
                 id: "altserver.jitNotAvailableInProcess",
                 title: "The embedded AltServer could not attach to grant JIT",
-                explanation: "\"Enable JIT\" asks the embedded AltServer to take a task port on the app and attach with ptrace for a moment; the kernel then sets CS_DEBUGGED, which is what allows executable memory. The request arrived and the server attempted it, but one of the steps was refused. The `jit.*` fields of this report name the step: `jit.attach`, `jit.reason`, `jit.errno`/`jit.kernReturn`, `jit.taskForPidAllow`, `jit.csopsAfter`.",
+                explanation: "\"Enable JIT\" asks the embedded AltServer to attach to the app with ptrace; after a successful attach the kernel calls cs_allow_invalid() for the target, which sets CS_DEBUGGED — the flag that allows executable memory. That call is gated by AMFI: when AMFI's mac_proc_check_run_cs_invalid() says no, ptrace still returns 0 and nothing is marked. The `jit.*` fields say which rung ran: `jit.path` (attach, selfAttach, jailbreakBridge), `jit.attach`, `jit.attempts`, `jit.errno`/`jit.kernReturn`, `jit.csopsAfter` versus `jit.tracerCsops`, and `jit.jailbreak`.",
                 remediation: [
                     "The app must be running when you tap Enable JIT: the server attaches to a live process. Open it, switch back, and retry.",
                     "The app must have get-task-allow. Every app TrollStore installs has it; an app installed with an Apple ID never does, and no on-device path can grant it JIT.",
                     "AltStore itself must be the TrollStore build (it needs task_for_pid-allow + platform-application). Check Settings → Enable JIT: both rows must say Present.",
                     "iOS 16 also needs Developer Mode: Settings → Privacy & Security → Developer Mode → on, then restart.",
+                    "If `jit.reason` says amfiRefusedInvalidCode, the attach worked and iOS refused to mark the app: try an ordinary app (LiveContainer, UTM, Delta). Some apps — jailbreak apps in particular — are signed so that they can never be marked debugged, and the only other rung is a jailbroken device (Settings → Enable JIT → Jailbreak bridge).",
                     "For LiveContainer specifically, a JIT-Less setup is more reliable anyway: Settings → Export Signing Certificate, import it in LiveContainer, then LiveContainer → Settings → JIT-Less Mode Diagnose → Test."
                 ],
                 severity: .warning,

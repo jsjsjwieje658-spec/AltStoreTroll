@@ -52,6 +52,12 @@ struct OnDeviceJITAttacher {
         var wasAlreadyDebugged: Bool
         /// True when the target's reported flags were identical to ours, i.e. unreadable.
         var csopsAmbiguous: Bool
+        /// Which rung of the ladder produced this: `alreadyDebugged`, `attach`, `selfAttach`,
+        /// `jailbreakBridge`. Round 20: the log has to say *how* JIT was turned on, because the
+        /// attach rung alone can return 0 and change nothing.
+        var via: String = "attach"
+        /// `libjailbreak` origin when the jailbreak rung ran, for the diagnosis report.
+        var jailbreakOrigin: String? = nil
 
         var evidence: [String: String] {
             [
@@ -64,7 +70,9 @@ struct OnDeviceJITAttacher {
                 "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.tracerCsops": self.tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.csopsAmbiguous": String(self.csopsAmbiguous),
-                "jit.alreadyDebugged": String(self.wasAlreadyDebugged)
+                "jit.alreadyDebugged": String(self.wasAlreadyDebugged),
+                "jit.path": self.via,
+                "jit.jailbreakOrigin": self.jailbreakOrigin ?? "none"
             ]
         }
     }
@@ -76,7 +84,10 @@ struct OnDeviceJITAttacher {
         case targetIsSelf
         case taskPortDenied(pid: Int32, result: kern_return_t)
         case attachFailed(pid: Int32, attempts: [String], errno: Int32)
-        case attachSucceededButNotDebugged(pid: Int32, attempts: [String], flags: UInt32?, tracerFlags: UInt32?)
+        case attachSucceededButNotDebugged(pid: Int32, attempts: [String], flags: UInt32?, tracerFlags: UInt32?, jailbreakReason: String?)
+        /// The request named AltStore itself and the self-attach rung did not produce CS_DEBUGGED
+        /// either (`JITController.enableJITThroughSelfAttach` returns why).
+        case selfAttachFailed(reason: String)
 
         var errorDescription: String? {
             switch self {
@@ -94,12 +105,22 @@ struct OnDeviceJITAttacher {
                 return "ptrace failed on pid \(pid) with errno \(code) after: \(attempts.joined(separator: ", "))."
                     + (code == EPERM ? " EPERM: the kernel does not let this build attach to another process." : "")
 
-            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags):
+            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags, let jailbreakReason):
                 let hex = flags.map { "0x" + String($0, radix: 16) } ?? "unreadable"
                 let tracerHex = tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable"
-                return "ptrace attached to pid \(pid) (\(attempts.joined(separator: ", "))) but the kernel did not "
-                    + "set CS_DEBUGGED — target flags \(hex), AltStore's own flags \(tracerHex). "
-                    + "On this iOS version the kernel only sets it for a tracer holding the debugger entitlement."
+                var text = "ptrace attached to pid \(pid) (\(attempts.joined(separator: ", "))) but the target never "
+                    + "got CS_DEBUGGED — target flags \(hex), AltStore's own flags \(tracerHex). "
+                    + "Attaching is allowed; what refuses is AMFI: the kernel only marks a process debugged when "
+                    + "mac_proc_check_run_cs_invalid() approves it, and this app does not."
+                if let jailbreakReason {
+                    text += " The jailbreak rung was tried too: " + jailbreakReason
+                } else {
+                    text += " No jailbreak is present, so there is no way around it on this device."
+                }
+                return text
+
+            case .selfAttachFailed(let reason):
+                return reason
             }
         }
 
@@ -115,11 +136,17 @@ struct OnDeviceJITAttacher {
             case .attachFailed(let pid, let attempts, let code):
                 return ["jit.attach": "failed", "jit.reason": "ptrace", "jit.pid": String(pid),
                         "jit.errno": String(code), "jit.attempts": attempts.joined(separator: ",")]
-            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags):
-                return ["jit.attach": "failed", "jit.reason": "notDebugged", "jit.pid": String(pid),
-                        "jit.attempts": attempts.joined(separator: ","),
-                        "jit.csopsAfter": flags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                        "jit.tracerCsops": tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable"]
+            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags, let jailbreakReason):
+                var evidence = ["jit.attach": "failed", "jit.reason": "amfiRefusedInvalidCode",
+                                "jit.pid": String(pid),
+                                "jit.attempts": attempts.joined(separator: ","),
+                                "jit.csopsAfter": flags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                                "jit.tracerCsops": tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
+                                "jit.jailbreak": JailbreakBridge.isAvailable ? "available" : "missing"]
+                evidence["jit.jailbreakReason"] = jailbreakReason ?? "no jailbreak"
+                return evidence
+            case .selfAttachFailed(let reason):
+                return ["jit.attach": "skipped", "jit.reason": "selfAttachFailed", "jit.detail": reason]
             }
         }
     }
@@ -195,15 +222,23 @@ struct OnDeviceJITAttacher {
             return .failure(.processNotFound(wanted))
         }
 
-        guard target.pid != getpid() else {
-            return .failure(.targetIsSelf)
-        }
-
         let controller = JITController.shared
         let tracerFlags = controller.codeSigningFlags
+
+        // Rung 0 — the request names this app.
+        //
+        // A process cannot `ptrace` itself (`cantrace()` answers EINVAL for that, and build 91's log
+        // has two `jit.reason: targetIsSelf` reports, which used to be dead ends). The kernel's
+        // PT_TRACE_ME branch is written for exactly this shape: the process itself asks to be
+        // traced, and the kernel then runs `cs_allow_invalid()` for it *and* for its parent.
+        if target.pid == getpid() {
+            return self.enableJITForThisProcess(tracerFlags: tracerFlags)
+        }
+
         let rawBefore = controller.codeSigningFlags(of: target.pid)
         let flagsBefore = Self.meaningful(rawBefore, versus: tracerFlags)
 
+        // Rung 1 — somebody already did it.
         if let flagsBefore, JITSupport.isDebugged(csFlags: flagsBefore) {
             return .success(Outcome(pid: target.pid,
                                     processName: target.name,
@@ -213,7 +248,8 @@ struct OnDeviceJITAttacher {
                                     flagsAfter: flagsBefore,
                                     tracerFlags: tracerFlags,
                                     wasAlreadyDebugged: true,
-                                    csopsAmbiguous: false))
+                                    csopsAmbiguous: false,
+                                    via: "alreadyDebugged"))
         }
 
         // 1. Task port. Without it there is no point calling ptrace: the answer would be EPERM
@@ -232,7 +268,9 @@ struct OnDeviceJITAttacher {
         var flagsWhileAttached: UInt32?
         var flagsAfter: UInt32?
 
-        // 2. Attach, look, detach. `PT_ATTACHEXC` first (what TrollStore uses), then `PT_ATTACH`.
+        // 2. Rung 2 — attach, look, detach. `PT_ATTACHEXC` first (what TrollStore uses), then
+        //    `PT_ATTACH`, which iOS answers with ENOTSUP on purpose (the kernel only accepts the
+        //    exception-port flavour) but which is cheap to prove.
         for (name, request) in [("attachexc", JITSupport.ptAttachEXC), ("attach", Self.ptAttach)] {
             let attachResult = JITController.ptraceCall(request, target.pid, nil, 0)
             attempts.append(name + "=" + String(attachResult) + (attachResult == -1 ? " errno=\(errno)" : ""))
@@ -264,18 +302,13 @@ struct OnDeviceJITAttacher {
             return .failure(.attachFailed(pid: target.pid, attempts: attempts, errno: errno))
         }
 
-        // 3. Verdict.
-        //
-        //    A successful attach is *not* reported as a failure just because our cross-process
-        //    csops read disagrees: round 18 did exactly that (report: `notDebugged` while ptrace
-        //    had returned 0) and it turned a probable success into a third failed round.
-        let readable = flagsWhileAttached ?? flagsAfter ?? flagsBefore
-
         // An answer identical to our own flags means the kernel answered for the wrong process.
         let csopsAmbiguous = [rawBefore, rawWhileAttached, rawAfter].contains { value in
             guard let value, let tracerFlags else { return false }
             return value == tracerFlags
         }
+
+        let readable = flagsWhileAttached ?? flagsAfter ?? flagsBefore
 
         if let readable, JITSupport.isDebugged(csFlags: readable) {
             return .success(Outcome(pid: target.pid,
@@ -286,7 +319,8 @@ struct OnDeviceJITAttacher {
                                     flagsAfter: flagsAfter,
                                     tracerFlags: tracerFlags,
                                     wasAlreadyDebugged: false,
-                                    csopsAmbiguous: false))
+                                    csopsAmbiguous: false,
+                                    via: "attach"))
         }
 
         if readable == nil || csopsAmbiguous {
@@ -299,13 +333,99 @@ struct OnDeviceJITAttacher {
                                     flagsAfter: flagsAfter,
                                     tracerFlags: tracerFlags,
                                     wasAlreadyDebugged: false,
-                                    csopsAmbiguous: csopsAmbiguous))
+                                    csopsAmbiguous: csopsAmbiguous,
+                                    via: "attach"))
+        }
+
+        // 3. Rung 3 — the jailbreak. AMFI refused `cs_allow_invalid` for the attach (see
+        //    `JailbreakBridge`), so ask the jailbroken kernel to do it directly. This is the only
+        //    rung that works without `com.apple.private.cs.debugger`, which this fork does not use.
+        let jailbreakReason = JailbreakBridge.markDebugged(pid: target.pid)
+        usleep(200_000)
+        let jailbreakFlags = controller.codeSigningFlags(of: target.pid)
+
+        if let jailbreakFlags, JITSupport.isDebugged(csFlags: jailbreakFlags) {
+            return .success(Outcome(pid: target.pid,
+                                    processName: target.name,
+                                    attempts: attempts,
+                                    flagsBefore: flagsBefore,
+                                    flagsWhileAttached: flagsWhileAttached,
+                                    flagsAfter: jailbreakFlags,
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: false,
+                                    csopsAmbiguous: false,
+                                    via: "jailbreakBridge",
+                                    jailbreakOrigin: JailbreakBridge.origin))
         }
 
         return .failure(.attachSucceededButNotDebugged(pid: target.pid,
                                                        attempts: attempts,
-                                                       flags: readable,
-                                                       tracerFlags: tracerFlags))
+                                                       flags: Self.meaningful(jailbreakFlags, versus: tracerFlags) ?? readable,
+                                                       tracerFlags: tracerFlags,
+                                                       jailbreakReason: jailbreakReason))
+    }
+
+    /// Rung 0 and rung 3 for this process itself.
+    ///
+    /// Two mechanisms, in order: `PT_TRACE_ME` from a freshly spawned copy of this binary (the
+    /// kernel's "trace me" path clears CS_HARD/CS_KILL and sets CS_DEBUGGED for both processes),
+    /// then the jailbreak daemon if the first one was refused.
+    private static func enableJITForThisProcess(tracerFlags: UInt32?) -> Result<Outcome, Failure> {
+        let controller = JITController.shared
+
+        if let flags = controller.codeSigningFlags, JITSupport.isDebugged(csFlags: flags) {
+            return .success(Outcome(pid: getpid(),
+                                    processName: "AltStore",
+                                    attempts: [],
+                                    flagsBefore: flags,
+                                    flagsWhileAttached: nil,
+                                    flagsAfter: flags,
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: true,
+                                    csopsAmbiguous: false,
+                                    via: "alreadyDebugged"))
+        }
+
+        let selfAttachReason = controller.enableJITThroughSelfAttach()
+        let flagsAfterSelf = controller.codeSigningFlags
+
+        if let flagsAfterSelf, JITSupport.isDebugged(csFlags: flagsAfterSelf) {
+            return .success(Outcome(pid: getpid(),
+                                    processName: "AltStore",
+                                    attempts: ["traceMe"],
+                                    flagsBefore: nil,
+                                    flagsWhileAttached: flagsAfterSelf,
+                                    flagsAfter: flagsAfterSelf,
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: false,
+                                    csopsAmbiguous: false,
+                                    via: "selfAttach"))
+        }
+
+        let jailbreakReason = JailbreakBridge.markDebugged(pid: getpid())
+        usleep(200_000)
+        let flagsAfterJailbreak = controller.codeSigningFlags
+
+        if let flagsAfterJailbreak, JITSupport.isDebugged(csFlags: flagsAfterJailbreak) {
+            return .success(Outcome(pid: getpid(),
+                                    processName: "AltStore",
+                                    attempts: ["traceMe", "jailbreak"],
+                                    flagsBefore: nil,
+                                    flagsWhileAttached: flagsAfterJailbreak,
+                                    flagsAfter: flagsAfterJailbreak,
+                                    tracerFlags: tracerFlags,
+                                    wasAlreadyDebugged: false,
+                                    csopsAmbiguous: false,
+                                    via: "jailbreakBridge",
+                                    jailbreakOrigin: JailbreakBridge.origin))
+        }
+
+        var reasons: [String] = []
+        reasons.append(selfAttachReason ?? "The self-attach child ran, but CS_DEBUGGED stayed off.")
+        if let jailbreakReason {
+            reasons.append(jailbreakReason)
+        }
+        return .failure(.selfAttachFailed(reason: reasons.joined(separator: " ")))
     }
 
     /// Drops a csops answer that is nil, and keeps the value otherwise.

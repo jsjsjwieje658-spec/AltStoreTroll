@@ -78,7 +78,8 @@ final class JITController {
                              hasGetTaskAllow: hasGetTaskAllow,
                              isSandboxed: isSandboxed,
                              isDebugged: self.isDebugged,
-                             hasTaskForPidAllow: hasTaskForPidAllow)
+                             hasTaskForPidAllow: hasTaskForPidAllow,
+                             hasJailbreakBridge: JailbreakBridge.isAvailable)
     }
 
     // MARK: - Self-attach
@@ -162,7 +163,9 @@ final class JITController {
             "jit.taskForPidAllow": String(capability.hasTaskForPidAllow),
             "jit.sandboxed": String(capability.isSandboxed),
             "jit.trollstore": String(capability.isTrollStoreInstalled),
-            "jit.preferredBackend": capability.preferredBackend.rawValue
+            "jit.preferredBackend": capability.preferredBackend.rawValue,
+            "jit.jailbreak": capability.hasJailbreakBridge ? "available" : "missing",
+            "jit.jailbreakOrigin": JailbreakBridge.origin ?? "none"
         ]
     }
 }

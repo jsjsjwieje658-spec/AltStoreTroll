@@ -84,6 +84,7 @@ final class EmbeddedServer {
             guard !self.isRunning else { return }
 
             self.setState(.starting)
+            ServerActivityLog.shared.append(category: "listen", message: "starting")
 
             let requestHandler = EmbeddedServerRequestHandler()
             let connectionHandler = LoopbackConnectionHandler()
@@ -109,6 +110,7 @@ final class EmbeddedServer {
             self.setState(.listening)
 
             os_log("Embedded AltServer listening (in-process).", log: .default, type: .info)
+            ServerActivityLog.shared.append(category: "listen", message: "listening in-process")
             DiagnosisRecorder.shared.recordEvent("Embedded server started",
                                                  stage: .environment,
                                                  evidence: [DiagnosisEvidence(key: "server.state", value: "listening")])
@@ -131,6 +133,7 @@ final class EmbeddedServer {
             self.setState(.stopped)
 
             os_log("Embedded AltServer stopped.", log: .default, type: .info)
+            ServerActivityLog.shared.append(category: "listen", message: "stopped")
             DiagnosisRecorder.shared.recordEvent("Embedded server stopped",
                                                  stage: .environment,
                                                  evidence: [DiagnosisEvidence(key: "server.state", value: "stopped")])
@@ -196,13 +199,19 @@ final class EmbeddedServer {
     private func didOpenConnection(_ connection: Connection) {
         self.stateLock.lock()
         self.activeConnections += 1
+        let count = self.activeConnections
         self.stateLock.unlock()
+
+        ServerActivityLog.shared.append(category: "conn", message: "accepted (" + String(count) + " open)")
     }
 
     private func didCloseConnection(_ connection: Connection) {
         self.stateLock.lock()
         self.activeConnections = max(self.activeConnections - 1, 0)
+        let count = self.activeConnections
         self.stateLock.unlock()
+
+        ServerActivityLog.shared.append(category: "conn", message: "closed (" + String(count) + " open)")
     }
 }
 

@@ -192,9 +192,9 @@ struct EmbeddedServerRequestHandler: RequestHandler {
         let processName = request.processName
         let processID = request.processID.map { Int32($0) }
 
-        OperationJournalRecorder.shared.note("enableJIT",
-                                             "server attach requested for "
-                                             + (processName ?? processID.map(String.init) ?? "unknown process"))
+        let requestedName = processName ?? processID.map(String.init) ?? "unknown process"
+        OperationJournalRecorder.shared.note("enableJIT", "server attach requested for " + requestedName)
+        ServerActivityLog.shared.append(category: "jit", message: "request enableJIT for " + requestedName)
 
         DispatchQueue.global(qos: .userInitiated).async {
             let result = OnDeviceJITAttacher.enableJIT(processName: processName, processID: processID)
@@ -208,6 +208,12 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                                                      + " -> "
                                                      + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
 
+                ServerActivityLog.shared.append(category: "jit",
+                                                message: "JIT on for " + outcome.processName
+                                                    + " (pid " + String(outcome.pid) + ") via " + outcome.via
+                                                    + ", csops "
+                                                    + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
+
                 JITAttachReportStore.shared.record(failure: nil)
                 completionHandler(.success(EnableUnsignedCodeExecutionResponse()))
 
@@ -215,6 +221,7 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                 let reason = failure.errorDescription ?? "The attach failed."
 
                 OperationJournalRecorder.shared.note("enableJIT", "attach failed: " + reason)
+                ServerActivityLog.shared.append(category: "jit", message: "JIT refused for " + requestedName + ": " + reason)
                 JITAttachReportStore.shared.record(failure: reason)
 
                 // The report has to be able to answer "which call was refused, with what code".

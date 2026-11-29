@@ -91,6 +91,9 @@ final class EmbeddedServerCoordinator {
 
         OperationJournalRecorder.shared.note("server-session",
                                              reason + ": begin (wasRunning=" + String(wasRunning) + ")")
+        ServerActivityLog.shared.append(category: "session",
+                                        message: reason + " began (server "
+                                            + (wasRunning ? "already" : "not") + " running)")
 
         if wasRunning {
             completion(false)
@@ -124,6 +127,8 @@ final class EmbeddedServerCoordinator {
 
         OperationJournalRecorder.shared.note("server-session",
                                              "end (remaining=" + String(max(0, self.sessions)) + ")")
+        ServerActivityLog.shared.append(category: "session",
+                                        message: "session ended (" + String(max(0, self.sessions)) + " left)")
 
         if shouldStop, UIApplication.shared.applicationState != .active {
             // Đúng yêu cầu: refresh xong thì server tự tắt.

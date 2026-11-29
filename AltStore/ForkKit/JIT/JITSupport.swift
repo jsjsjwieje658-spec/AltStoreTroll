@@ -41,6 +41,11 @@ public enum JITBackend: String, Codable, CaseIterable, Sendable {
     /// marks both processes `CS_DEBUGGED`. Only helps *this* process.
     case selfAttach
 
+    /// `jbclient_platform_set_process_debugged` from libjailbreak: the jailbreak daemon runs the
+    /// kernel's own `cs_allow_invalid()` for the pid, so JIT lands even when AMFI refused the
+    /// attach. Needs a jailbroken device; no entitlement of ours is involved.
+    case jailbreakBridge
+
     /// Nothing on this device can do it (e.g. the app was signed with a free Apple ID).
     case unavailable
 
@@ -48,6 +53,7 @@ public enum JITBackend: String, Codable, CaseIterable, Sendable {
         switch self {
         case .serverAttach: return "the embedded AltServer"
         case .selfAttach: return "a self-attach"
+        case .jailbreakBridge: return "the jailbreak"
         case .unavailable: return "nothing on this device"
         }
     }
@@ -65,17 +71,21 @@ public struct JITCapability: Equatable, Sendable {
     /// `task_for_pid-allow` from our own entitlements: the one key that decides whether the
     /// embedded server can attach to another process at all.
     public var hasTaskForPidAllow: Bool
+    /// `libjailbreak` is reachable and exposes `jbclient_platform_set_process_debugged` (round 20).
+    public var hasJailbreakBridge: Bool
 
     public init(isTrollStoreInstalled: Bool = false,
                 hasGetTaskAllow: Bool = false,
                 isSandboxed: Bool = true,
                 isDebugged: Bool = false,
-                hasTaskForPidAllow: Bool = false) {
+                hasTaskForPidAllow: Bool = false,
+                hasJailbreakBridge: Bool = false) {
         self.isTrollStoreInstalled = isTrollStoreInstalled
         self.hasGetTaskAllow = hasGetTaskAllow
         self.isSandboxed = isSandboxed
         self.isDebugged = isDebugged
         self.hasTaskForPidAllow = hasTaskForPidAllow
+        self.hasJailbreakBridge = hasJailbreakBridge
     }
 
     /// Backends that can work here, best first.
@@ -88,6 +98,11 @@ public struct JITCapability: Equatable, Sendable {
         // any process other than this one.
         if self.hasGetTaskAllow, !self.isSandboxed {
             backends.append(.selfAttach)
+        }
+        // Last because it is the only one that needs something outside the app; but it is also the
+        // only one that works when AMFI refuses the attach on a jailbroken device.
+        if self.hasJailbreakBridge {
+            backends.append(.jailbreakBridge)
         }
         return backends.isEmpty ? [.unavailable] : backends
     }
@@ -186,6 +201,16 @@ public enum JITSupport {
             return "JIT is not on yet — the embedded AltServer can attach to an app and turn it on."
         }
         return "This build cannot enable JIT by itself."
+    }
+
+    /// One line for the "Jailbreak bridge" row (round 20).
+    public static func jailbreakBridgeLine(available: Bool, origin: String?) -> String {
+        if available {
+            let where_ = origin.map { " (" + $0 + ")" } ?? ""
+            return "Available" + where_ + " — the last rung can mark an app debugged even when the "
+                + "kernel refuses the attach."
+        }
+        return "Missing — this device is not jailbroken, so the attach is the only rung."
     }
 
     /// Why nothing works, when nothing works.

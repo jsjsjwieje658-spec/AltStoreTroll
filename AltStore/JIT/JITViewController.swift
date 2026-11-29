@@ -83,7 +83,13 @@ final class JITViewController: UITableViewController
             .status(title: NSLocalizedString("get-task-allow", comment: ""),
                     detail: capability.hasGetTaskAllow
                         ? NSLocalizedString("Present.", comment: "")
-                        : NSLocalizedString(" Missing — this build cannot be debugged, so no JIT.", comment: ""))
+                        : NSLocalizedString(" Missing — this build cannot be debugged, so no JIT.", comment: "")),
+            // Round 20: the jails. AMFI decides, silently, whether another app may run invalid
+            // pages (`mac_proc_check_run_cs_invalid`), and on a device where it says no the attach
+            // returns success and changes nothing. This is the only remaining path there.
+            .status(title: NSLocalizedString("Jailbreak bridge", comment: ""),
+                    detail: JITSupport.jailbreakBridgeLine(available: capability.hasJailbreakBridge,
+                                                           origin: JailbreakBridge.origin))
         ]
 
         if !capability.isDebugged, capability.preferredBackend == .selfAttach

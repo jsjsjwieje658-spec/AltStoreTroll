@@ -104,6 +104,16 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
         // reported for a successful one.
         JITAttachReportStore.shared.record(failure: nil)
 
+        // Round 20: "Enable JIT" for AltStore itself is not a server request at all. A process
+        // cannot attach to itself (build 91's log has two `jit.reason: targetIsSelf` reports for
+        // exactly this tap), and the kernel's PT_TRACE_ME path is the one written for it. Doing it
+        // here instead of in the server also means it works without a listening server.
+        if bundleIdentifier == Bundle.main.bundleIdentifier
+        {
+            self.enableJITForThisProcess(name: appName)
+            return
+        }
+
         // The embedded server is what performs the attach, so it has to be listening. Without this
         // the operation failed with `connectionFailed` whenever the server had been stopped (two
         // such reports in the round-19 log).
@@ -113,7 +123,15 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
             JITAppLauncher.ensureRunning(bundleIdentifier: bundleIdentifier,
                                          processName: processName,
                                          openAppURL: openAppURL) { launchResult in
-                if case .failed(let reason) = launchResult
+                let launchFailureReason: String?
+                switch launchResult
+                {
+                case .failed(let reason): launchFailureReason = reason
+                case .needsManualLaunch(let reason): launchFailureReason = reason
+                case .alreadyRunning, .launched(api: _): launchFailureReason = nil
+                }
+
+                if let reason = launchFailureReason
                 {
                     OperationJournalRecorder.shared.note("enableJIT", "launch failed: " + reason)
                     let error = OperationError.jitUnavailable(name: appName, reason: reason)
@@ -129,6 +147,44 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                                        udid: udid,
                                        processName: processName,
                                        appName: appName)
+            }
+        }
+    }
+
+    // MARK: - Self
+
+    /// Turns JIT on for this process (`PT_TRACE_ME` from a copy of this binary).
+    ///
+    /// Blocking for a few hundred milliseconds, so it runs off the main thread; the verdict is
+    /// read back with `csops`, which is the only thing that distinguishes "the child ran" from
+    /// "the kernel marked us".
+    private func enableJITForThisProcess(name: String)
+    {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = JITController.shared.enableJITThroughSelfAttach()
+
+            DispatchQueue.main.async {
+                if let failure
+                {
+                    OperationJournalRecorder.shared.note("enableJIT", "self-attach failed: " + failure)
+                    ServerActivityLog.shared.append(category: "jit", message: "self-attach failed: " + failure)
+
+                    let error = OperationError.jitUnavailable(name: name, reason: failure)
+                    self.postResultNotification(success: false,
+                                                title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), name),
+                                                body: failure)
+                    self.finish(.failure(error))
+                }
+                else
+                {
+                    OperationJournalRecorder.shared.note("enableJIT", "self-attach ok")
+                    ServerActivityLog.shared.append(category: "jit", message: "self-attach ok — CS_DEBUGGED set on AltStore")
+
+                    self.postResultNotification(success: true,
+                                                title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), name),
+                                                body: NSLocalizedString("JIT stays on until you quit the app.", comment: ""))
+                    self.finish(.success(()))
+                }
             }
         }
     }

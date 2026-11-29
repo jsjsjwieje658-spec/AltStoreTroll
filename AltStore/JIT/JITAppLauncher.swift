@@ -3,19 +3,32 @@
 //  AltStore
 //
 //  Round 19 — starting the target app before the server attaches to it.
+//  Round 20 — and what to do when LaunchServices says no.
 //
 //  Why this exists: `EnableJITOperation` used `installedApp.openAppURL` (AltStore's own
 //  `altstore-<bundle id>://` scheme). That scheme is injected at *install* time, so it only exists
 //  for apps AltStore installed. For an app TrollStore installed — the only apps that can take JIT
-//  from us — the scheme is missing, `UIApplication.open` returns false, and the operation failed
-//  with `OperationError 1011 (openAppFailed)` before any attach happened. The round-19 log has two
-//  of those, next to the two real attach attempts.
+//  from us — the scheme is missing.
 //
-//  Order of attempts, cheapest first:
-//    1. Already running? Nothing to launch (the attacher finds it by name).
-//    2. `LSApplicationWorkspace -openApplicationWithBundleID:` — LaunchServices, works for every
-//       app on the device, no URL scheme needed.
-//    3. AltStore's `altstore-<bundle id>://` scheme, for apps that do register it.
+//  Round 19 guessed that `LSApplicationWorkspace -openApplicationWithBundleID:` would cover that.
+//  Build 91's log says it does not, on 16.7.16:
+//
+//      Rule: operation.openAppFailed   Error: AltStore.OperationError 1011
+//      Original error: "AltStore was denied permission to launch Dopamine."   (twice)
+//
+//  So the launch is now a ladder, and none of the rungs is allowed to turn into a hard failure
+//  while another rung can still work:
+//
+//    1. Already running? Nothing to launch — the attacher finds it by name.
+//    2. `LSApplicationWorkspace -openApplicationWithBundleID:`.
+//    3. The app's *own* URL schemes, read out of its Info.plist on disk (this app is unsandboxed, so
+//       `/var/containers/Bundle/Application/<uuid>/<name>.app/Info.plist` is readable), opened with
+//       `UIApplication.open`. A scheme the app itself declares is what a user tap on a link would
+//       use, so it does not depend on any LaunchServices entitlement of ours.
+//    4. AltStore's `altstore-<bundle id>://` scheme, for apps that do register it.
+//    5. Give up *usefully*: `.needsManualLaunch`, whose message tells the user to open the app and
+//       tap again — instead of the 1011 that said "AltStore was denied permission" and left them
+//       with nothing to do.
 //
 
 import UIKit
@@ -25,6 +38,9 @@ struct JITAppLauncher {
     enum Result {
         case alreadyRunning
         case launched(api: String)
+        /// The app is not running and every launch rung was refused. The caller turns this into
+        /// "open it yourself, then tap again", never into `openAppFailed`.
+        case needsManualLaunch(reason: String)
         case failed(reason: String)
     }
 
@@ -43,31 +59,165 @@ struct JITAppLauncher {
         //    AltStore/SideStore and every TrollStore utility uses to start another app.
         if self.openWithLaunchServices(bundleIdentifier: bundleIdentifier) {
             OperationJournalRecorder.shared.note("enableJIT", "launched " + bundleIdentifier + " via LSApplicationWorkspace")
+            ServerActivityLog.shared.append(category: "launch",
+                                            message: "LSApplicationWorkspace opened " + bundleIdentifier)
+
             self.waitUntilRunning(processName: processName, deadline: Date().addingTimeInterval(3.0)) { running in
-                completion(running ? .launched(api: "LSApplicationWorkspace")
-                                   : .failed(reason: "iOS accepted the launch request for \(bundleIdentifier), but its process never appeared. Open the app by hand, then try again."))
+                if running {
+                    completion(.launched(api: "LSApplicationWorkspace"))
+                    return
+                }
+                self.launchWithOwnSchemes(bundleIdentifier: bundleIdentifier,
+                                          processName: processName,
+                                          openAppURL: openAppURL,
+                                          completion: completion)
             }
             return
         }
 
-        // 2. AltStore's own scheme.
-        DispatchQueue.main.async {
-            UIApplication.shared.open(openAppURL, options: [:]) { opened in
-                guard opened else {
-                    completion(.failed(reason: "AltStore could not start \(bundleIdentifier): LaunchServices refused it and the app has no AltStore URL scheme. Open it by hand, then try again."))
-                    return
-                }
+        OperationJournalRecorder.shared.note("enableJIT", "LSApplicationWorkspace refused " + bundleIdentifier)
+        ServerActivityLog.shared.append(category: "launch",
+                                        message: "LSApplicationWorkspace refused " + bundleIdentifier)
 
-                OperationJournalRecorder.shared.note("enableJIT", "launched " + bundleIdentifier + " via URL scheme")
-                self.waitUntilRunning(processName: processName, deadline: Date().addingTimeInterval(3.0)) { running in
-                    completion(running ? .launched(api: "URL scheme")
-                                       : .failed(reason: "\(bundleIdentifier) opened but its process never appeared. Open the app by hand, then try again."))
+        self.launchWithOwnSchemes(bundleIdentifier: bundleIdentifier,
+                                  processName: processName,
+                                  openAppURL: openAppURL,
+                                  completion: completion)
+    }
+
+    // MARK: - Scheme rung
+
+    private static func launchWithOwnSchemes(bundleIdentifier: String,
+                                             processName: String,
+                                             openAppURL: URL,
+                                             completion: @escaping (Result) -> Void) {
+        var urls: [URL] = []
+
+        // The app's own schemes, in Info.plist order.
+        for scheme in self.urlSchemes(for: bundleIdentifier).prefix(3) {
+            if let url = URL(string: scheme + "://") {
+                urls.append(url)
+            }
+        }
+
+        // AltStore's own scheme last: it only exists for apps this AltStore installed.
+        if !urls.contains(openAppURL) {
+            urls.append(openAppURL)
+        }
+
+        self.open(urls: urls, processName: processName, bundleIdentifier: bundleIdentifier) { opened in
+            guard opened else {
+                completion(.needsManualLaunch(reason: "iOS did not let AltStore start \(bundleIdentifier) (LaunchServices refused it and none of the app's own URL schemes opened). Open \(processName) by hand, come back, and tap Enable JIT again."))
+                return
+            }
+
+            self.waitUntilRunning(processName: processName, deadline: Date().addingTimeInterval(3.0)) { running in
+                if running {
+                    completion(.launched(api: "URL scheme"))
+                } else {
+                    completion(.needsManualLaunch(reason: "\(bundleIdentifier) was asked to open but its process never appeared. Open it by hand, come back, and tap Enable JIT again."))
                 }
             }
         }
     }
 
-    // MARK: - Private
+    private static func open(urls: [URL],
+                             processName: String,
+                             bundleIdentifier: String,
+                             completion: @escaping (Bool) -> Void) {
+        guard let url = urls.first else {
+            DispatchQueue.main.async { completion(false) }
+            return
+        }
+
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { opened in
+                ServerActivityLog.shared.append(category: "launch",
+                                                message: "open " + url.absoluteString + " -> " + (opened ? "accepted" : "refused"))
+                if opened {
+                    completion(true)
+                    return
+                }
+
+                // Next scheme, if there is one.
+                self.open(urls: Array(urls.dropFirst()),
+                          processName: processName,
+                          bundleIdentifier: bundleIdentifier,
+                          completion: completion)
+            }
+        }
+    }
+
+    // MARK: - Info.plist
+
+    /// URL schemes the app declares for itself, read from its bundle on disk.
+    ///
+    /// `CFBundleURLTypes[*].CFBundleURLSchemes` is the same list iOS uses to route a URL to the app,
+    /// so opening one of them is exactly what tapping a link would do.
+    static func urlSchemes(for bundleIdentifier: String) -> [String] {
+        guard let bundle = self.bundleURL(for: bundleIdentifier),
+              let plist = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist")),
+              let types = plist["CFBundleURLTypes"] as? [[String: Any]] else {
+            return []
+        }
+
+        var schemes: [String] = []
+        for type in types {
+            guard let declared = type["CFBundleURLSchemes"] as? [String] else { continue }
+            for scheme in declared where !scheme.isEmpty && !schemes.contains(scheme) {
+                schemes.append(scheme)
+            }
+        }
+        return schemes
+    }
+
+    /// `/var/containers/Bundle/Application/<uuid>/<name>.app` for a bundle identifier.
+    ///
+    /// A directory scan rather than `LSApplicationProxy`: it needs no entitlement, it works for
+    /// apps installed by TrollStore (which LaunchServices is exactly the thing refusing here), and
+    /// the answer is cached because the scan touches a few hundred directories.
+    static func bundleURL(for bundleIdentifier: String) -> URL? {
+        self.cacheLock.lock()
+        let cached = self.bundleCache[bundleIdentifier]
+        self.cacheLock.unlock()
+
+        if let cached {
+            return cached
+        }
+
+        let roots = ["/var/containers/Bundle/Application", "/Applications"]
+        let fileManager = FileManager.default
+
+        for root in roots {
+            guard let containers = try? fileManager.contentsOfDirectory(atPath: root) else { continue }
+
+            for container in containers {
+                let containerPath = root + "/" + container
+                guard let contents = try? fileManager.contentsOfDirectory(atPath: containerPath) else { continue }
+
+                for item in contents where item.hasSuffix(".app") {
+                    let bundle = URL(fileURLWithPath: containerPath).appendingPathComponent(item)
+                    guard let plist = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist")),
+                          let identifier = plist["CFBundleIdentifier"] as? String else { continue }
+
+                    self.cacheLock.lock()
+                    self.bundleCache[identifier] = bundle
+                    self.cacheLock.unlock()
+
+                    if identifier == bundleIdentifier {
+                        return bundle
+                    }
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private static var bundleCache: [String: URL] = [:]
+    private static let cacheLock = NSLock()
+
+    // MARK: - LaunchServices
 
     /// `-[LSApplicationWorkspace openApplicationWithBundleID:]`, behind the Objective-C exception
     /// guard: a raised NSException would kill the process.
@@ -88,6 +238,8 @@ struct JITAppLauncher {
 
         return opened
     }
+
+    // MARK: - Waiting
 
     private static func waitUntilRunning(processName: String,
                                          deadline: Date,

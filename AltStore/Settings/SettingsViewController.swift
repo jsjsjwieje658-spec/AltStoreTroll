@@ -69,6 +69,9 @@ extension SettingsViewController
     fileprivate enum TechyThingsRow: Int, CaseIterable
     {
         case errorLog
+        /// Round 20: Settings → Server Alt. The order mirrors Settings.storyboard: the row sits
+        /// directly under "View Diagnosis Log" and above "Clear Cache…".
+        case altServerConsole
         case clearCache
     }
     
@@ -901,6 +904,16 @@ extension SettingsViewController
             switch row
             {
             case .errorLog: break
+
+            case .altServerConsole:
+                let console = AltServerConsoleViewController()
+                self.navigationController?.pushViewController(console, animated: true)
+
+                if let selectedIndexPath = self.tableView.indexPathForSelectedRow
+                {
+                    self.tableView.deselectRow(at: selectedIndexPath, animated: true)
+                }
+
             case .clearCache: self.clearCache()
             }
             
@@ -1082,7 +1095,10 @@ extension SettingsViewController
         {
         case .serverStatus:
             let report = self.cachedReadinessReport
-            cell.textLabel?.text = NSLocalizedString("Status", comment: "") + " — " + report.overall.localizedTitle
+            // Round 20, user's wording: the row is called **Alt Status** (it was "Status — unknown",
+            // and "Status" alone was ambiguous next to the server section above it). The state word
+            // stays, because that is the only reason the row exists.
+            cell.textLabel?.text = NSLocalizedString("Alt Status", comment: "") + " — " + report.overall.localizedTitle
 
         case .moreDetail:
             cell.textLabel?.text = NSLocalizedString("More detail", comment: "")
@@ -1096,6 +1112,39 @@ extension SettingsViewController
         case .enableJIT:
             cell.textLabel?.text = NSLocalizedString("Enable JIT", comment: "")
         }
+
+        Self.ensureChevron(on: cell)
+    }
+
+    /// Guarantees exactly one `>` on a fork row.
+    ///
+    /// Round 19 put `image="Next"` on each of the five cells in Settings.storyboard, which is how
+    /// every original row draws its chevron — and the user still reported the rows without one. The
+    /// storyboard image is an image *view* with a name, and a name is only an image if the asset
+    /// resolves at runtime, so the row no longer depends on that: the image is set here by name,
+    /// kept visible, and the system accessory stays `.none` so a second chevron can never appear.
+    private static func ensureChevron(on cell: UITableViewCell)
+    {
+        cell.accessoryType = .none
+        cell.accessoryView = nil
+
+        let chevron = cell.contentView.subviews.compactMap { $0 as? UIImageView }.first
+
+        guard let chevron else
+        {
+            // No image view in the cell at all: fall back to the system chevron, which is still
+            // exactly one chevron.
+            cell.accessoryType = .disclosureIndicator
+            return
+        }
+
+        if chevron.image == nil
+        {
+            chevron.image = UIImage(named: "Next")
+        }
+
+        chevron.isHidden = false
+        chevron.alpha = 1.0
     }
 
     func perform(forkRow row: ForkRow)
