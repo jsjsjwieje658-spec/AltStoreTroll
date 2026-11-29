@@ -1178,17 +1178,6 @@ extension SettingsViewController
         return text
     }
 
-    private static func color(for status: ReadinessStatus) -> UIColor
-    {
-        switch status
-        {
-        case .ready: return UIColor(red: 0.30, green: 0.85, blue: 0.45, alpha: 1.0)
-        case .warning: return UIColor(red: 1.00, green: 0.78, blue: 0.25, alpha: 1.0)
-        case .blocked: return UIColor(red: 1.00, green: 0.42, blue: 0.42, alpha: 1.0)
-        case .unknown: return .lightGray
-        }
-    }
-
     /// Round 22: exactly one `>`, drawn by UIKit.
     ///
     /// Rounds 19–21 tried to make the storyboard's own `Next` image view visible (by name, by
