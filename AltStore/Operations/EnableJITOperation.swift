@@ -114,25 +114,18 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
             return
         }
 
-        // The embedded server is what performs the attach, so it has to be listening. Without this
-        // the operation failed with `connectionFailed` whenever the server had been stopped (two
-        // such reports in the round-19 log).
+        // Embedded AltServer debugserver attaches cleanly while AltStore stays alive (using a detached
+        // helper process when enabling JIT on AltStore itself).
+        OnDeviceJITAttacher.registerBundleHint(processName: processName, bundleIdentifier: bundleIdentifier)
         EmbeddedServerCoordinator.shared.beginExternalWork(reason: "Enable JIT") { [weak self] _ in
             guard let self else { return }
 
             JITAppLauncher.ensureRunning(bundleIdentifier: bundleIdentifier,
                                          processName: processName,
                                          openAppURL: openAppURL) { launchResult in
-                let launchFailureReason: String?
                 switch launchResult
                 {
-                case .failed(let reason): launchFailureReason = reason
-                case .needsManualLaunch(let reason): launchFailureReason = reason
-                case .alreadyRunning, .launched(api: _): launchFailureReason = nil
-                }
-
-                if let reason = launchFailureReason
-                {
+                case .failed(let reason):
                     OperationJournalRecorder.shared.note("enableJIT", "launch failed: " + reason)
                     let error = OperationError.jitUnavailable(name: appName, reason: reason)
                     self.endSession()
@@ -141,33 +134,51 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                                                 body: reason)
                     self.finish(.failure(error))
                     return
-                }
 
-                self.sendAttachRequest(server: server,
-                                       udid: udid,
-                                       processName: processName,
-                                       appName: appName)
+                case .needsManualLaunch(let reason):
+                    // If our embedded debugserver engine is configured (pairing + endpoint), it can still find
+                    // or launch the process over RSD ProcessControl / Lockdown debugserver even when LaunchServices refused.
+                    if JITController.shared.makeCapability(checkEndpoint: false).hasRequiredPairing
+                    {
+                        OperationJournalRecorder.shared.note("enableJIT", "local launch skipped; trying embedded debugserver directly")
+                        self.sendAttachRequest(server: server,
+                                               udid: udid,
+                                               processName: processName,
+                                               appName: appName)
+                        return
+                    }
+
+                    OperationJournalRecorder.shared.note("enableJIT", "launch failed: " + reason)
+                    let error = OperationError.jitUnavailable(name: appName, reason: reason)
+                    self.endSession()
+                    self.postResultNotification(success: false,
+                                                title: String(format: NSLocalizedString("Could not enable JIT for %@", comment: ""), appName),
+                                                body: reason)
+                    self.finish(.failure(error))
+                    return
+
+                case .alreadyRunning, .launched(api: _):
+                    self.sendAttachRequest(server: server,
+                                           udid: udid,
+                                           processName: processName,
+                                           appName: appName)
+                }
             }
         }
     }
 
     // MARK: - Self
 
-    /// Turns JIT on for this process (`PT_TRACE_ME` from a copy of this binary).
-    ///
-    /// Blocking for a few hundred milliseconds, so it runs off the main thread; the verdict is
-    /// read back with `csops`, which is the only thing that distinguishes "the child ran" from
-    /// "the kernel marked us".
     private func enableJITForThisProcess(name: String)
     {
         DispatchQueue.global(qos: .userInitiated).async {
-            let failure = JITController.shared.enableJITThroughSelfAttach()
+            let failure = JITController.shared.enableJITThroughEmbeddedServer()
 
             DispatchQueue.main.async {
                 if let failure
                 {
-                    OperationJournalRecorder.shared.note("enableJIT", "self-attach failed: " + failure)
-                    ServerActivityLog.shared.append(category: "jit", message: "self-attach failed: " + failure)
+                    OperationJournalRecorder.shared.note("enableJIT", "self-jit failed: " + failure)
+                    ServerActivityLog.shared.append(category: "jit", message: "self-jit failed: " + failure)
 
                     let error = OperationError.jitUnavailable(name: name, reason: failure)
                     self.postResultNotification(success: false,
@@ -177,8 +188,8 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                 }
                 else
                 {
-                    OperationJournalRecorder.shared.note("enableJIT", "self-attach ok")
-                    ServerActivityLog.shared.append(category: "jit", message: "self-attach ok — CS_DEBUGGED set on AltStore")
+                    OperationJournalRecorder.shared.note("enableJIT", "self-jit ok")
+                    ServerActivityLog.shared.append(category: "jit", message: "self-jit ok — CS_DEBUGGED set on AltStore")
 
                     self.postResultNotification(success: true,
                                                 title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), name),
@@ -274,15 +285,11 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
     {
         guard let reason = JITAttachReportStore.shared.lastFailure else { return error }
 
-        let capability = JITController.shared.capability
+        let capability = JITController.shared.makeCapability(checkEndpoint: false)
         let hint: String
-        if !capability.hasTaskForPidAllow
+        if !capability.hasRequiredPairing
         {
             hint = " " + (JITSupport.unavailableReason(capability: capability) ?? "")
-        }
-        else if !capability.isTrollStoreInstalled
-        {
-            hint = " Install AltStore through TrollStore: the attach needs its entitlements."
         }
         else
         {

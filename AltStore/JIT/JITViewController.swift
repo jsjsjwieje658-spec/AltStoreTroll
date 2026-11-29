@@ -2,32 +2,40 @@
 //  JITViewController.swift
 //  AltStore
 //
-//  Round 18 — the "Enable JIT" screen behind Settings, without TrollStore's URL scheme.
+//  Settings → Enable JIT screen for the embedded AltServer debugserver engine:
+//    * live CS_DEBUGGED status & active iOS transport strategy (Lockdown / CoreDeviceProxy / RPPairing)
+//    * on-device RPPairing / Lockdown pairing + pairing file import (.mobiledevicepairing / .plist)
+//    * manual tunnel/endpoint override + Developer Disk Image auto-download/cache management
+//    * optional TXM Breakpoint Mode (iOS 26+ brk #0xf00d / brk #0x69)
+//    * mechanism self-test + per-app Enable JIT launcher
 //
-//  Design constraints that came out of the round-14 crashes:
-//    * no row-level table updates (plain `reloadData` only),
-//    * every callback that touches UIKit is dispatched to the main thread,
-//    * Core Data is read on the view context, never on a background queue that then builds cells.
+//  Preserves the Round-14 UIKit safety invariants: plain `reloadData()` only, main-thread UI updates,
+//  and Core Data reads strictly on `viewContext`.
 //
 
 import UIKit
 import CoreData
+import UniformTypeIdentifiers
 
 import AltStoreCore
 
-final class JITViewController: UITableViewController
-{
-    private struct Section
-    {
+final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
+
+    private struct Section {
         var title: String?
         var footer: String?
         var rows: [Row]
     }
 
-    private enum Row
-    {
+    private enum Row {
         case status(title: String, detail: String)
+        case pairOnDevice
+        case importPairing
+        case endpointOverride(detail: String)
+        case prepareDDI(detail: String)
+        case clearPairing
         case enableSelf
+        case txmToggle
         case selfTest
         case enableForApp(name: String, bundleIdentifier: String)
         case note(String)
@@ -35,197 +43,462 @@ final class JITViewController: UITableViewController
 
     private var sections: [Section] = []
     private var installedApps: [InstalledApp] = []
+    private var activePairingSession: JITOnDevicePairingSession?
+    private weak var activePairingAlert: UIAlertController?
 
-    init()
-    {
+    init() {
         super.init(style: .insetGrouped)
         self.title = NSLocalizedString("Enable JIT", comment: "")
     }
 
-    required init?(coder: NSCoder)
-    {
+    required init?(coder: NSCoder) {
         fatalError("JITViewController is created in code (Settings row).")
     }
 
-    override func viewDidLoad()
-    {
-        super.viewDidLoad()
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        self.activePairingSession?.cancel()
+    }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
         self.tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Cell")
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(self.pairingOrConfigDidChange),
+                                               name: JITPairingStore.didChangeNotification,
+                                               object: nil)
         self.rebuild()
     }
 
-    override func viewWillAppear(_ animated: Bool)
-    {
+    override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         self.rebuild()
     }
 
+    @objc private func pairingOrConfigDidChange() {
+        DispatchQueue.main.async { [weak self] in
+            self?.rebuild()
+        }
+    }
+
     // MARK: - Building
 
-    private func rebuild()
-    {
+    private func rebuild() {
         let controller = JITController.shared
-        let capability = controller.capability
+        let capability = controller.makeCapability(checkEndpoint: true)
         let flags = controller.codeSigningFlags.map { "0x" + String($0, radix: 16) } ?? NSLocalizedString("unavailable", comment: "")
 
         var sections: [Section] = []
 
-        var processRows: [Row] = [
+        // 1. THIS APP
+        var statusRows: [Row] = [
             .status(title: NSLocalizedString("JIT in this process", comment: ""),
                     detail: JITSupport.statusLine(capability: capability)),
             .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags),
-            // Round 18: the two facts that decide whether the server can attach at all. They are
-            // the first things a diagnosis log is read for now.
-            .status(title: NSLocalizedString("task_for_pid-allow", comment: ""),
-                    detail: capability.hasTaskForPidAllow
-                        ? NSLocalizedString("Present — the embedded AltServer can attach.", comment: "")
-                        : NSLocalizedString("Missing — this build cannot attach. Install through TrollStore.", comment: "")),
-            .status(title: NSLocalizedString("get-task-allow", comment: ""),
-                    detail: capability.hasGetTaskAllow
-                        ? NSLocalizedString("Present.", comment: "")
-                        : NSLocalizedString(" Missing — this build cannot be debugged, so no JIT.", comment: "")),
-            // Round 20: the jails. AMFI decides, silently, whether another app may run invalid
-            // pages (`mac_proc_check_run_cs_invalid`), and on a device where it says no the attach
-            // returns success and changes nothing. This is the only remaining path there.
-            // Round 23: the rung that works on a stock device — TrollStore's own root helper.
-            // It is listed above the jailbreak line because it is not optional: root is the only
-            // privilege AMFI accepts when it decides whether a process may be marked debugged.
-            .status(title: NSLocalizedString("TrollStore helper", comment: ""),
-                    detail: TrollStoreJIT.isAvailable
-                        ? NSLocalizedString("Present — Enable JIT asks it first (`enable-jit <bundle id>` run as root). Works without a jailbreak.", comment: "")
-                        : NSLocalizedString("Not found — TrollStore.app/trollstorehelper is missing, so Enable JIT can only try the in-process attach.", comment: "")),
-            .status(title: NSLocalizedString("Jailbreak bridge", comment: ""),
-                    detail: JITSupport.jailbreakBridgeLine(available: capability.hasJailbreakBridge,
-                                                           origin: JailbreakBridge.origin,
-                                                           inactive: JailbreakBridge.isInactive))
+            .status(title: NSLocalizedString("Debugserver transport", comment: ""),
+                    detail: capability.transportStrategy.localizedTitle)
         ]
 
-        if !capability.isDebugged, capability.preferredBackend == .selfAttach
-        {
-            processRows.append(.enableSelf)
+        if let audit = OnDeviceJITAttacher.lastAudit {
+            statusRows.append(.status(
+                title: NSLocalizedString("Last JIT target", comment: ""),
+                detail: (audit.bundleIdentifier ?? audit.executablePath ?? "?")
+                    + " — AMFI " + audit.amfiVerdict
+                    + ", " + String(audit.entitlements.count) + " entitlements"
+            ))
         }
 
-        // Round 21: the target's signature is what AMFI consults, so show what the last attempt
-        // found — and give the mechanism a test that does not depend on any installed app.
-        if let audit = OnDeviceJITAttacher.lastAudit
-        {
-            processRows.append(.status(title: NSLocalizedString("Last JIT target", comment: ""),
-                                       detail: (audit.bundleIdentifier ?? audit.executablePath ?? "?")
-                                           + " — AMFI " + audit.amfiVerdict
-                                           + ", " + String(audit.entitlements.count) + " entitlements"))
+        if !capability.isDebugged && capability.isJITAvailable {
+            statusRows.append(.enableSelf)
         }
 
-        processRows.append(.selfTest)
+        statusRows.append(.selfTest)
 
-        if let reason = JITSupport.unavailableReason(capability: capability)
-        {
-            processRows.append(.note(reason))
+        if let reason = JITSupport.unavailableReason(capability: capability) {
+            statusRows.append(.note(reason))
         }
 
-        sections.append(Section(title: NSLocalizedString("THIS APP", comment: ""),
-                                footer: JITSupport.provisioningProfileLimitation,
-                                rows: processRows))
+        sections.append(Section(
+            title: NSLocalizedString("THIS APP", comment: ""),
+            footer: NSLocalizedString("AltStore uses its embedded AltServer debugserver engine (via IDevice) to grant CS_DEBUGGED cleanly without jailbreak or ptrace hacks.", comment: ""),
+            rows: statusRows
+        ))
 
-        // Every installed app, so JIT can be turned on for LiveContainer / Delta / GBox from here:
-        // the request goes to the embedded AltServer, which attaches and detaches.
+        // 2. PAIRING, ENDPOINT & DDI
+        let pairingSummary: String
+        switch capability.transportStrategy {
+        case .remotePairing:
+            if capability.hasRPPairing {
+                let label = JITPairingStore.shared.pairedDeviceName ?? NSLocalizedString("Paired device", comment: "")
+                pairingSummary = "\(label) (RPPairing ready)"
+            } else {
+                pairingSummary = NSLocalizedString("Not paired — RPPairing file required for iOS 17.4+", comment: "")
+            }
+        case .lockdownTCP, .coreDeviceProxy:
+            if capability.hasLockdownPairing {
+                pairingSummary = NSLocalizedString("Lockdown pairing file (.mobiledevicepairing) ready", comment: "")
+            } else {
+                pairingSummary = NSLocalizedString("Not paired — Lockdown pairing file required", comment: "")
+            }
+        }
+
+        let endpointDetail: String
+        if let manualHost = JITPairingStore.shared.manualHost {
+            let portPart = JITPairingStore.shared.manualPort.map { ":\($0)" } ?? ""
+            endpointDetail = "Manual: \(manualHost)\(portPart)"
+        } else if let lastHost = JITPairingStore.shared.lastConnectedHost {
+            let portPart = JITPairingStore.shared.lastConnectedPort.map { ":\($0)" } ?? ""
+            endpointDetail = "Auto (last: \(lastHost)\(portPart))"
+        } else {
+            endpointDetail = capability.hasReachableEndpoint
+                ? NSLocalizedString("Auto-detected reachable endpoint", comment: "")
+                : NSLocalizedString("Auto (tap to override IP/port)", comment: "")
+        }
+
+        let ddiManifest = DeveloperDiskImageService.shared.currentManifest()
+        let ddiDetail = DeveloperDiskImageService.shared.areFilesCached(for: ddiManifest)
+            ? "\(ddiManifest.strategy.localizedTitle) — Cached locally"
+            : "\(ddiManifest.strategy.localizedTitle) — Not downloaded yet (tap to download)"
+
+        var setupRows: [Row] = [
+            .status(title: NSLocalizedString("Pairing status", comment: ""), detail: pairingSummary),
+            .pairOnDevice,
+            .importPairing,
+            .endpointOverride(detail: endpointDetail),
+            .prepareDDI(detail: ddiDetail),
+            .txmToggle
+        ]
+
+        if JITPairingStore.shared.hasLockdownPairing || JITPairingStore.shared.hasRPPairing {
+            setupRows.append(.clearPairing)
+        }
+
+        sections.append(Section(
+            title: NSLocalizedString("PAIRING & DEBUGSERVER", comment: ""),
+            footer: JITSupport.txmGuidance,
+            rows: setupRows
+        ))
+
+        // 3. OTHER APPS
         self.installedApps = self.fetchInstalledApps()
-
-        if !self.installedApps.isEmpty
-        {
-            let rows = self.installedApps.map { app in
+        if !self.installedApps.isEmpty {
+            let appRows = self.installedApps.map { app in
                 Row.enableForApp(name: app.name, bundleIdentifier: app.bundleIdentifier)
             }
-            sections.append(Section(title: NSLocalizedString("OTHER APPS", comment: ""),
-                                    footer: NSLocalizedString("Sends an Enable JIT request to the embedded AltServer, which attaches to the app for a moment. The app must be running — tap Enable JIT after opening it.", comment: ""),
-                                    rows: rows))
+            sections.append(Section(
+                title: NSLocalizedString("OTHER APPS", comment: ""),
+                footer: NSLocalizedString("Starts or attaches to the app via the embedded AltServer debugserver. Keep the app open or let AltStore launch it.", comment: ""),
+                rows: appRows
+            ))
         }
 
-        sections.append(Section(title: NSLocalizedString("REQUIREMENTS", comment: ""),
-                                footer: nil,
-                                rows: JITSupport.attachRequirements.map { Row.note("• " + $0) }))
+        // 4. REQUIREMENTS
+        let reqLines = JITSupport.attachRequirements(forOSMajor: capability.osMajorVersion,
+                                                     minor: capability.osMinorVersion)
+        sections.append(Section(
+            title: NSLocalizedString("REQUIREMENTS", comment: ""),
+            footer: nil,
+            rows: reqLines.map { Row.note("• " + $0) }
+        ))
 
         self.sections = sections
         self.tableView.reloadData()
     }
 
-    private func fetchInstalledApps() -> [InstalledApp]
-    {
+    private func fetchInstalledApps() -> [InstalledApp] {
         let context = DatabaseManager.shared.persistentContainer.viewContext
         let request = NSFetchRequest<InstalledApp>(entityName: "InstalledApp")
         request.sortDescriptors = [NSSortDescriptor(keyPath: \InstalledApp.name, ascending: true)]
-
         return (try? context.fetch(request)) ?? []
     }
 
     // MARK: - Actions
 
-    private func enableJITForThisApp()
-    {
-        if let reason = JITController.shared.enableJITThroughSelfAttach()
-        {
-            self.showAlert(message: reason)
+    private func dismissPresentedAlert(_ alert: UIAlertController, then completion: @escaping () -> Void) {
+        if self.presentedViewController === alert {
+            self.dismiss(animated: true, completion: completion)
+        } else if alert.presentingViewController != nil {
+            alert.dismiss(animated: true, completion: completion)
+        } else {
+            completion()
         }
-        self.rebuild()
     }
 
-    private func enableJIT(for app: InstalledApp)
-    {
-        let name = app.name
+    private func enableJITForThisApp() {
+        let spinner = UIAlertController(title: NSLocalizedString("Enable JIT for AltStore", comment: ""),
+                                        message: NSLocalizedString("Connecting to debugserver via detached helper…", comment: ""),
+                                        preferredStyle: .alert)
+        self.present(spinner, animated: true)
 
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = JITController.shared.enableJITThroughEmbeddedServer()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.dismissPresentedAlert(spinner) {
+                    if let failure {
+                        self.showAlert(message: failure)
+                    } else {
+                        self.showAlert(message: NSLocalizedString("JIT enabled for AltStore (CS_DEBUGGED is now active until you quit).", comment: ""))
+                    }
+                    self.rebuild()
+                }
+            }
+        }
+    }
+
+    private func enableJIT(for app: InstalledApp) {
+        let name = app.name
         AppManager.shared.enableJIT(for: app) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-
-                switch result
-                {
+                switch result {
                 case .success:
-                    self.showAlert(message: String(format: NSLocalizedString("The embedded AltServer attached to %@. JIT stays on until the app is quit.", comment: ""), name))
-
+                    self.showAlert(message: String(format: NSLocalizedString("The embedded AltServer attached to %@ and enabled JIT. JIT stays active until the app is quit.", comment: ""), name))
                 case .failure(let error):
                     self.showAlert(message: error.localizedDescription)
                 }
-
                 self.rebuild()
             }
         }
     }
 
-    /// Round 21 — measures the attach mechanism with a target whose signature we control, so a
-    /// failure can be attributed to the app or to the system instead of "JIT doesn't work".
-    private func runSelfTest()
-    {
-        let alert = UIAlertController(title: NSLocalizedString("Test JIT mechanism", comment: ""),
-                                      message: NSLocalizedString("Starting a test process…", comment: ""),
-                                      preferredStyle: .alert)
+    private func startOnDevicePairing() {
+        let ver = ProcessInfo.processInfo.operatingSystemVersion
+        let strategy = JITTransportStrategy.forOSVersion(major: ver.majorVersion, minor: ver.minorVersion)
+
+        if strategy != .remotePairing {
+            let alert = UIAlertController(
+                title: NSLocalizedString("Pair via Lockdown TCP", comment: ""),
+                message: NSLocalizedString("iOS 14–17.3 uses a Lockdown (.mobiledevicepairing) file. Tap Pair Over Loopback/VPN to try pairing directly (tap Trust when prompted), or use Import Pairing File to load a .mobiledevicepairing from a computer.", comment: ""),
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Pair Over Loopback/VPN", comment: ""), style: .default) { [weak self] _ in
+                self?.runLockdownTCPPairing()
+            })
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Import Pairing File…", comment: ""), style: .default) { [weak self] _ in
+                self?.presentPairingFilePicker()
+            })
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
+            self.present(alert, animated: true)
+            return
+        }
+
+        self.activePairingSession?.cancel()
+        let session = JITOnDevicePairingSession()
+        self.activePairingSession = session
+
+        let alert = UIAlertController(
+            title: NSLocalizedString("Pair This Device", comment: ""),
+            message: NSLocalizedString("Advertising on-device pairing host (_remotepairing-pairable-host._tcp)… Make sure LocalDevVPN / StosVPN is connected, or approve the Trust / Pairing Code prompt.", comment: ""),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { [weak self] _ in
+            self?.activePairingSession?.cancel()
+            self?.activePairingSession = nil
+            self?.activePairingAlert = nil
+        })
+        self.activePairingAlert = alert
+        self.present(alert, animated: true)
+
+        session.onPhaseChanged = { [weak self] phase in
+            guard let self else { return }
+            switch phase {
+            case .waitingForConnection:
+                self.activePairingAlert?.message = NSLocalizedString("Waiting for iOS RemotePairing connection…", comment: "")
+            case .verifying:
+                self.activePairingAlert?.message = NSLocalizedString("Handshake connected — waiting for pairing confirmation…", comment: "")
+            case .pin(let code):
+                self.activePairingAlert?.message = String(format: NSLocalizedString("Pairing code: %@\nEnter or confirm this code if iOS prompts you.", comment: ""), code)
+            case .succeeded(let name, let model):
+                let dismissTarget = self.activePairingAlert
+                self.activePairingSession = nil
+                self.activePairingAlert = nil
+                if let dismissTarget {
+                    self.dismissPresentedAlert(dismissTarget) {
+                        self.showAlert(message: String(format: NSLocalizedString("Paired with %@ (%@). RPPairing file saved.", comment: ""), name, model))
+                        self.rebuild()
+                    }
+                } else {
+                    self.showAlert(message: String(format: NSLocalizedString("Paired with %@ (%@). RPPairing file saved.", comment: ""), name, model))
+                    self.rebuild()
+                }
+            case .failed(let message):
+                let dismissTarget = self.activePairingAlert
+                self.activePairingSession = nil
+                self.activePairingAlert = nil
+                if let dismissTarget {
+                    self.dismissPresentedAlert(dismissTarget) {
+                        self.showAlert(message: message)
+                        self.rebuild()
+                    }
+                } else {
+                    self.showAlert(message: message)
+                    self.rebuild()
+                }
+            }
+        }
+        session.start()
+    }
+
+    private func runLockdownTCPPairing() {
+        let host = JITEndpointDiscovery.shared.discoverLockdownEndpoint(timeout: 0.5)
+            ?? JITPairingStore.shared.manualHost
+            ?? EndpointDiscoveryPlanner.defaultLoopbackHost
+
+        let progress = UIAlertController(title: NSLocalizedString("Pairing…", comment: ""),
+                                         message: String(format: NSLocalizedString("Connecting to lockdownd at %@:62078. Tap Trust on the iOS prompt if shown.", comment: ""), host),
+                                         preferredStyle: .alert)
+        self.present(progress, animated: true)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try JITPairingStore.shared.pairLockdownOverTCP(host: host)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.dismissPresentedAlert(progress) {
+                        self.showAlert(message: String(format: NSLocalizedString("Lockdown pairing succeeded (%@) and saved.", comment: ""), host))
+                        self.rebuild()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.dismissPresentedAlert(progress) {
+                        self.showAlert(message: error.localizedDescription)
+                        self.rebuild()
+                    }
+                }
+            }
+        }
+    }
+
+    private func presentPairingFilePicker() {
+        var types: [UTType] = [.propertyList, .xml, .data]
+        if let pairingType = UTType(filenameExtension: "mobiledevicepairing") {
+            types.insert(pairingType, at: 0)
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        self.present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        do {
+            let inspection = try JITPairingStore.shared.importPairingFile(at: url)
+            self.showAlert(message: String(format: NSLocalizedString("Imported %@ successfully.", comment: ""), inspection.kind.localizedTitle))
+            self.rebuild()
+        } catch {
+            self.showAlert(message: error.localizedDescription)
+        }
+    }
+
+    private func promptEndpointOverride() {
+        let alert = UIAlertController(
+            title: NSLocalizedString("Endpoint Override", comment: ""),
+            message: NSLocalizedString("Leave blank for automatic discovery (LocalDevVPN 10.7.0.1 / loopback 127.0.0.1 / Bonjour _remotepairing._tcp).", comment: ""),
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "Host IP (e.g. 10.7.0.1 or 127.0.0.1)"
+            field.text = JITPairingStore.shared.manualHost
+            field.keyboardType = .decimalPad
+        }
+        alert.addTextField { field in
+            field.placeholder = "Optional Port (e.g. 49152)"
+            field.text = JITPairingStore.shared.manualPort.map(String.init)
+            field.keyboardType = .numberPad
+        }
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Save", comment: ""), style: .default) { [weak self] _ in
+            let host = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let portText = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            JITPairingStore.shared.manualHost = (host?.isEmpty == false) ? host : nil
+            JITPairingStore.shared.manualPort = UInt16(portText)
+            self?.rebuild()
+        })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Reset to Auto", comment: ""), style: .destructive) { [weak self] _ in
+            JITPairingStore.shared.manualHost = nil
+            JITPairingStore.shared.manualPort = nil
+            self?.rebuild()
+        })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
+        self.present(alert, animated: true)
+    }
+
+    private func prepareDDI() {
+        let manifest = DeveloperDiskImageService.shared.currentManifest()
+        let alert = UIAlertController(
+            title: manifest.strategy.localizedTitle,
+            message: NSLocalizedString("Downloading Developer Disk Image files…", comment: ""),
+            preferredStyle: .alert
+        )
+        self.present(alert, animated: true)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                _ = try DeveloperDiskImageService.shared.ensureFilesDownloaded(
+                    for: manifest,
+                    forceRedownload: DeveloperDiskImageService.shared.areFilesCached(for: manifest),
+                    progressHandler: { _, status in
+                        DispatchQueue.main.async {
+                            alert.message = status
+                        }
+                    }
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.dismissPresentedAlert(alert) {
+                        self.showAlert(message: String(format: NSLocalizedString("%@ is cached and ready to mount.", comment: ""), manifest.strategy.localizedTitle))
+                        self.rebuild()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.dismissPresentedAlert(alert) {
+                        self.showAlert(message: error.localizedDescription)
+                        self.rebuild()
+                    }
+                }
+            }
+        }
+    }
+
+    private func runSelfTest() {
+        let alert = UIAlertController(
+            title: NSLocalizedString("Test JIT mechanism", comment: ""),
+            message: NSLocalizedString("Testing pairing, endpoint, DDI, and debugserver…", comment: ""),
+            preferredStyle: .alert
+        )
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
         self.present(alert, animated: true)
 
         DispatchQueue.global(qos: .userInitiated).async {
             let test = OnDeviceJITAttacher.runSelfTest()
-
-            OperationJournalRecorder.shared.note("jit-selftest", test.verdict)
-
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-
-                alert.dismiss(animated: true)
-
-                let result = UIAlertController(title: test.succeeded
-                                                ? NSLocalizedString("Mechanism works", comment: "")
-                                                : NSLocalizedString("Mechanism refused", comment: ""),
-                                               message: test.verdict,
-                                               preferredStyle: .alert)
-                result.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
-                self.present(result, animated: true)
-
-                self.rebuild()
+                self.dismissPresentedAlert(alert) {
+                    let result = UIAlertController(
+                        title: test.succeeded
+                            ? NSLocalizedString("Mechanism works", comment: "")
+                            : NSLocalizedString("Mechanism needs attention", comment: ""),
+                        message: test.verdict,
+                        preferredStyle: .alert
+                    )
+                    result.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
+                    self.present(result, animated: true)
+                    self.rebuild()
+                }
             }
         }
     }
 
-    private func showAlert(message: String)
-    {
+    @objc private func txmSwitchChanged(_ sender: UISwitch) {
+        JITPairingStore.shared.txmModeEnabled = sender.isOn
+    }
+
+    private func showAlert(message: String) {
         let alert = UIAlertController(title: NSLocalizedString("JIT", comment: ""), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
         self.present(alert, animated: true)
@@ -233,52 +506,89 @@ final class JITViewController: UITableViewController
 
     // MARK: - Table view
 
-    override func numberOfSections(in tableView: UITableView) -> Int
-    {
+    override func numberOfSections(in tableView: UITableView) -> Int {
         self.sections.count
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int
-    {
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         self.sections[section].rows.count
     }
 
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String?
-    {
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         self.sections[section].title
     }
 
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String?
-    {
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         self.sections[section].footer
     }
 
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
-    {
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "Cell", for: indexPath)
         let row = self.sections[indexPath.section].rows[indexPath.row]
 
         var content = UIListContentConfiguration.subtitleCell()
+        cell.accessoryView = nil
         cell.accessoryType = .none
         cell.selectionStyle = .none
 
-        switch row
-        {
+        switch row {
         case .status(let title, let detail):
             content.text = title
             content.secondaryText = detail
             content.secondaryTextProperties.numberOfLines = 0
 
-        case .enableSelf:
-            content.text = NSLocalizedString("Enable JIT for AltStore", comment: "")
-            content.secondaryText = NSLocalizedString("Spawns a short-lived copy of AltStore so the kernel marks both processes debuggable.", comment: "")
+        case .pairOnDevice:
+            content.text = NSLocalizedString("Pair This Device", comment: "")
+            content.secondaryText = NSLocalizedString("Create a pairing record directly on-device via RemotePairing or Lockdown TCP.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
 
+        case .importPairing:
+            content.text = NSLocalizedString("Import Pairing File…", comment: "")
+            content.secondaryText = NSLocalizedString("Load a .mobiledevicepairing or RPPairing .plist from Files.", comment: "")
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+
+        case .endpointOverride(let detail):
+            content.text = NSLocalizedString("Debugserver Endpoint", comment: "")
+            content.secondaryText = detail
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+
+        case .prepareDDI(let detail):
+            content.text = NSLocalizedString("Developer Disk Image", comment: "")
+            content.secondaryText = detail
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+
+        case .clearPairing:
+            content.text = NSLocalizedString("Clear Saved Pairing Files", comment: "")
+            content.textProperties.color = .systemRed
+            cell.selectionStyle = .default
+
+        case .enableSelf:
+            content.text = NSLocalizedString("Enable JIT for AltStore", comment: "")
+            content.secondaryText = NSLocalizedString("Attaches via a detached helper + embedded debugserver so CS_DEBUGGED is set cleanly.", comment: "")
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+
+        case .txmToggle:
+            content.text = NSLocalizedString("TXM Breakpoint Mode (iOS 26+)", comment: "")
+            content.secondaryText = NSLocalizedString("Keep DebugProxy attached briefly to handle brk #0xf00d / brk #0x69 page preparation.", comment: "")
+            content.secondaryTextProperties.numberOfLines = 0
+            let toggle = UISwitch()
+            toggle.isOn = JITPairingStore.shared.txmModeEnabled
+            toggle.addTarget(self, action: #selector(self.txmSwitchChanged(_:)), for: .valueChanged)
+            cell.accessoryView = toggle
+
         case .selfTest:
             content.text = NSLocalizedString("Test JIT mechanism", comment: "")
-            content.secondaryText = NSLocalizedString("Attaches to a throwaway copy of AltStore and reports whether this device marks it debuggable. Changes nothing else.", comment: "")
+            content.secondaryText = NSLocalizedString("Verifies pairing, endpoint, DDI mount, and debugserver attach end-to-end.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -299,25 +609,30 @@ final class JITViewController: UITableViewController
         return cell
     }
 
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
-    {
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
 
-        switch self.sections[indexPath.section].rows[indexPath.row]
-        {
+        switch self.sections[indexPath.section].rows[indexPath.row] {
+        case .pairOnDevice:
+            self.startOnDevicePairing()
+        case .importPairing:
+            self.presentPairingFilePicker()
+        case .endpointOverride:
+            self.promptEndpointOverride()
+        case .prepareDDI:
+            self.prepareDDI()
+        case .clearPairing:
+            JITPairingStore.shared.clearPairingFiles()
+            self.rebuild()
         case .enableSelf:
             self.enableJITForThisApp()
-
         case .selfTest:
             self.runSelfTest()
-
         case .enableForApp(_, let bundleIdentifier):
-            if let app = self.installedApps.first(where: { $0.bundleIdentifier == bundleIdentifier })
-            {
+            if let app = self.installedApps.first(where: { $0.bundleIdentifier == bundleIdentifier }) {
                 self.enableJIT(for: app)
             }
-
-        case .status, .note:
+        case .status, .txmToggle, .note:
             break
         }
     }

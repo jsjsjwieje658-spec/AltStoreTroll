@@ -157,7 +157,16 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-29-trollstore-root-helper-jit"
+    /// `embedded-debugserver-jit`: replaces the old ptrace / TrollStore helper / jailbreak JIT
+    /// patchwork with the real Apple `debugserver` / `DebugProxy` engine inside the embedded
+    /// AltServer (powered by `IDevice.xcframework`):
+    ///   * iOS 14–16.x    : Lockdown TCP -> Legacy DDI -> `com.apple.debugserver(.DVTSecureSocketProxy)`
+    ///   * iOS 17.0–17.3.x: `CoreDeviceProxy` -> TCP Adapter -> RSD -> Personalized DDI -> `DebugProxy`
+    ///   * iOS 17.4–26.3  : `RPPairing` tunnel -> RSD -> Personalized DDI -> `DebugProxy` (+ TXM loop)
+    ///   * iOS >= 26.4    : `RPPairing` tunnel -> RSD -> Cryptex1 DDI -> `DebugProxy` (+ TXM loop)
+    /// Self-JIT spawns a short-lived detached child copy of AltStore so the child talks to
+    /// `debugserver` while AltStore pauses momentarily and resumes with `CS_DEBUGGED`.
+    static let identifier = "2026-11-29-embedded-debugserver-jit"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

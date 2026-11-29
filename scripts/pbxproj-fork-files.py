@@ -50,9 +50,6 @@ SOURCES = [
     # CS_DEBUGGED is made from the target's signature (get-task-allow / run-invalid-allow /
     # run-unsigned-code), not from ours.
     "AltStore/JIT/JITTargetAudit.swift",
-    # Round 23: the rung that works — TrollStore's own root helper (`enable-jit <bundle id>`
-    # spawned with a persona-0 override), instead of ptrace from this process.
-    "AltStore/JIT/TrollStoreJIT.swift",
     # The install ladder: TrollStore helper → Apple-signed bundle → in-process fakesign.
     "AltStore/ForkKit/Support/InstallStrategyPlan.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).
@@ -101,18 +98,19 @@ SOURCES = [
     "AltStore/ForkKit/Support/TrollStoreHelperPlan.swift",
     "AltStore/Settings/SigningAccountViewController.swift",
     "AltStore/Settings/SigningCertificateExporter.swift",
-    # Round 15: JIT. `JITSupport` is the platform-independent decision logic (what is possible on
-    # this device, which URLs/phrases to use); `JITController` performs csops/posix_spawn/ptrace
-    # and the TrollStore hand-off; `JITViewController` is the Settings screen.
+    # Embedded AltServer debugserver JIT engine (IDevice):
+    # `JITSupport` + `JITProtocolSupport` hold platform-independent decisions/RSP/DDI manifests;
+    # `JITPairingStore`, `JITEndpointDiscovery`, `DeveloperDiskImageService`, `JITAppLauncher`,
+    # `JITController`, `JITViewController` implement the real iOS 14–26+ debugserver JIT stack.
     "AltStore/ForkKit/JIT/JITSupport.swift",
+    "AltStore/ForkKit/JIT/JITProtocolSupport.swift",
     # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",
+    "AltStore/JIT/JITPairingStore.swift",
+    "AltStore/JIT/JITEndpointDiscovery.swift",
+    "AltStore/JIT/DeveloperDiskImageService.swift",
     "AltStore/JIT/JITAppLauncher.swift",
-    # Round 20: `jbclient_platform_set_process_debugged` via dlopen, for jailbroken devices —
-    # the only rung that can set CS_DEBUGGED when AMFI refuses the attach and we are not allowed
-    # to use com.apple.private.cs.debugger.
-    "AltStore/JIT/JailbreakBridge.swift",
     "AltStore/JIT/JITController.swift",
     "AltStore/JIT/JITViewController.swift",
     # Round 15, tasks 4 + 5: Shortcuts inventory (LaunchServices) and single-app refresh.
@@ -343,6 +341,114 @@ def remove_files(content: str, paths: list[str]) -> str:
     return content
 
 
+def ensure_idevice_swift_package(content: str) -> str:
+    """Link the local `Dependencies/IDeviceKit` package (`IDevice` product) into `AltStore` (idempotent)."""
+    pkg_ref_id = object_id("localpkg:Dependencies/IDeviceKit")
+    product_dep_id = object_id("pkgproduct:IDeviceKit:IDevice")
+    build_file_id_pkg = object_id("buildfile:IDeviceKit:IDevice")
+
+    # 1. XCLocalSwiftPackageReference section
+    local_ref_entry = (
+        f'\t\t{pkg_ref_id} /* XCLocalSwiftPackageReference "Dependencies/IDeviceKit" */ = {{\n'
+        f'\t\t\tisa = XCLocalSwiftPackageReference;\n'
+        f'\t\t\trelativePath = Dependencies/IDeviceKit;\n'
+        f'\t\t}};\n'
+    )
+    if "/* Begin XCLocalSwiftPackageReference section */" not in content:
+        section_block = (
+            "\n/* Begin XCLocalSwiftPackageReference section */\n"
+            + local_ref_entry
+            + "/* End XCLocalSwiftPackageReference section */\n"
+        )
+        content = content.replace(
+            "/* Begin XCRemoteSwiftPackageReference section */",
+            section_block + "\n/* Begin XCRemoteSwiftPackageReference section */",
+            1,
+        )
+    elif pkg_ref_id not in content:
+        content = content.replace(
+            "/* End XCLocalSwiftPackageReference section */",
+            local_ref_entry + "/* End XCLocalSwiftPackageReference section */",
+            1,
+        )
+
+    # 2. PBXProject packageReferences
+    pkg_ref_comment = f'{pkg_ref_id} /* XCLocalSwiftPackageReference "Dependencies/IDeviceKit" */,'
+    if pkg_ref_comment not in content:
+        proj_match = re.search(
+            r"(BFD247622284B9A500981D42 /\* Project object \*/ = \{.*?packageReferences = \(\n)(.*?)(\t\t\t\);)",
+            content,
+            flags=re.DOTALL,
+        )
+        if not proj_match:
+            raise SystemExit("internal error: could not find PBXProject packageReferences")
+        content = (
+            content[: proj_match.end(2)]
+            + f"\t\t\t\t{pkg_ref_comment}\n"
+            + content[proj_match.start(3):]
+        )
+
+    # 3. XCSwiftPackageProductDependency
+    product_dep_entry = (
+        f"\t\t{product_dep_id} /* IDevice */ = {{\n"
+        f"\t\t\tisa = XCSwiftPackageProductDependency;\n"
+        f'\t\t\tpackage = {pkg_ref_id} /* XCLocalSwiftPackageReference "Dependencies/IDeviceKit" */;\n'
+        f"\t\t\tproductName = IDevice;\n"
+        f"\t\t}};\n"
+    )
+    if f"{product_dep_id} /* IDevice */ = {{" not in content:
+        content = content.replace(
+            "/* End XCSwiftPackageProductDependency section */",
+            product_dep_entry + "/* End XCSwiftPackageProductDependency section */",
+            1,
+        )
+
+    # 4. PBXBuildFile for Frameworks
+    build_file_entry = (
+        f"\t\t{build_file_id_pkg} /* IDevice in Frameworks */ = {{isa = PBXBuildFile; productRef = {product_dep_id} /* IDevice */; }};\n"
+    )
+    if f"{build_file_id_pkg} /* IDevice in Frameworks */" not in content:
+        content = content.replace(
+            "/* End PBXBuildFile section */",
+            build_file_entry + "/* End PBXBuildFile section */",
+            1,
+        )
+
+    # 5. AltStore PBXNativeTarget packageProductDependencies
+    target_dep_line = f"{product_dep_id} /* IDevice */,"
+    if target_dep_line not in content:
+        target_match = re.search(
+            r"(BFD247692284B9A500981D42 /\* AltStore \*/ = \{.*?packageProductDependencies = \(\n)(.*?)(\t\t\t\);)",
+            content,
+            flags=re.DOTALL,
+        )
+        if not target_match:
+            raise SystemExit("internal error: could not find AltStore packageProductDependencies")
+        content = (
+            content[: target_match.end(2)]
+            + f"\t\t\t\t{target_dep_line}\n"
+            + content[target_match.start(3):]
+        )
+
+    # 6. AltStore PBXFrameworksBuildPhase (BFD247672284B9A500981D42)
+    fw_line = f"{build_file_id_pkg} /* IDevice in Frameworks */,"
+    if fw_line not in content:
+        fw_match = re.search(
+            r"(BFD247672284B9A500981D42 /\* Frameworks \*/ = \{\n\t\t\tisa = PBXFrameworksBuildPhase;\n\t\t\tbuildActionMask = \d+;\n\t\t\tfiles = \(\n)(.*?)(\t\t\t\);)",
+            content,
+            flags=re.DOTALL,
+        )
+        if not fw_match:
+            raise SystemExit("internal error: could not find AltStore Frameworks build phase")
+        content = (
+            content[: fw_match.end(2)]
+            + f"\t\t\t\t{fw_line}\n"
+            + content[fw_match.start(3):]
+        )
+
+    return content
+
+
 def sources_phase_id(content: str) -> str | None:
     target = re.search(
         rf"/\* {TARGET_NAME} \*/ = \{{\n\t\t\tisa = PBXNativeTarget;.*?buildPhases = \((.*?)\);",
@@ -405,6 +511,7 @@ def main() -> int:
     content = ensure_target_minimums(content)
     content = ensure_no_marketplace_condition(content)
     content = ensure_link_flags(content)
+    content = ensure_idevice_swift_package(content)
 
     if missing_build_files:
         phase_id = sources_phase_id(content)
@@ -456,6 +563,16 @@ def main() -> int:
 
     if "IPHONEOS_DEPLOYMENT_TARGET = 16.0;" not in content:
         problems.append("project.pbxproj: IPHONEOS_DEPLOYMENT_TARGET is not 16.0")
+
+    pkg_ref_id = object_id("localpkg:Dependencies/IDeviceKit")
+    product_dep_id = object_id("pkgproduct:IDeviceKit:IDevice")
+    build_file_id_pkg = object_id("buildfile:IDeviceKit:IDevice")
+    if f"{pkg_ref_id} /* XCLocalSwiftPackageReference \"Dependencies/IDeviceKit\" */" not in content:
+        problems.append("project.pbxproj: missing XCLocalSwiftPackageReference for Dependencies/IDeviceKit")
+    if f"{product_dep_id} /* IDevice */," not in content:
+        problems.append("project.pbxproj: IDevice missing from AltStore packageProductDependencies")
+    if f"{build_file_id_pkg} /* IDevice in Frameworks */," not in content:
+        problems.append("project.pbxproj: IDevice missing from AltStore Frameworks build phase")
 
     if problems:
         print(f"{len(problems)} project problem(s):", file=sys.stderr)

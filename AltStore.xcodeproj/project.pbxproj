@@ -594,12 +594,15 @@
 		F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */; };
 		F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */; };
 		F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */; };
-		F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FCF985CB6001569240840F /* JailbreakBridge.swift */; };
 		F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */; };
 		F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */; };
 		F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */; };
 		F0D666F0FA2FCF99D97EB657 /* ForkDiagnosticsExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */; };
-		F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */; };
+		F042D56FF4A8D36E4B1C6F0E /* JITProtocolSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */; };
+		F0022AE67AC5B7959EB67537 /* JITPairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */; };
+		F01581EB9D0924C43AD0DB97 /* JITEndpointDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */; };
+		F03D90160646E99AE023E178 /* DeveloperDiskImageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */; };
+		F085D290924FA257D0BA8F3C /* IDevice in Frameworks */ = {isa = PBXBuildFile; productRef = F0D39A8957BDF7E6D4AF8FC7 /* IDevice */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1371,12 +1374,14 @@
 		F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerCoordinator.swift; path = "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift"; sourceTree = SOURCE_ROOT; };
 		F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OnDeviceJITAttacher.swift; path = "AltStore/EmbeddedServer/OnDeviceJITAttacher.swift"; sourceTree = SOURCE_ROOT; };
 		F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITAppLauncher.swift; path = "AltStore/JIT/JITAppLauncher.swift"; sourceTree = SOURCE_ROOT; };
-		F0FCF985CB6001569240840F /* JailbreakBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JailbreakBridge.swift; path = "AltStore/JIT/JailbreakBridge.swift"; sourceTree = SOURCE_ROOT; };
 		F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerActivityLog.swift; path = "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift"; sourceTree = SOURCE_ROOT; };
 		F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltServerConsoleViewController.swift; path = "AltStore/Diagnostics/AltServerConsoleViewController.swift"; sourceTree = SOURCE_ROOT; };
 		F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITTargetAudit.swift; path = "AltStore/JIT/JITTargetAudit.swift"; sourceTree = SOURCE_ROOT; };
 		F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ForkDiagnosticsExport.swift; path = "AltStore/Diagnostics/ForkDiagnosticsExport.swift"; sourceTree = SOURCE_ROOT; };
-		F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreJIT.swift; path = "AltStore/JIT/TrollStoreJIT.swift"; sourceTree = SOURCE_ROOT; };
+		F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITProtocolSupport.swift; path = "AltStore/ForkKit/JIT/JITProtocolSupport.swift"; sourceTree = SOURCE_ROOT; };
+		F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITPairingStore.swift; path = "AltStore/JIT/JITPairingStore.swift"; sourceTree = SOURCE_ROOT; };
+		F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITEndpointDiscovery.swift; path = "AltStore/JIT/JITEndpointDiscovery.swift"; sourceTree = SOURCE_ROOT; };
+		F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeveloperDiskImageService.swift; path = "AltStore/JIT/DeveloperDiskImageService.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1453,6 +1458,7 @@
 				BF088D332501A4FF008082D9 /* OpenSSL.xcframework in Frameworks */,
 				D51F17492F3BAA4E0016D08B /* NukeUI in Frameworks */,
 				BF66EE852501AE50007EE018 /* AltStoreCore.framework in Frameworks */,
+				F085D290924FA257D0BA8F3C /* IDevice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1507,7 +1513,6 @@
 				F0373C93217AAC41BD5B60BD /* TrollStoreHelperRunner.swift */,
 				F0A5D620194FED46C6DD7BA7 /* IPAZipIndex.swift */,
 				F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */,
-				F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */,
 				F09CC6FC8673360E75B8F869 /* InstallStrategyPlan.swift */,
 				F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
@@ -1553,9 +1558,12 @@
 				F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */,
 				F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */,
 				F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */,
+				F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */,
 				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
+				F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */,
+				F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */,
+				F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */,
 				F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */,
-				F0FCF985CB6001569240840F /* JailbreakBridge.swift */,
 				F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */,
 				F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */,
 				F02807C2D1E30A83136D5638 /* DeviceApps.swift */,
@@ -1568,6 +1576,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3045,6 +3054,7 @@
 				D51F17442F3BAA4E0016D08B /* Nuke */,
 				D51F17462F3BAA4E0016D08B /* NukeExtensions */,
 				D51F17482F3BAA4E0016D08B /* NukeUI */,
+				F0D39A8957BDF7E6D4AF8FC7 /* IDevice */,
 			);
 			productName = AltStore;
 			productReference = BFD2476A2284B9A500981D42 /* AltStore.app */;
@@ -3217,6 +3227,7 @@
 				D535CEE62BE95D4C00F96119 /* XCRemoteSwiftPackageReference "SwiftClient" */,
 				D56435E42E2AC35C007D1935 /* XCRemoteSwiftPackageReference "KeychainAccess" */,
 				D51F17432F3BAA4E0016D08B /* XCRemoteSwiftPackageReference "Nuke" */,
+				F005860450C869867D814253 /* XCLocalSwiftPackageReference "Dependencies/IDeviceKit" */,
 			);
 			productRefGroup = BFD2476B2284B9A500981D42 /* Products */;
 			projectDirPath = "";
@@ -3696,10 +3707,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */,
+				F042D56FF4A8D36E4B1C6F0E /* JITProtocolSupport.swift in Sources */,
+				F0022AE67AC5B7959EB67537 /* JITPairingStore.swift in Sources */,
+				F01581EB9D0924C43AD0DB97 /* JITEndpointDiscovery.swift in Sources */,
+				F03D90160646E99AE023E178 /* DeveloperDiskImageService.swift in Sources */,
 				F0D666F0FA2FCF99D97EB657 /* ForkDiagnosticsExport.swift in Sources */,
 				F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */,
-				F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */,
 				F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */,
 				F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */,
 				F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */,
@@ -5199,6 +5212,14 @@
 		};
 /* End XCConfigurationList section */
 
+
+/* Begin XCLocalSwiftPackageReference section */
+		F005860450C869867D814253 /* XCLocalSwiftPackageReference "Dependencies/IDeviceKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Dependencies/IDeviceKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		D51F17432F3BAA4E0016D08B /* XCRemoteSwiftPackageReference "Nuke" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -5297,6 +5318,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = D5FB7A2C2AA2859400EF863D /* XCRemoteSwiftPackageReference "swift-argument-parser" */;
 			productName = ArgumentParser;
+		};
+		F0D39A8957BDF7E6D4AF8FC7 /* IDevice */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F005860450C869867D814253 /* XCLocalSwiftPackageReference "Dependencies/IDeviceKit" */;
+			productName = IDevice;
 		};
 /* End XCSwiftPackageProductDependency section */
 

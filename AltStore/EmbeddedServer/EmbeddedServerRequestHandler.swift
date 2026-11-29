@@ -184,16 +184,11 @@ struct EmbeddedServerRequestHandler: RequestHandler {
     func handleEnableUnsignedCodeExecutionRequest(_ request: EnableUnsignedCodeExecutionRequest,
                                                   for connection: Connection,
                                                   completionHandler: @escaping (Result<EnableUnsignedCodeExecutionResponse, Error>) -> Void) {
-        // Round 18: the server *does* implement this request now. It used to reject it with
-        // "AltServer does not support this request." on the assumption that only a debugserver
-        // could grant JIT; a second look at how TrollStore does it (RootHelper/jit.m) showed that
-        // task_for_pid + ptrace(PT_ATTACHEXC) + PT_DETACH is enough, and this app carries the
-        // entitlements for it (task_for_pid-allow, platform-application).
         let processName = request.processName
         let processID = request.processID.map { Int32($0) }
 
         let requestedName = processName ?? processID.map(String.init) ?? "unknown process"
-        OperationJournalRecorder.shared.note("enableJIT", "server attach requested for " + requestedName)
+        OperationJournalRecorder.shared.note("enableJIT", "embedded debugserver requested for " + requestedName)
         ServerActivityLog.shared.append(category: "jit", message: "request enableJIT for " + requestedName)
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -202,8 +197,9 @@ struct EmbeddedServerRequestHandler: RequestHandler {
             switch result {
             case .success(let outcome):
                 OperationJournalRecorder.shared.note("enableJIT",
-                                                     "attached pid " + String(outcome.pid) + " ("
-                                                     + outcome.processName + "), csops "
+                                                     "debugserver attached pid " + String(outcome.pid) + " ("
+                                                     + outcome.processName + ") via " + outcome.via
+                                                     + ", csops "
                                                      + (outcome.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "?")
                                                      + " -> "
                                                      + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
@@ -211,6 +207,7 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                 ServerActivityLog.shared.append(category: "jit",
                                                 message: "JIT on for " + outcome.processName
                                                     + " (pid " + String(outcome.pid) + ") via " + outcome.via
+                                                    + (outcome.endpoint.map { " [" + $0 + "]" } ?? "")
                                                     + ", csops "
                                                     + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
 
@@ -218,41 +215,35 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                 completionHandler(.success(EnableUnsignedCodeExecutionResponse()))
 
             case .failure(let failure):
-                let reason = failure.errorDescription ?? "The attach failed."
+                let reason = failure.errorDescription ?? "The debugserver attach failed."
 
                 OperationJournalRecorder.shared.note("enableJIT", "attach failed: " + reason)
                 ServerActivityLog.shared.append(category: "jit", message: "JIT refused for " + requestedName + ": " + reason)
                 JITAttachReportStore.shared.record(failure: reason)
 
-                // The report has to be able to answer "which call was refused, with what code".
                 var evidence = failure.evidence.map { DiagnosisEvidence(key: $0.key, value: $0.value) }
                 evidence.append(DiagnosisEvidence(key: "jit.reason", value: reason))
-                if let name = processName
-                {
+                if let name = processName {
                     evidence.append(DiagnosisEvidence(key: "jit.processName", value: name))
                 }
 
-                // Round 21: the target's own signature, which is what AMFI actually consults.
-                // Without these lines the report cannot tell "this build of the app can never be
-                // marked debugged" from "this iOS refuses every attach".
-                // Round 23: whether TrollStore's root helper ran, and what it answered.
-                if let helper = OnDeviceJITAttacher.lastHelper
-                {
-                    for (key, value) in helper.evidence.sorted(by: { $0.key < $1.key })
-                    {
+                if let audit = OnDeviceJITAttacher.lastAudit {
+                    for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key }) {
                         evidence.append(DiagnosisEvidence(key: key, value: value))
                     }
                 }
 
-                if let audit = OnDeviceJITAttacher.lastAudit
-                {
-                    for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key })
-                    {
-                        evidence.append(DiagnosisEvidence(key: key, value: value))
-                    }
+                let errorCode: ALTServerError.Code
+                switch failure {
+                case .processNotFound:
+                    errorCode = .requestedAppNotRunning
+                case .developerDiskMountFailed:
+                    errorCode = .incompatibleDeveloperDisk
+                default:
+                    errorCode = .unknownRequest
                 }
 
-                let error = ALTServerError(.unknownRequest)
+                let error = ALTServerError(errorCode)
                 DiagnosisRecorder.shared.record(error,
                                                 operation: "enableJIT",
                                                 app: nil,

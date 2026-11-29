@@ -2,17 +2,12 @@
 //  JITSupportTests.swift
 //  AltStoreForkKitTests
 //
-//  Round 18: what JIT can and cannot do, pinned as tests.
-//
-//  These are the decisions that silently turn "Enable JIT" into a no-op on device, so each one is
-//  asserted here rather than discovered from another device log:
-//
-//    * which backend is chosen from the entitlements we actually have,
-//    * whether a truncated `p_comm` can be matched to a real process (it is 15 characters),
-//    * the ptrace request numbers (a wrong number is an EINVAL on device, not a compile error),
-//    * the reason string a failure surfaces to the user.
+//  Pins the embedded-AltServer debugserver JIT decision logic, self-JIT child helper
+//  environment propagation, process matching, Diagnosis integration, and concurrency safety.
 //
 
+import Dispatch
+import Foundation
 import XCTest
 @testable import AltStoreForkKit
 
@@ -27,54 +22,52 @@ final class JITSupportTests: XCTestCase {
         XCTAssertFalse(JITSupport.isDebugged(csFlags: 0))
     }
 
-    // MARK: ptrace request numbers
-
-    func testPtraceRequestsMatchTheHeaders() {
-        // sys/ptrace.h: PT_TRACE_ME 0, PT_DETACH 11, PT_ATTACHEXC 14. These are passed straight to
-        // ptrace(), so a wrong value fails on device with EINVAL instead of at compile time.
-        XCTAssertEqual(JITSupport.ptTraceMe, 0)
-        XCTAssertEqual(JITSupport.ptDetach, 11)
-        XCTAssertEqual(JITSupport.ptAttachEXC, 14)
-    }
-
     // MARK: Process matching
 
-    func testExactNameMatches() {
+    func testExactNameMatchesCaseInsensitively() {
         let candidates = [
+            JITSupport.ProcessCandidate(pid: 1, name: "launchd"),
             JITSupport.ProcessCandidate(pid: 100, name: "SpringBoard"),
             JITSupport.ProcessCandidate(pid: 200, name: "LiveContainer")
         ]
 
         XCTAssertEqual(JITSupport.matchProcess(name: "LiveContainer", pid: nil, candidates: candidates)?.pid, 200)
-        // Case-insensitive: the request carries the executable name, which can differ in case.
         XCTAssertEqual(JITSupport.matchProcess(name: "livecontainer", pid: nil, candidates: candidates)?.pid, 200)
     }
 
-    func testTruncatedProcessNameMatches() {
-        // `p_comm` holds 15 characters plus the terminator, so a longer executable name arrives
-        // truncated. Without this rule, "Enable JIT" would answer "process not found" for a running
-        // app — the kind of dead end this round is removing.
-        let longName = "DeltaEmulatorExtended"          // 21 characters
+    func testTruncatedProcessNameMatches15CharKernelComm() {
+        let longName = "DeltaEmulatorExtended" // 21 characters
         let truncated = String(longName.prefix(JITSupport.processNameLimit))
-        let candidates = [JITSupport.ProcessCandidate(pid: 42, name: truncated)]
+        XCTAssertEqual(truncated.count, 15)
+        let candidates = [
+            JITSupport.ProcessCandidate(pid: 41, name: "DeltaEmulatorEx_other"),
+            JITSupport.ProcessCandidate(pid: 42, name: truncated)
+        ]
 
         XCTAssertEqual(JITSupport.matchProcess(name: longName, pid: nil, candidates: candidates)?.pid, 42)
     }
 
     func testShortNameNeverMatchesByPrefix() {
-        // "Delta" must not match "DeltaEmulator" just because one is a prefix of the other: that
-        // would hand JIT to a process the user did not ask for.
-        let candidates = [JITSupport.ProcessCandidate(pid: 7, name: "DeltaEmulator")]
+        let candidates = [
+            JITSupport.ProcessCandidate(pid: 7, name: "DeltaEmulator"),
+            JITSupport.ProcessCandidate(pid: 8, name: "DolphiniOS")
+        ]
         XCTAssertNil(JITSupport.matchProcess(name: "Delta", pid: nil, candidates: candidates))
+        XCTAssertNil(JITSupport.matchProcess(name: "Dolphin", pid: nil, candidates: candidates))
     }
 
-    func testExplicitPIDWins() {
+    func testExplicitPositivePIDWinsOverNameMismatch() {
         let candidates = [
             JITSupport.ProcessCandidate(pid: 10, name: "LiveContainer"),
-            JITSupport.ProcessCandidate(pid: 11, name: "LiveContainer")
+            JITSupport.ProcessCandidate(pid: 11, name: "LiveContainer"),
+            JITSupport.ProcessCandidate(pid: 12, name: "Helper")
         ]
 
         XCTAssertEqual(JITSupport.matchProcess(name: "LiveContainer", pid: 11, candidates: candidates)?.pid, 11)
+        XCTAssertEqual(JITSupport.matchProcess(name: "WrongName", pid: 12, candidates: candidates)?.pid, 12)
+        // Non-positive PID falls back to name match
+        XCTAssertEqual(JITSupport.matchProcess(name: "LiveContainer", pid: 0, candidates: candidates)?.pid, 10)
+        XCTAssertEqual(JITSupport.matchProcess(name: "LiveContainer", pid: -1, candidates: candidates)?.pid, 10)
     }
 
     func testUnknownProcessMatchesNothing() {
@@ -84,77 +77,222 @@ final class JITSupportTests: XCTestCase {
         XCTAssertNil(JITSupport.matchProcess(name: "", pid: nil, candidates: candidates))
     }
 
-    // MARK: Capability decisions
+    // MARK: Transport & DDI Strategy Matrix
 
-    func testTrollStoreBuildPrefersTheServerAttach() {
-        // task_for_pid-allow is the key the server needs; with it, the server does the work.
-        let capability = JITCapability(isTrollStoreInstalled: true,
+    func testTransportStrategySelectsCorrectProtocolAcrossAllIOSLines() {
+        let expected: [(Int, Int, JITTransportStrategy)] = [
+            (14, 4, .lockdownTCP),
+            (15, 8, .lockdownTCP),
+            (16, 0, .lockdownTCP),
+            (16, 7, .lockdownTCP),
+            (17, 0, .coreDeviceProxy),
+            (17, 2, .coreDeviceProxy),
+            (17, 3, .coreDeviceProxy),
+            (17, 4, .remotePairing),
+            (18, 4, .remotePairing),
+            (26, 0, .remotePairing),
+            (26, 3, .remotePairing),
+            (26, 4, .remotePairing),
+            (27, 0, .remotePairing)
+        ]
+
+        for (major, minor, expectedStrategy) in expected {
+            XCTAssertEqual(
+                JITTransportStrategy.forOSVersion(major: major, minor: minor),
+                expectedStrategy,
+                "Unexpected transport strategy for iOS \(major).\(minor)"
+            )
+        }
+    }
+
+    func testDDIStrategySelectsLegacyPersonalizedAndCryptex() {
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 15, minor: 8), .legacy(major: 15, minor: 8))
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 16, minor: 7), .legacy(major: 16, minor: 7))
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 17, minor: 0), .personalized)
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 18, minor: 6), .personalized)
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 26, minor: 3), .personalized)
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 26, minor: 4), .cryptex)
+        XCTAssertEqual(JITDDIStrategy.forOSVersion(major: 27, minor: 0), .cryptex)
+    }
+
+    // MARK: Capability Decisions
+
+    func testIOS16WithLockdownPairingAndLoopbackIsReady() {
+        let capability = JITCapability(osMajorVersion: 16,
+                                       osMinorVersion: 7,
+                                       hasLockdownPairing: true,
+                                       hasRPPairing: false,
+                                       hasReachableEndpoint: true,
                                        hasGetTaskAllow: true,
-                                       isSandboxed: false,
-                                       isDebugged: false,
-                                       hasTaskForPidAllow: true)
-        XCTAssertEqual(capability.preferredBackend, .serverAttach)
-        XCTAssertEqual(capability.availableBackends, [.serverAttach, .selfAttach])
+                                       isSandboxed: false)
         XCTAssertTrue(capability.isJITAvailable)
+        XCTAssertEqual(capability.preferredBackend, .lockdownDebugServer)
+        XCTAssertEqual(capability.availableBackends, [.lockdownDebugServer, .selfDetachedHelper])
+        XCTAssertNil(JITSupport.unavailableReason(capability: capability))
+        XCTAssertTrue(JITSupport.statusLine(capability: capability).contains("Lockdown debugserver"))
     }
 
-    func testSandboxedBuildWithoutTaskPortUsesOnlySelfAttach() {
-        let capability = JITCapability(isTrollStoreInstalled: true,
-                                       hasGetTaskAllow: true,
-                                       isSandboxed: false,
-                                       hasTaskForPidAllow: false)
-        XCTAssertEqual(capability.availableBackends, [.selfAttach])
+    func testIOS17Point2UsesCoreDeviceProxyWithLockdownPairing() {
+        let missing = JITCapability(osMajorVersion: 17,
+                                    osMinorVersion: 2,
+                                    hasLockdownPairing: false,
+                                    hasRPPairing: true, // Wrong pairing kind for CoreDeviceProxy
+                                    hasReachableEndpoint: true,
+                                    isSandboxed: true)
+        XCTAssertFalse(missing.isJITAvailable)
+        XCTAssertEqual(missing.preferredBackend, .unavailable)
+        XCTAssertTrue(JITSupport.unavailableReason(capability: missing)?.contains("Lockdown pairing") == true)
+
+        let ready = JITCapability(osMajorVersion: 17,
+                                  osMinorVersion: 2,
+                                  hasLockdownPairing: true,
+                                  hasRPPairing: false,
+                                  hasReachableEndpoint: true,
+                                  isSandboxed: true)
+        XCTAssertTrue(ready.isJITAvailable)
+        XCTAssertEqual(ready.preferredBackend, .coreDeviceProxy)
+        // Sandboxed sideload build cannot posix_spawn selfDetachedHelper
+        XCTAssertEqual(ready.availableBackends, [.coreDeviceProxy])
     }
 
-    func testBuildWithoutTaskForPidAllowCannotAttach() {
-        // This is exactly what build 89 was: get-task-allow present, no task_for_pid-allow, so the
-        // server path was taken and rejected. The reason must name the missing key.
-        let capability = JITCapability(isTrollStoreInstalled: true,
-                                       hasGetTaskAllow: true,
-                                       isSandboxed: true,
-                                       isDebugged: false,
-                                       hasTaskForPidAllow: false)
-        XCTAssertEqual(capability.availableBackends, [.unavailable])
-        XCTAssertFalse(capability.isJITAvailable)
+    func testIOS18And26RequireRPPairingAndReachableEndpoint() {
+        let missingRPPairing = JITCapability(osMajorVersion: 18,
+                                             osMinorVersion: 2,
+                                             hasLockdownPairing: true,
+                                             hasRPPairing: false,
+                                             hasReachableEndpoint: true)
+        XCTAssertFalse(missingRPPairing.isJITAvailable)
+        XCTAssertEqual(missingRPPairing.preferredBackend, .unavailable)
+        XCTAssertTrue(JITSupport.unavailableReason(capability: missingRPPairing)?.contains("RPPairing") == true)
 
-        let reason = JITSupport.unavailableReason(capability: capability)
-        XCTAssertNotNil(reason)
-        XCTAssertTrue(reason!.contains("task_for_pid-allow"))
-    }
+        let missingVPN = JITCapability(osMajorVersion: 26,
+                                       osMinorVersion: 4,
+                                       hasLockdownPairing: false,
+                                       hasRPPairing: true,
+                                       hasReachableEndpoint: false)
+        XCTAssertFalse(missingVPN.isJITAvailable)
+        XCTAssertTrue(JITSupport.unavailableReason(capability: missingVPN)?.contains("LocalDevVPN") == true)
+        XCTAssertTrue(JITSupport.statusLine(capability: missingVPN).contains("LocalDevVPN"))
 
-    func testDegenerateCapabilityHasNoBackend() {
-        // No get-task-allow and no task port: nothing on the device can help this build.
-        let capability = JITCapability()
-        XCTAssertFalse(capability.isJITAvailable)
-        XCTAssertEqual(capability.preferredBackend, .unavailable)
+        let withRPPairing = JITCapability(osMajorVersion: 26,
+                                          osMinorVersion: 4,
+                                          hasLockdownPairing: false,
+                                          hasRPPairing: true,
+                                          hasReachableEndpoint: true,
+                                          isSandboxed: false)
+        XCTAssertTrue(withRPPairing.isJITAvailable)
+        XCTAssertEqual(withRPPairing.preferredBackend, .remotePairingTunnel)
+        XCTAssertEqual(withRPPairing.availableBackends, [.remotePairingTunnel, .selfDetachedHelper])
     }
 
     func testDebuggedProcessReportsEnabled() {
-        let capability = JITCapability(hasGetTaskAllow: true,
-                                       isSandboxed: false,
-                                       isDebugged: true,
-                                       hasTaskForPidAllow: true)
+        let capability = JITCapability(osMajorVersion: 17,
+                                       osMinorVersion: 5,
+                                       hasRPPairing: true,
+                                       hasReachableEndpoint: true,
+                                       isDebugged: true)
         XCTAssertTrue(JITSupport.statusLine(capability: capability).contains("CS_DEBUGGED"))
         XCTAssertNil(JITSupport.unavailableReason(capability: capability))
     }
 
-    func testRequirementsMentionDeveloperModeAndTheEntitlement() {
-        // Both are required on iOS 16 and neither is something the app can fix by itself, so the
-        // screen has to state them instead of pretending the attach will work.
-        let text = JITSupport.attachRequirements.joined(separator: " ")
-        XCTAssertTrue(text.contains("Developer Mode"))
-        XCTAssertTrue(text.contains("task_for_pid-allow"))
-        XCTAssertTrue(text.contains("get-task-allow"))
+    func testRequirementsCoverEveryOSFamily() {
+        let text16 = JITSupport.attachRequirements(forOSMajor: 16, minor: 7).joined(separator: " ")
+        XCTAssertTrue(text16.contains("Developer Mode"))
+        XCTAssertTrue(text16.contains("Lockdown pairing"))
+        XCTAssertTrue(text16.contains("get-task-allow"))
+
+        let text17_1 = JITSupport.attachRequirements(forOSMajor: 17, minor: 1).joined(separator: " ")
+        XCTAssertTrue(text17_1.contains("CoreDeviceProxy"))
+
+        let text26 = JITSupport.attachRequirements(forOSMajor: 26, minor: 4).joined(separator: " ")
+        XCTAssertTrue(text26.contains("RPPairing"))
+        XCTAssertTrue(text26.contains("LocalDevVPN"))
+        XCTAssertTrue(text26.contains("brk #0xf00d"))
     }
 
-    // MARK: Failure reporting
+    // MARK: Self-JIT Detached Child Environment
 
-    func testReportStoreRemembersTheLastFailure() {
+    func testSelfJITChildEnvironmentRoundTripAndProbeGuard() {
+        let baseEnv: [String: String] = [
+            "PATH": "/usr/bin",
+            JITSupport.jitProbeMarker: "1"
+        ]
+        let config = JITSupport.SelfJITLaunchConfig(
+            targetPID: 4321,
+            pairingDirectoryPath: "/var/mobile/Containers/Data/Application/ABC/Library/Application Support/JIT/Pairing",
+            endpointHost: " 10.7.0.1 ",
+            endpointPort: 54321
+        )
+
+        let childEnv = JITSupport.makeSelfJITChildEnvironment(base: baseEnv, config: config)
+        XCTAssertEqual(childEnv[JITSupport.selfDebugProxyMarker], "1")
+        XCTAssertNil(childEnv[JITSupport.jitProbeMarker], "Child helper must strip probe marker to avoid sleeping forever")
+        XCTAssertEqual(childEnv["PATH"], "/usr/bin")
+
+        let parsed = JITSupport.parseSelfJITChildEnvironment(childEnv, fallbackPID: 999)
+        XCTAssertEqual(parsed, JITSupport.SelfJITLaunchConfig(
+            targetPID: 4321,
+            pairingDirectoryPath: config.pairingDirectoryPath,
+            endpointHost: "10.7.0.1",
+            endpointPort: 54321
+        ))
+
+        // Invalid PID falls back to getppid() equivalent
+        var badPidEnv = childEnv
+        badPidEnv[JITSupport.selfTargetPIDEnv] = "-10"
+        XCTAssertEqual(JITSupport.parseSelfJITChildEnvironment(badPidEnv, fallbackPID: 999)?.targetPID, 999)
+
+        // Blank endpoint host/port omitted cleanly
+        let cleanNoEndpoint = JITSupport.makeSelfJITChildEnvironment(
+            base: [JITSupport.selfEndpointHostEnv: "old", JITSupport.selfEndpointPortEnv: "123"],
+            config: JITSupport.SelfJITLaunchConfig(targetPID: 55, pairingDirectoryPath: "/tmp", endpointHost: "   ", endpointPort: 0)
+        )
+        XCTAssertNil(cleanNoEndpoint[JITSupport.selfEndpointHostEnv])
+        XCTAssertNil(cleanNoEndpoint[JITSupport.selfEndpointPortEnv])
+
+        // Main process without marker returns nil
+        XCTAssertNil(JITSupport.parseSelfJITChildEnvironment(baseEnv, fallbackPID: 1))
+    }
+
+    // MARK: Diagnosis Integration for Embedded Debugserver Errors
+
+    func testDiagnosisRulesClassifyJITFailuresAcrossDomains() {
+        for domain in ["AltServer.ServerError", "AltStore.ServerError", "AltServerErrorDomain", "SideStore.ServerError"] {
+            let input = FailureInput(domain: domain,
+                                     code: 11,
+                                     localizedDescription: "JIT attach failed.",
+                                     stage: .installation)
+            let resolution = DiagnosisRules.resolve(input)
+            XCTAssertEqual(resolution.ruleID, "altserver.jitNotAvailableInProcess")
+            XCTAssertTrue(resolution.rootCause.explanation.contains("debugserver"))
+            XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("LocalDevVPN") })
+            XCTAssertTrue(resolution.rootCause.remediation.contains { $0.localizedCaseInsensitiveContains("JIT-Less") })
+        }
+
+        let notRunning = DiagnosisRules.resolve(
+            FailureInput(domain: "AltServer.ServerError", code: 100, localizedDescription: "Not running", stage: .installation)
+        )
+        XCTAssertEqual(notRunning.ruleID, "altserver.appNotRunning")
+
+        let ddi = DiagnosisRules.resolve(
+            FailureInput(domain: "AltServer.ServerError", code: 101, localizedDescription: "DDI failed", stage: .environment)
+        )
+        XCTAssertEqual(ddi.ruleID, "altserver.developerDisk")
+    }
+
+    // MARK: Failure reporting & concurrency
+
+    func testReportStoreIsThreadSafeUnderConcurrentUpdates() {
         let store = JITAttachReportStore()
         XCTAssertNil(store.lastFailure)
 
-        store.record(failure: "ptrace failed with errno 1")
-        XCTAssertEqual(store.lastFailure, "ptrace failed with errno 1")
+        DispatchQueue.concurrentPerform(iterations: 100) { idx in
+            store.record(failure: idx.isMultiple(of: 2) ? "Failure \(idx)" : nil)
+            _ = store.lastFailure
+        }
+
+        store.record(failure: "No RPPairing file found")
+        XCTAssertEqual(store.lastFailure, "No RPPairing file found")
 
         store.record(failure: nil)
         XCTAssertNil(store.lastFailure)

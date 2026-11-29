@@ -61,11 +61,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             ForkDiagnosticsExport.mirrorToDocuments(recoveredSession: recoveredSession)
         }
 
-        // Round 15: the first thing that can happen. When this process was spawned by
-        // `JITController.enableJITThroughSelfAttach()`, it must call ptrace(PT_TRACE_ME) and exit
-        // before any UIKit code runs — the parent then holds CS_DEBUGGED and may map executable
-        // memory. Returns false for a normal launch.
-        if JITController.performSelfAttachIfNeeded()
+        // Early helper entrypoint: when spawned by `JITController` to enable JIT on AltStore
+        // itself via debugserver without self-attach deadlock, run the helper and exit before UIKit.
+        if JITController.performSelfJITHelperIfNeeded()
         {
             return false
         }

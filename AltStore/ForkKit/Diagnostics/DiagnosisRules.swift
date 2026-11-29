@@ -408,24 +408,18 @@ public enum DiagnosisRules {
                 stage: .environment
             ))
 
-        case 11: // unknownRequest — on device this is the "Enable JIT" request
-            // Round 18: the embedded server no longer rejects this request blindly. It runs
-            // `OnDeviceJITAttacher` (task_for_pid + ptrace(PT_ATTACHEXC)/PT_DETACH), and the
-            // failure detail — which syscall, which errno/kern_return — is attached to the report
-            // as `jit.*` evidence. So this rule is now only the fallback wording, and it says what
-            // to check rather than the old "use Settings → Enable JIT / TrollStore" dead end.
+        case 11: // unknownRequest — surfaced when debugserver JIT prerequisites or attach failed
             return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
                 id: "altserver.jitNotAvailableInProcess",
-                title: "The embedded AltServer could not attach to grant JIT",
-                explanation: "\"Enable JIT\" asks the embedded AltServer to attach to the app with ptrace; after a successful attach the kernel calls cs_allow_invalid() for the target, which sets CS_DEBUGGED — the flag that allows executable memory. That call is gated by AMFI: when AMFI's mac_proc_check_run_cs_invalid() says no, ptrace still returns 0 and nothing is marked. The `jit.*` fields say which rung ran: `jit.path` (attach, selfAttach, jailbreakBridge), `jit.attach`, `jit.attempts`, `jit.errno`/`jit.kernReturn`, `jit.csopsAfter` versus `jit.tracerCsops`, and `jit.jailbreak`. Round 21 adds the half that actually decides it: `jit.target.amfi` (`allows`/`refuses`) with `jit.target.getTaskAllow`, `jit.target.runInvalidAllow` and `jit.target.runUnsignedCode` read from the target's own embedded signature, plus `jit.selftest.*` when Settings → Enable JIT → Test JIT mechanism has been run.",
+                title: "The embedded AltServer could not grant JIT via debugserver",
+                explanation: "\"Enable JIT\" drives Apple's platform debugserver / DebugProxy through the embedded AltServer (via IDevice: Lockdown TCP on iOS 14–16, CoreDeviceProxy on iOS 17.0–17.3, or RemotePairing on iOS 17.4–26+). Check `jit.reason`, `jit.transport`, `jit.endpoint`, and `jit.target.amfi` to see whether pairing, endpoint reachability, Developer Disk Image mounting, or the target app's get-task-allow entitlement failed.",
                 remediation: [
-                    "The app must be running when you tap Enable JIT: the server attaches to a live process. Open it, switch back, and retry.",
-                    "The app must have get-task-allow. Every app TrollStore installs has it; an app installed with an Apple ID never does, and no on-device path can grant it JIT.",
-                    "AltStore itself must be the TrollStore build (it needs task_for_pid-allow + platform-application). Check Settings → Enable JIT: both rows must say Present.",
-                    "iOS 16 also needs Developer Mode: Settings → Privacy & Security → Developer Mode → on, then restart.",
-                    "If `jit.reason` says amfiRefusedInvalidCode and `jit.target.amfi` says refuses, the attach worked and AMFI refused to mark the app: its signature carries none of get-task-allow, run-invalid-allow or run-unsigned-code. AMFI reads the target's signature, not ours, so no attach from any app can fix that build of it — reinstall it through TrollStore, or use that app's JIT-less mode.",
-                    "To tell an app problem from a system problem, run Settings → Enable JIT → Test JIT mechanism: it attaches to a throwaway copy of AltStore, whose signature is known good. `jit.selftest.debugged: true` means the mechanism works here and a failing app is refusing because of its own signature; `false` means this firmware refuses the debugger policy itself, and only a jailbreak or Apple's debugger can change that.",
-                    "For LiveContainer specifically, a JIT-Less setup is more reliable anyway: Settings → Export Signing Certificate, import it in LiveContainer, then LiveContainer → Settings → JIT-Less Mode Diagnose → Test."
+                    "Make sure a pairing file is saved in Settings → Enable JIT (Pair This Device on iOS 17.4+, or Import Pairing File for .mobiledevicepairing / RPPairing).",
+                    "Ensure the local tunnel/endpoint is reachable: connect LocalDevVPN / StosVPN (10.7.0.1) on iOS 17.4+, or verify loopback/Wi-Fi on iOS 14–17.3.",
+                    "Confirm Developer Mode is enabled on iOS 16+: Settings → Privacy & Security → Developer Mode → On.",
+                    "Confirm the target app is running and carries get-task-allow (TrollStore installs and developer-signed apps include it).",
+                    "On iOS 26+ TXM devices, enable TXM Breakpoint Mode in Settings → Enable JIT if the app expects brk #0xf00d page preparation.",
+                    "For LiveContainer specifically, JIT-Less mode is also available: Settings → Export Signing Certificate, import it in LiveContainer, then LiveContainer → Settings → JIT-Less Mode Diagnose → Test."
                 ],
                 severity: .warning,
                 stage: .installation

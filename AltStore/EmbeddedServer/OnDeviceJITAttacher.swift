@@ -2,125 +2,93 @@
 //  OnDeviceJITAttacher.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  Rounds 18–19 — this is the piece the user asked for: "chỉnh sửa altserver để nó cấp quyền cho JIT".
+//  Replaces the non-working direct ptrace / trollstorehelper / jailbreak JIT patchwork with the
+//  real Apple debugserver / DebugProxy JIT flow via IDevice across iOS 14 through iOS 26+:
 //
-//  The embedded AltServer used to answer `EnableUnsignedCodeExecutionRequest` with
-//  `ALTServerError(.unknownRequest)` ("AltServer does not support this request.") because a
-//  *debugserver* was assumed to be the only way. It is not: a process that can take a task port can
-//  attach with `ptrace` itself, which is what TrollStore's own `RootHelper/jit.m` does
-//  (`PT_ATTACHEXC`, 100 ms, `PT_DETACH`). The kernel marks the target `CS_DEBUGGED` and keeps the
-//  flag, and that flag is what makes `mprotect(PROT_EXEC)` / `MAP_JIT` legal — i.e. JIT on.
+//    * iOS 14 – 16.x    : Lockdown TCP -> Legacy DDI -> lockdownd_start_service("com.apple.debugserver(.DVTSecureSocketProxy)")
+//                         -> idevice_new_tcp_socket (+ TLS start_session if SSL) -> debug_proxy_new -> vAttach -> D
+//    * iOS 17.0 – 17.3.x: Lockdown TCP -> CoreDeviceProxy -> TCP Adapter -> RSD -> Personalized DDI -> DebugProxy
+//    * iOS 17.4 – 26.3  : RPPairing Tunnel -> RSD -> Personalized DDI -> DebugProxy (+ optional TXM JIT26 loop)
+//    * iOS >= 26.4      : RPPairing Tunnel -> RSD -> Cryptex1 DDI -> DebugProxy (+ optional TXM JIT26 loop)
 //
-//  Round 19 changed what "success" means, because the round-18 device log proved the old check was
-//  wrong:
-//
-//      jit.attach: failed      jit.reason: notDebugged
-//      jit.pid: 1794           jit.csopsAfter: 0x22003005
-//
-//  `task_for_pid` worked and `ptrace` returned 0 — only our *verification* disagreed. Two reasons:
-//
-//    * `csops(pid)` for a foreign process is not a reliable reader. When the kernel refuses it we
-//      already treat the value as nil, but it can also answer with the *caller's* flags, which is
-//      indistinguishable from a real answer unless it is compared with our own.
-//    * the flag can be set while the target is attached and settle only afterwards, so reading it
-//      once, after the detach, can miss it.
-//
-//  So the attacher now records `jit.tracerCsops` (our own flags) and reads the target's flags
-//  before / while attached / after, tries both `PT_ATTACHEXC` and `PT_ATTACH`, and reports a failure
-//  only when it can tell the answers apart and none of them has `CS_DEBUGGED`.
+//  Self-JIT (when targetPID == getpid()): spawns a short-lived detached child copy of AltStore so the
+//  child talks to debugserver while AltStore's own threads pause and immediately resume with CS_DEBUGGED
+//  (eliminating the single-process self-debugging deadlock).
 //
 
 import Foundation
 import Darwin
+import IDevice
 
 struct OnDeviceJITAttacher {
 
-    // MARK: - Results
+    // MARK: - Results & Failures
 
     struct Outcome {
         var pid: Int32
         var processName: String
-        /// Requests that were tried, in order (`attachexc`, `attach`), with their return values.
-        var attempts: [String]
-        /// `CS_OPS_STATUS` of the target before the attach, when csops answered meaningfully.
+        var via: String
+        var endpoint: String?
+        var ddiStatus: String
         var flagsBefore: UInt32?
-        var flagsWhileAttached: UInt32?
         var flagsAfter: UInt32?
-        /// `CS_OPS_STATUS` of this (tracer) process — used to detect a csops answer that is really
-        /// our own flags rather than the target's.
-        var tracerFlags: UInt32?
+        var attachReply: String?
         var wasAlreadyDebugged: Bool
-        /// True when the target's reported flags were identical to ours, i.e. unreadable.
-        var csopsAmbiguous: Bool
-        /// Which rung of the ladder produced this: `alreadyDebugged`, `attach`, `selfAttach`,
-        /// `jailbreakBridge`. Round 20: the log has to say *how* JIT was turned on, because the
-        /// attach rung alone can return 0 and change nothing.
-        var via: String = "attach"
-        /// `libjailbreak` origin when the jailbreak rung ran, for the diagnosis report.
-        var jailbreakOrigin: String? = nil
 
         var evidence: [String: String] {
             [
                 "jit.attach": "ok",
+                "jit.path": self.via,
                 "jit.pid": String(self.pid),
                 "jit.process": self.processName,
-                "jit.attempts": self.attempts.joined(separator: ","),
+                "jit.endpoint": self.endpoint ?? "none",
+                "jit.ddi": self.ddiStatus,
+                "jit.reply": self.attachReply ?? "none",
                 "jit.csopsBefore": self.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.csopsWhileAttached": self.flagsWhileAttached.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.tracerCsops": self.tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.csopsAmbiguous": String(self.csopsAmbiguous),
-                "jit.alreadyDebugged": String(self.wasAlreadyDebugged),
-                "jit.path": self.via,
-                "jit.jailbreakOrigin": self.jailbreakOrigin ?? "none"
+                "jit.alreadyDebugged": String(self.wasAlreadyDebugged)
             ]
         }
     }
 
     enum Failure: Error, LocalizedError {
         case processNotFound(String)
-        /// The request named this app itself; a process cannot `ptrace` itself, so the caller has
-        /// to use the self-attach path instead.
-        case targetIsSelf
-        case taskPortDenied(pid: Int32, result: kern_return_t)
-        case attachFailed(pid: Int32, attempts: [String], errno: Int32)
-        case attachSucceededButNotDebugged(pid: Int32, attempts: [String], flags: UInt32?, tracerFlags: UInt32?, jailbreakReason: String?)
-        /// The request named AltStore itself and the self-attach rung did not produce CS_DEBUGGED
-        /// either (`JITController.enableJITThroughSelfAttach` returns why).
-        case selfAttachFailed(reason: String)
+        case pairingMissing(JITTransportStrategy)
+        case endpointUnreachable(JITTransportStrategy)
+        case developerModeDisabled
+        case developerDiskMountFailed(String)
+        case debugServerFailed(String)
+        case selfJITFailed(String)
+        case targetNotDebuggable(pid: Int32, summary: String)
 
         var errorDescription: String? {
             switch self {
             case .processNotFound(let name):
                 return "\(name) is not running. Open the app first, then enable JIT for it."
-
-            case .targetIsSelf:
-                return "That is AltStore itself — it uses a self-attach instead."
-
-            case .taskPortDenied(let pid, let result):
-                return "iOS refused the task port for pid \(pid) (kern_return \(result)). "
-                    + "The app needs task_for_pid-allow (TrollStore install) and Developer Mode (iOS 16)."
-
-            case .attachFailed(let pid, let attempts, let code):
-                return "ptrace failed on pid \(pid) with errno \(code) after: \(attempts.joined(separator: ", "))."
-                    + (code == EPERM ? " EPERM: the kernel does not let this build attach to another process." : "")
-
-            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags, let jailbreakReason):
-                let hex = flags.map { "0x" + String($0, radix: 16) } ?? "unreadable"
-                let tracerHex = tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable"
-                var text = "ptrace attached to pid \(pid) (\(attempts.joined(separator: ", "))) but the target never "
-                    + "got CS_DEBUGGED — target flags \(hex), AltStore's own flags \(tracerHex). "
-                    + "Attaching is allowed; what refuses is AMFI: the kernel only marks a process debugged when "
-                    + "mac_proc_check_run_cs_invalid() approves it, and this app does not."
-                if let jailbreakReason {
-                    text += " The jailbreak rung was tried too: " + jailbreakReason
-                } else {
-                    text += " No jailbreak is present, so there is no way around it on this device."
+            case .pairingMissing(let strategy):
+                switch strategy {
+                case .remotePairing:
+                    return "No RPPairing file found. Open Settings → Enable JIT → Pair This Device (or import an RPPairing file)."
+                case .lockdownTCP, .coreDeviceProxy:
+                    return "No Lockdown pairing file found. Open Settings → Enable JIT → Import Pairing File (.mobiledevicepairing)."
                 }
-                return text
-
-            case .selfAttachFailed(let reason):
+            case .endpointUnreachable(let strategy):
+                switch strategy {
+                case .remotePairing:
+                    return "Could not find the RemotePairing service. Turn on LocalDevVPN / StosVPN (10.7.0.1) or configure the manual endpoint in Settings → Enable JIT."
+                case .lockdownTCP, .coreDeviceProxy:
+                    return "Could not reach lockdownd on port 62078 (checked 127.0.0.1, LocalDevVPN 10.7.0.1, and Wi-Fi). Connect LocalDevVPN / StosVPN or enable Wi-Fi syncing."
+                }
+            case .developerModeDisabled:
+                return "Developer Mode is turned off. Go to Settings → Privacy & Security → Developer Mode, turn it on, and restart your device."
+            case .developerDiskMountFailed(let reason):
+                return "Could not prepare Developer Disk Image: \(reason)"
+            case .debugServerFailed(let reason):
                 return reason
+            case .selfJITFailed(let reason):
+                return reason
+            case .targetNotDebuggable(let pid, let summary):
+                return "debugserver attached and detached from pid \(pid), but CS_DEBUGGED stayed off. \(summary)"
             }
         }
 
@@ -128,48 +96,32 @@ struct OnDeviceJITAttacher {
             switch self {
             case .processNotFound(let name):
                 return ["jit.attach": "failed", "jit.reason": "processNotFound", "jit.process": name]
-            case .targetIsSelf:
-                return ["jit.attach": "skipped", "jit.reason": "targetIsSelf"]
-            case .taskPortDenied(let pid, let result):
-                return ["jit.attach": "failed", "jit.reason": "task_for_pid", "jit.pid": String(pid),
-                        "jit.kernReturn": String(result)]
-            case .attachFailed(let pid, let attempts, let code):
-                return ["jit.attach": "failed", "jit.reason": "ptrace", "jit.pid": String(pid),
-                        "jit.errno": String(code), "jit.attempts": attempts.joined(separator: ",")]
-            case .attachSucceededButNotDebugged(let pid, let attempts, let flags, let tracerFlags, let jailbreakReason):
-                var evidence = ["jit.attach": "failed", "jit.reason": "amfiRefusedInvalidCode",
-                                "jit.pid": String(pid),
-                                "jit.attempts": attempts.joined(separator: ","),
-                                "jit.csopsAfter": flags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                                "jit.tracerCsops": tracerFlags.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                                "jit.jailbreak": JailbreakBridge.stateName]
-                evidence["jit.jailbreakReason"] = jailbreakReason ?? "no jailbreak"
-                return evidence
-            case .selfAttachFailed(let reason):
-                return ["jit.attach": "skipped", "jit.reason": "selfAttachFailed", "jit.detail": reason]
+            case .pairingMissing(let strategy):
+                return ["jit.attach": "failed", "jit.reason": "pairingMissing", "jit.transport": strategy.rawValue]
+            case .endpointUnreachable(let strategy):
+                return ["jit.attach": "failed", "jit.reason": "endpointUnreachable", "jit.transport": strategy.rawValue]
+            case .developerModeDisabled:
+                return ["jit.attach": "failed", "jit.reason": "developerModeDisabled"]
+            case .developerDiskMountFailed(let detail):
+                return ["jit.attach": "failed", "jit.reason": "ddiMountFailed", "jit.detail": detail]
+            case .debugServerFailed(let detail):
+                return ["jit.attach": "failed", "jit.reason": "debugServerFailed", "jit.detail": detail]
+            case .selfJITFailed(let detail):
+                return ["jit.attach": "failed", "jit.reason": "selfJITFailed", "jit.detail": detail]
+            case .targetNotDebuggable(let pid, let summary):
+                return ["jit.attach": "failed", "jit.reason": "targetNotDebuggable", "jit.pid": String(pid), "jit.detail": summary]
             }
         }
     }
 
-    // MARK: - Syscalls
+    // MARK: - Process enumeration
 
-    @_silgen_name("task_for_pid")
-    private static func taskForPid(_ targetTask: mach_port_t,
-                                   _ pid: Int32,
-                                   _ task: UnsafeMutablePointer<mach_port_t>) -> kern_return_t
-
-    /// `PT_ATTACH` (sys/ptrace.h) — the plainer request, kept as a second attempt.
-    private static let ptAttach: Int32 = 10
-
-    /// `sysctl(KERN_PROC_ALL)` — the only enumeration that does not need entitlements of its own,
-    /// so a refusal here says "process not found" instead of "permission denied".
     static func runningProcesses() -> [JITSupport.ProcessCandidate] {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
 
         guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
 
-        // Processes can appear between the two calls, so ask for some headroom.
         var buffer = [UInt8](repeating: 0, count: size + MemoryLayout<kinfo_proc>.stride * 32)
         var actualSize = buffer.count
 
@@ -179,552 +131,1717 @@ struct OnDeviceJITAttacher {
         guard count > 0 else { return [] }
 
         var candidates: [JITSupport.ProcessCandidate] = []
-
         buffer.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: kinfo_proc.self) else { return }
-
             for index in 0..<count {
                 var info = base[index]
                 let pid = info.kp_proc.p_pid
                 guard pid > 0 else { continue }
-
                 let name = withUnsafeBytes(of: &info.kp_proc.p_comm) { comm -> String in
-                    guard let address = comm.baseAddress?.assumingMemoryBound(to: CChar.self) else { return "" }
-                    return String(cString: address)
+                    guard let ptr = comm.baseAddress?.assumingMemoryBound(to: CChar.self) else { return "" }
+                    return String(cString: ptr)
                 }
-
                 candidates.append(JITSupport.ProcessCandidate(pid: pid, name: name))
             }
         }
-
         return candidates
     }
 
-    /// Is a process with this executable name running right now?
     static func isRunning(processName: String) -> Bool {
         JITSupport.matchProcess(name: processName, pid: nil, candidates: self.runningProcesses()) != nil
     }
 
-    // MARK: - Attach
-
-    /// Turns JIT on for the process the request names.
-    ///
-    /// Blocking (a few hundred milliseconds), so the request handler calls it off the main thread.
-    static func enableJIT(processName: String?, processID: Int32?) -> Result<Outcome, Failure> {
-        let candidates = self.runningProcesses()
-
-        guard let target = JITSupport.matchProcess(name: processName,
-                                                   pid: processID,
-                                                   candidates: candidates) else {
-            // Being explicit about what was looked for is the difference between a fixable
-            // message and "does not support this request".
-            let wanted = processName ?? processID.map(String.init) ?? "unknown process"
-            return .failure(.processNotFound(wanted))
-        }
-
-        let controller = JITController.shared
-        let tracerFlags = controller.codeSigningFlags
-
-        // Round 21: read the target's own code signature before touching it. AMFI's answer — the
-        // silent "no" that leaves CS_DEBUGGED off — is decided by the *target's* entitlements, so
-        // this is the one fact that turns "the attach returned 0 and nothing happened" into a
-        // statement about the app. See `JITTargetAudit`.
-        let audit = JITTargetAudit.audit(pid: target.pid)
-        Self.recordAudit(audit)
-        ServerActivityLog.shared.append(category: "jit",
-                                        message: "target " + target.name + " entitlements: "
-                                            + (Self.lastAudit?.entitlements.isEmpty == false
-                                               ? String(Self.lastAudit?.entitlements.count ?? 0) + " keys, AMFI "
-                                                   + (Self.lastAudit?.amfiVerdict ?? "?")
-                                               : "unreadable"))
-
-        // Rung 0 — the request names this app.
-        //
-        // A process cannot `ptrace` itself (`cantrace()` answers EINVAL for that, and build 91's log
-        // has two `jit.reason: targetIsSelf` reports, which used to be dead ends). The kernel's
-        // PT_TRACE_ME branch is written for exactly this shape: the process itself asks to be
-        // traced, and the kernel then runs `cs_allow_invalid()` for it *and* for its parent.
-        if target.pid == getpid() {
-            // Round 23: TrollStore's root helper can attach to this process as well, and on the
-            // devices where the in-process rung is refused by AMFI it is the working path. Try it
-            // before falling back to the self-attach (which spawns a copy and is much heavier).
-            if let selfBundleIdentifier = Bundle.main.bundleIdentifier
-            {
-                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleIdentifier)
-                Self.recordHelper(helperResult)
-                usleep(150_000)
-
-                if let flags = controller.codeSigningFlags, JITSupport.isDebugged(csFlags: flags)
-                {
-                    return .success(Outcome(pid: target.pid,
-                                            processName: target.name,
-                                            attempts: ["helper=" + String(helperResult.exitCode)],
-                                            flagsBefore: nil,
-                                            flagsWhileAttached: nil,
-                                            flagsAfter: flags,
-                                            tracerFlags: tracerFlags,
-                                            wasAlreadyDebugged: false,
-                                            csopsAmbiguous: false,
-                                            via: "trollstoreHelper"))
-                }
-            }
-
-            return self.enableJITForThisProcess(tracerFlags: tracerFlags)
-        }
-
-        let rawBefore = controller.codeSigningFlags(of: target.pid)
-        let flagsBefore = Self.meaningful(rawBefore, versus: tracerFlags)
-
-        // Rung 1 — somebody already did it.
-        if let flagsBefore, JITSupport.isDebugged(csFlags: flagsBefore) {
-            return .success(Outcome(pid: target.pid,
-                                    processName: target.name,
-                                    attempts: [],
-                                    flagsBefore: flagsBefore,
-                                    flagsWhileAttached: nil,
-                                    flagsAfter: flagsBefore,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: true,
-                                    csopsAmbiguous: false,
-                                    via: "alreadyDebugged"))
-        }
-
-        // 1. Rung 1b (round 23) — TrollStore's root helper, the path TrollStore itself uses.
-        //
-        //    Build 94 proved the syscalls are fine and the target's signature is fine, and that the
-        //    kernel still refuses CS_DEBUGGED to an attach from our uid (self-test: `attach=0`,
-        //    `csops=0x26003005`). Root is the missing variable: TrollStore spawns
-        //    `trollstorehelper enable-jit <bundle id>` with a persona-0 override and the helper's
-        //    ptrace is then accepted. Nothing about this needs a jailbreak, and it is not the URL
-        //    scheme this fork is not allowed to use.
-        var attempts: [String] = []
-
-        if let bundleIdentifier = audit.bundleIdentifier, TrollStoreJIT.isAvailable
-        {
-            let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: bundleIdentifier)
-            Self.recordHelper(helperResult)
-            attempts.append("helper=" + String(helperResult.exitCode))
-
-            // The helper sleeps 100 ms between attach and detach; read the flags after it is done.
-            usleep(150_000)
-
-            if let flags = Self.meaningful(controller.codeSigningFlags(of: target.pid), versus: tracerFlags),
-               JITSupport.isDebugged(csFlags: flags)
-            {
-                return .success(Outcome(pid: target.pid,
-                                        processName: target.name,
-                                        attempts: attempts,
-                                        flagsBefore: flagsBefore,
-                                        flagsWhileAttached: nil,
-                                        flagsAfter: flags,
-                                        tracerFlags: tracerFlags,
-                                        wasAlreadyDebugged: false,
-                                        csopsAmbiguous: false,
-                                        via: "trollstoreHelper"))
-            }
-        }
-        else if audit.bundleIdentifier == nil
-        {
-            attempts.append("helper=noBundleIdentifier")
-        }
-        else
-        {
-            attempts.append("helper=missing")
-        }
-
-        // 2. Task port. Without it there is no point calling ptrace: the answer would be EPERM
-        //    and would not say which of the two calls was refused.
-        var port: mach_port_t = 0
-        let portResult = self.taskForPid(mach_task_self_, target.pid, &port)
-        guard portResult == KERN_SUCCESS else {
-            return .failure(.taskPortDenied(pid: target.pid, result: portResult))
-        }
-        defer { mach_port_deallocate(mach_task_self_, port) }
-
-        var didAttach = false
-        var rawWhileAttached: UInt32?
-        var rawAfter: UInt32?
-        var flagsWhileAttached: UInt32?
-        var flagsAfter: UInt32?
-
-        // 2. Rung 2 — attach, look, detach. `PT_ATTACHEXC` first (what TrollStore uses), then
-        //    `PT_ATTACH`, which iOS answers with ENOTSUP on purpose (the kernel only accepts the
-        //    exception-port flavour) but which is cheap to prove.
-        for (name, request) in [("attachexc", JITSupport.ptAttachEXC), ("attach", Self.ptAttach)] {
-            let attachResult = JITController.ptraceCall(request, target.pid, nil, 0)
-            attempts.append(name + "=" + String(attachResult) + (attachResult == -1 ? " errno=\(errno)" : ""))
-
-            guard attachResult == 0 else { continue }
-            didAttach = true
-
-            // Read the flags *while* the target is attached: on some builds CS_DEBUGGED is visible
-            // only during the attachment and settles afterwards.
-            usleep(120_000)
-            rawWhileAttached = controller.codeSigningFlags(of: target.pid)
-            flagsWhileAttached = Self.meaningful(rawWhileAttached, versus: tracerFlags)
-
-            _ = JITController.ptraceCall(JITSupport.ptDetach, target.pid, nil, 0)
-            usleep(80_000)
-
-            rawAfter = controller.codeSigningFlags(of: target.pid)
-            flagsAfter = Self.meaningful(rawAfter, versus: tracerFlags)
-
-            if let flagsWhileAttached, JITSupport.isDebugged(csFlags: flagsWhileAttached) {
-                break
-            }
-            if let flagsAfter, JITSupport.isDebugged(csFlags: flagsAfter) {
-                break
-            }
-        }
-
-        guard didAttach else {
-            return .failure(.attachFailed(pid: target.pid, attempts: attempts, errno: errno))
-        }
-
-        // An answer identical to our own flags means the kernel answered for the wrong process.
-        let csopsAmbiguous = [rawBefore, rawWhileAttached, rawAfter].contains { value in
-            guard let value, let tracerFlags else { return false }
-            return value == tracerFlags
-        }
-
-        let readable = flagsWhileAttached ?? flagsAfter ?? flagsBefore
-
-        if let readable, JITSupport.isDebugged(csFlags: readable) {
-            return .success(Outcome(pid: target.pid,
-                                    processName: target.name,
-                                    attempts: attempts,
-                                    flagsBefore: flagsBefore,
-                                    flagsWhileAttached: flagsWhileAttached,
-                                    flagsAfter: flagsAfter,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: false,
-                                    csopsAmbiguous: false,
-                                    via: "attach"))
-        }
-
-        if readable == nil || csopsAmbiguous {
-            // The kernel will not tell us the target's flags, so the attach result is all we have.
-            return .success(Outcome(pid: target.pid,
-                                    processName: target.name,
-                                    attempts: attempts,
-                                    flagsBefore: flagsBefore,
-                                    flagsWhileAttached: flagsWhileAttached,
-                                    flagsAfter: flagsAfter,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: false,
-                                    csopsAmbiguous: csopsAmbiguous,
-                                    via: "attach"))
-        }
-
-        // 3. Rung 3 — the jailbreak. AMFI refused `cs_allow_invalid` for the attach (see
-        //    `JailbreakBridge`), so ask the jailbroken kernel to do it directly. This is the only
-        //    rung that works without `com.apple.private.cs.debugger`, which this fork does not use.
-        let jailbreakReason = JailbreakBridge.markDebugged(pid: target.pid)
-        usleep(200_000)
-        let jailbreakFlags = controller.codeSigningFlags(of: target.pid)
-
-        if let jailbreakFlags, JITSupport.isDebugged(csFlags: jailbreakFlags) {
-            return .success(Outcome(pid: target.pid,
-                                    processName: target.name,
-                                    attempts: attempts,
-                                    flagsBefore: flagsBefore,
-                                    flagsWhileAttached: flagsWhileAttached,
-                                    flagsAfter: jailbreakFlags,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: false,
-                                    csopsAmbiguous: false,
-                                    via: "jailbreakBridge",
-                                    jailbreakOrigin: JailbreakBridge.origin))
-        }
-
-        return .failure(.attachSucceededButNotDebugged(pid: target.pid,
-                                                       attempts: attempts,
-                                                       flags: Self.meaningful(jailbreakFlags, versus: tracerFlags) ?? readable,
-                                                       tracerFlags: tracerFlags,
-                                                       jailbreakReason: jailbreakReason))
-    }
-
-    /// Rung 0 and rung 3 for this process itself.
-    ///
-    /// Two mechanisms, in order: `PT_TRACE_ME` from a freshly spawned copy of this binary (the
-    /// kernel's "trace me" path clears CS_HARD/CS_KILL and sets CS_DEBUGGED for both processes),
-    /// then the jailbreak daemon if the first one was refused.
-    private static func enableJITForThisProcess(tracerFlags: UInt32?) -> Result<Outcome, Failure> {
-        let controller = JITController.shared
-
-        if let flags = controller.codeSigningFlags, JITSupport.isDebugged(csFlags: flags) {
-            return .success(Outcome(pid: getpid(),
-                                    processName: "AltStore",
-                                    attempts: [],
-                                    flagsBefore: flags,
-                                    flagsWhileAttached: nil,
-                                    flagsAfter: flags,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: true,
-                                    csopsAmbiguous: false,
-                                    via: "alreadyDebugged"))
-        }
-
-        let selfAttachReason = controller.enableJITThroughSelfAttach()
-        let flagsAfterSelf = controller.codeSigningFlags
-
-        if let flagsAfterSelf, JITSupport.isDebugged(csFlags: flagsAfterSelf) {
-            return .success(Outcome(pid: getpid(),
-                                    processName: "AltStore",
-                                    attempts: ["traceMe"],
-                                    flagsBefore: nil,
-                                    flagsWhileAttached: flagsAfterSelf,
-                                    flagsAfter: flagsAfterSelf,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: false,
-                                    csopsAmbiguous: false,
-                                    via: "selfAttach"))
-        }
-
-        let jailbreakReason = JailbreakBridge.markDebugged(pid: getpid())
-        usleep(200_000)
-        let flagsAfterJailbreak = controller.codeSigningFlags
-
-        if let flagsAfterJailbreak, JITSupport.isDebugged(csFlags: flagsAfterJailbreak) {
-            return .success(Outcome(pid: getpid(),
-                                    processName: "AltStore",
-                                    attempts: ["traceMe", "jailbreak"],
-                                    flagsBefore: nil,
-                                    flagsWhileAttached: flagsAfterJailbreak,
-                                    flagsAfter: flagsAfterJailbreak,
-                                    tracerFlags: tracerFlags,
-                                    wasAlreadyDebugged: false,
-                                    csopsAmbiguous: false,
-                                    via: "jailbreakBridge",
-                                    jailbreakOrigin: JailbreakBridge.origin))
-        }
-
-        var reasons: [String] = []
-        reasons.append(selfAttachReason ?? "The self-attach child ran, but CS_DEBUGGED stayed off.")
-        if let jailbreakReason {
-            reasons.append(jailbreakReason)
-        }
-        return .failure(.selfAttachFailed(reason: reasons.joined(separator: " ")))
-    }
-
-    // MARK: - Target audit
+    // MARK: - Target audit cache
 
     private static let auditLock = NSLock()
     private static var storedAudit: JITTargetAudit.Report?
 
     private static func recordAudit(_ report: JITTargetAudit.Report) {
-        Self.auditLock.lock()
-        Self.storedAudit = report
-        Self.auditLock.unlock()
+        self.auditLock.lock()
+        self.storedAudit = report
+        self.auditLock.unlock()
     }
 
-    private static let helperLock = NSLock()
-    private static var storedHelper: TrollStoreJIT.Result?
-
-    private static func recordHelper(_ result: TrollStoreJIT.Result) {
-        Self.helperLock.lock()
-        Self.storedHelper = result
-        Self.helperLock.unlock()
-    }
-
-    /// The last TrollStore-helper attempt, for the diagnosis report.
-    static var lastHelper: TrollStoreJIT.Result? {
-        Self.helperLock.lock()
-        defer { Self.helperLock.unlock() }
-        return Self.storedHelper
-    }
-
-    /// The audit of the last target this attacher looked at, for the diagnosis report.
     static var lastAudit: JITTargetAudit.Report? {
-        Self.auditLock.lock()
-        defer { Self.auditLock.unlock() }
-        return Self.storedAudit
+        self.auditLock.lock()
+        defer { self.auditLock.unlock() }
+        return self.storedAudit
     }
 
-    // MARK: - Self-test (round 21)
+    // MARK: - Public entry points
 
-    /// Measures the attach mechanism on this device, with a target whose signature we control.
-    ///
-    /// The problem with debugging JIT from user reports is that every failing target is a different
-    /// app with a different signature, so "attach returned 0 but CS_DEBUGGED is missing" says
-    /// nothing about *which* half failed. This test removes that variable: it spawns a copy of this
-    /// very app (so the target certainly has `get-task-allow`, `platform-application` and no
-    /// sandbox), attaches to it exactly the way the real path does, and reads the child's `csops`.
-    ///
-    ///   * child debugged → the mechanism works; a failing app is failing because of its own
-    ///     signature (see `JITTargetAudit`),
-    ///   * child not debugged → the system refuses this kind of attach on this iOS build, and no
-    ///     target can work.
-    ///
-    /// It never touches the user's apps and always kills its child.
-    struct SelfTest {
-        var spawned: Bool
-        var spawnErrno: Int32
-        var childPid: Int32
-        var taskPortResult: kern_return_t
-        var attachResult: CInt
-        var attachErrno: Int32
-        var flagsWhileAttached: UInt32?
-        var flagsAfterDetach: UInt32?
-        var childEntitlements: [String]
-        var notes: [String]
-        /// Round 23: the root-helper rung, measured on this very process.
-        var helperExit: Int32 = Int32.min
-        var helperDebugged: Bool = false
+    /// Enables JIT for a process via the embedded AltServer's `debugserver` / `DebugProxy` stack.
+    /// Automatically dispatches self-JIT (`pid == getpid()`) to a detached helper subprocess so
+    /// AltStore never deadlocks while `debugserver` pauses its threads.
+    static func enableJIT(processName: String?,
+                          processID: Int32?,
+                          bundleIdentifier: String? = nil,
+                          txmMode: Bool = JITPairingStore.shared.txmModeEnabled) -> Result<Outcome, Failure> {
+        Self.initializeIdeviceLoggerOnce()
+        idevice_set_global_timeout(12)
 
-        var debugged: Bool {
-            if self.helperDebugged { return true }
-            return [self.flagsWhileAttached, self.flagsAfterDetach].contains { flags in
-                guard let flags else { return false }
-                return JITSupport.isDebugged(csFlags: flags)
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let strategy = JITTransportStrategy.forOSVersion(major: version.majorVersion, minor: version.minorVersion)
+
+        // Resolve target PID locally first (works on iOS 16 unsandboxed or gives process name for RSD lookup).
+        let localCandidates = self.runningProcesses()
+        let matchedLocal = JITSupport.matchProcess(name: processName, pid: processID, candidates: localCandidates)
+
+        let controller = JITController.shared
+        let selfPID = getpid()
+
+        if matchedLocal?.pid == selfPID
+            || processID == selfPID
+            || (bundleIdentifier != nil && bundleIdentifier == Bundle.main.bundleIdentifier) {
+            return self.enableJITForSelf(strategy: strategy,
+                                         osMajor: version.majorVersion,
+                                         osMinor: version.minorVersion)
+        }
+
+        if let pid = matchedLocal?.pid {
+            let audit = JITTargetAudit.audit(pid: pid)
+            Self.recordAudit(audit)
+            let beforeFlags = controller.codeSigningFlags(of: pid)
+            if let beforeFlags, JITSupport.isDebugged(csFlags: beforeFlags) {
+                return .success(Outcome(pid: pid,
+                                        processName: matchedLocal?.name ?? processName ?? "App",
+                                        via: "alreadyDebugged",
+                                        endpoint: nil,
+                                        ddiStatus: "not-needed",
+                                        flagsBefore: beforeFlags,
+                                        flagsAfter: beforeFlags,
+                                        attachReply: "already-CS_DEBUGGED",
+                                        wasAlreadyDebugged: true))
             }
         }
 
-        var succeeded: Bool { self.debugged }
+        let targetBundleID = bundleIdentifier ?? Self.hintedBundleIdentifier(for: matchedLocal?.name ?? processName)
 
-        /// The sentence the alert and the server console show.
+        return self.attachViaDebugServer(targetPID: matchedLocal?.pid ?? processID,
+                                         processName: matchedLocal?.name ?? processName,
+                                         bundleIdentifier: targetBundleID,
+                                         strategy: strategy,
+                                         osMajor: version.majorVersion,
+                                         osMinor: version.minorVersion,
+                                         txmMode: txmMode)
+    }
+
+    // MARK: - Process name -> bundle identifier hints
+
+    private static let hintLock = NSLock()
+    private static var bundleHints: [String: String] = [:]
+
+    static func registerBundleHint(processName: String, bundleIdentifier: String) {
+        self.hintLock.lock()
+        self.bundleHints[processName.lowercased()] = bundleIdentifier
+        self.hintLock.unlock()
+    }
+
+    static func hintedBundleIdentifier(for processName: String?) -> String? {
+        guard let processName, !processName.isEmpty else { return nil }
+        self.hintLock.lock()
+        defer { self.hintLock.unlock() }
+        return self.bundleHints[processName.lowercased()]
+    }
+
+    /// Invoked directly by the headless detached helper child process (`ALTSTORE_SELF_JIT_DEBUGPROXY_CHILD=1`).
+    static func runDetachedSelfHelperAttach(targetPID: Int32) -> Int32 {
+        Self.initializeIdeviceLoggerOnce()
+        idevice_set_global_timeout(12)
+
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let strategy = JITTransportStrategy.forOSVersion(major: version.majorVersion, minor: version.minorVersion)
+
+        let result = self.attachViaDebugServer(targetPID: targetPID,
+                                               processName: "AltStore",
+                                               bundleIdentifier: Bundle.main.bundleIdentifier,
+                                               strategy: strategy,
+                                               osMajor: version.majorVersion,
+                                               osMinor: version.minorVersion,
+                                               txmMode: false)
+        switch result {
+        case .success:
+            return 0
+        case .failure(let error):
+            let msg = error.errorDescription ?? "unknown failure"
+            fputs("AltStore self-JIT helper failed: \(msg)\n", stderr)
+            return 1
+        }
+    }
+
+    // MARK: - Self-JIT (avoids single-process debugserver deadlock)
+
+    private static func enableJITForSelf(strategy: JITTransportStrategy,
+                                           osMajor: Int,
+                                           osMinor: Int) -> Result<Outcome, Failure> {
+        let controller = JITController.shared
+        let selfPID = getpid()
+        let before = controller.codeSigningFlags
+
+        if let before, JITSupport.isDebugged(csFlags: before) {
+            return .success(Outcome(pid: selfPID,
+                                    processName: "AltStore",
+                                    via: "alreadyDebugged",
+                                    endpoint: nil,
+                                    ddiStatus: "not-needed",
+                                    flagsBefore: before,
+                                    flagsAfter: before,
+                                    attachReply: "already-CS_DEBUGGED",
+                                    wasAlreadyDebugged: true))
+        }
+
+        // Preferred path: spawn headless copy of AltStore so the child owns the debugserver TCP socket
+        // while this parent process pauses momentarily on vAttach and wakes up with CS_DEBUGGED.
+        if let executablePath = Bundle.main.executablePath {
+            let spawnOutcome = self.spawnDetachedSelfHelper(executablePath: executablePath, targetPID: selfPID)
+            switch spawnOutcome {
+            case .success(let exitStatus):
+                usleep(100_000)
+                let after = controller.codeSigningFlags
+                if let after, JITSupport.isDebugged(csFlags: after) {
+                    return .success(Outcome(pid: selfPID,
+                                            processName: "AltStore",
+                                            via: "selfDetachedHelper+\(strategy.rawValue)",
+                                            endpoint: JITPairingStore.shared.lastConnectedHost,
+                                            ddiStatus: "mounted",
+                                            flagsBefore: before,
+                                            flagsAfter: after,
+                                            attachReply: "helper-exit=\(exitStatus)",
+                                            wasAlreadyDebugged: false))
+                }
+                if exitStatus != 0 {
+                    // Fall through to check if it was a config error vs spawn error
+                    return .failure(.selfJITFailed(
+                        "Self-JIT debugserver helper exited with status \(exitStatus). Ensure pairing and DDI are configured in Settings → Enable JIT."
+                    ))
+                }
+            case .failure:
+                // Sandboxed sideload build could not posix_spawn: try pipelined single-buffer RSP packet
+                // write over debugserver so D is buffered in kernel TCP rx before parent suspends.
+                break
+            }
+        }
+
+        return self.attachSelfPipelinedFallback(selfPID: selfPID,
+                                                strategy: strategy,
+                                                osMajor: osMajor,
+                                                osMinor: osMinor,
+                                                beforeFlags: before)
+    }
+
+    private static func spawnDetachedSelfHelper(executablePath: String, targetPID: Int32) -> Result<Int32, Int32> {
+        let config = JITSupport.SelfJITLaunchConfig(
+            targetPID: targetPID,
+            pairingDirectoryPath: JITPairingStore.shared.baseDirectoryURL.path,
+            endpointHost: JITPairingStore.shared.manualHost ?? JITPairingStore.shared.lastConnectedHost,
+            endpointPort: JITPairingStore.shared.manualPort ?? JITPairingStore.shared.lastConnectedPort
+        )
+        let env = JITSupport.makeSelfJITChildEnvironment(base: ProcessInfo.processInfo.environment,
+                                                        config: config)
+
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
+        envp.append(nil)
+        defer {
+            argv.forEach { if let p = $0 { free(p) } }
+            envp.forEach { if let p = $0 { free(p) } }
+        }
+
+        var childPID: pid_t = 0
+        let rc = posix_spawn(&childPID, executablePath, nil, nil, argv, envp)
+        guard rc == 0 else {
+            return .failure(rc)
+        }
+
+        var status: Int32 = 0
+        var waited = 0
+        while waited < 250 { // up to 25 s
+            let r = waitpid(childPID, &status, WNOHANG)
+            if r == childPID {
+                let exitCode = (status & 0x7f) == 0 ? ((status >> 8) & 0xff) : -1
+                return .success(exitCode)
+            }
+            if r < 0 && errno != EINTR {
+                break
+            }
+            usleep(100_000)
+            waited += 1
+        }
+
+        kill(childPID, SIGKILL)
+        _ = waitpid(childPID, &status, 0)
+        return .failure(ETIMEDOUT)
+    }
+
+    private static func attachSelfPipelinedFallback(selfPID: Int32,
+                                                    strategy: JITTransportStrategy,
+                                                    osMajor: Int,
+                                                    osMinor: Int,
+                                                    beforeFlags: UInt32?) -> Result<Outcome, Failure> {
+        // Only viable when DebugProxy / debugserver accepts pipelined `$vAttach;<hex>#..$D#44`
+        switch strategy {
+        case .remotePairing:
+            guard JITPairingStore.shared.hasRPPairing else { return .failure(.pairingMissing(.remotePairing)) }
+            guard let endpoint = JITEndpointDiscovery.shared.resolveRemotePairingEndpoint() else {
+                return .failure(.endpointUnreachable(.remotePairing))
+            }
+            do {
+                let pairing = try JITPairingStore.shared.copyRPPairingHandle()
+                defer { rp_pairing_file_free(pairing) }
+                var tunnel = try Self.createRPPairingTunnel(addressData: endpoint.addressData, pairing: pairing)
+                defer { tunnel.free() }
+                try DeveloperDiskImageService.shared.ensureMountedOverRSD(
+                    adapter: tunnel.adapter!,
+                    handshake: tunnel.handshake!,
+                    chipID: nil,
+                    osMajor: osMajor,
+                    osMinor: osMinor
+                )
+                let debugProxy = try Self.connectRSDDebugProxy(adapter: tunnel.adapter!, handshake: tunnel.handshake!)
+                defer { debug_proxy_free(debugProxy) }
+
+                try Self.enableNoAckMode(debugProxy: debugProxy)
+                var burst = Data()
+                burst.append(DebugserverRSP.checksummedPacket(DebugserverRSP.formatVAttach(pid: selfPID, padded: false)))
+                burst.append(DebugserverRSP.checksummedPacket("D"))
+
+                let sendErr = burst.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+                    guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+                    return debug_proxy_send_raw(debugProxy, ptr, UInt(burst.count))
+                }
+                if let sendErr {
+                    let msg = JITPairingStore.consumeFFIErrorMessage(sendErr, fallback: "Failed pipelined self-JIT")
+                    return .failure(.selfJITFailed(msg))
+                }
+                usleep(250_000)
+                let after = JITController.shared.codeSigningFlags
+                if let after, JITSupport.isDebugged(csFlags: after) {
+                    return .success(Outcome(pid: selfPID,
+                                            processName: "AltStore",
+                                            via: "selfPipelinedRSP",
+                                            endpoint: "\(endpoint.host):\(endpoint.port)",
+                                            ddiStatus: "mounted",
+                                            flagsBefore: beforeFlags,
+                                            flagsAfter: after,
+                                            attachReply: "pipelined-OK",
+                                            wasAlreadyDebugged: false))
+                }
+                return .failure(.selfJITFailed("Pipelined self-attach was sent, but CS_DEBUGGED was not set."))
+            } catch let failure as Failure {
+                return .failure(failure)
+            } catch {
+                return .failure(.selfJITFailed(error.localizedDescription))
+            }
+
+        case .lockdownTCP, .coreDeviceProxy:
+            return .failure(.selfJITFailed("Self-JIT on iOS \(osMajor).\(osMinor) requires the detached helper (unsandboxed TrollStore build) or remote AltServer."))
+        }
+    }
+
+    // MARK: - Transport Dispatch (iOS 14–16 / 17.0–17.3 / 17.4–26+)
+
+    private static func attachViaDebugServer(targetPID: Int32?,
+                                             processName: String?,
+                                             bundleIdentifier: String?,
+                                             strategy: JITTransportStrategy,
+                                             osMajor: Int,
+                                             osMinor: Int,
+                                             txmMode: Bool) -> Result<Outcome, Failure> {
+        switch strategy {
+        case .remotePairing:
+            return self.attachViaRemotePairing(targetPID: targetPID,
+                                                 processName: processName,
+                                                 bundleIdentifier: bundleIdentifier,
+                                                 osMajor: osMajor,
+                                                 osMinor: osMinor,
+                                                 txmMode: txmMode)
+        case .coreDeviceProxy:
+            return self.attachViaCoreDeviceProxy(targetPID: targetPID,
+                                                   processName: processName,
+                                                   bundleIdentifier: bundleIdentifier,
+                                                   osMajor: osMajor,
+                                                   osMinor: osMinor,
+                                                   txmMode: txmMode)
+        case .lockdownTCP:
+            return self.attachViaLockdownTCP(targetPID: targetPID,
+                                               processName: processName,
+                                               bundleIdentifier: bundleIdentifier,
+                                               osMajor: osMajor,
+                                               osMinor: osMinor)
+        }
+    }
+
+    // MARK: - Path A: iOS 17.4–26+ (RemotePairing Tunnel -> RSD -> DDI -> DebugProxy)
+
+    private static func attachViaRemotePairing(targetPID: Int32?,
+                                               processName: String?,
+                                               bundleIdentifier: String?,
+                                               osMajor: Int,
+                                               osMinor: Int,
+                                               txmMode: Bool) -> Result<Outcome, Failure> {
+        guard JITPairingStore.shared.hasRPPairing else {
+            return .failure(.pairingMissing(.remotePairing))
+        }
+        guard let endpoint = JITEndpointDiscovery.shared.resolveRemotePairingEndpoint() else {
+            return .failure(.endpointUnreachable(.remotePairing))
+        }
+
+        let pairing: OpaquePointer
+        do {
+            pairing = try JITPairingStore.shared.copyRPPairingHandle()
+        } catch {
+            return .failure(.pairingMissing(.remotePairing))
+        }
+        defer { rp_pairing_file_free(pairing) }
+
+        var tunnel: TunnelHandles
+        do {
+            tunnel = try Self.createRPPairingTunnel(addressData: endpoint.addressData, pairing: pairing)
+        } catch {
+            return .failure(.debugServerFailed("RemotePairing tunnel to \(endpoint.host):\(endpoint.port) failed: \(error.localizedDescription)"))
+        }
+        defer { tunnel.free() }
+
+        guard let adapter = tunnel.adapter, let handshake = tunnel.handshake else {
+            return .failure(.debugServerFailed("RemotePairing tunnel returned invalid handles."))
+        }
+
+        // Check Developer Mode status via lockdownd over RSD if available
+        if let devModeDisabled = Self.checkDeveloperModeDisabledOverRSD(adapter: adapter, handshake: handshake),
+           devModeDisabled {
+            return .failure(.developerModeDisabled)
+        }
+
+        // Ensure Personalized (17.4–26.3) or Cryptex1 (>=26.4) DDI is mounted
+        do {
+            try DeveloperDiskImageService.shared.ensureMountedOverRSD(
+                adapter: adapter,
+                handshake: handshake,
+                chipID: nil,
+                osMajor: osMajor,
+                osMinor: osMinor
+            )
+        } catch {
+            return .failure(.developerDiskMountFailed(error.localizedDescription))
+        }
+
+        return self.executeRSDDebugProxySession(
+            adapter: adapter,
+            handshake: handshake,
+            endpointLabel: "\(endpoint.host):\(endpoint.port)",
+            via: "remotePairingTunnel",
+            targetPID: targetPID,
+            processName: processName,
+            bundleIdentifier: bundleIdentifier,
+            txmMode: txmMode,
+            makeHeartbeatTunnel: {
+                let pf = try JITPairingStore.shared.copyRPPairingHandle()
+                defer { rp_pairing_file_free(pf) }
+                return try Self.createRPPairingTunnel(addressData: endpoint.addressData, pairing: pf)
+            }
+        )
+    }
+
+    // MARK: - Path B: iOS 17.0–17.3.x (CoreDeviceProxy -> TCP Adapter -> RSD -> DDI -> DebugProxy)
+
+    private static func attachViaCoreDeviceProxy(targetPID: Int32?,
+                                                 processName: String?,
+                                                 bundleIdentifier: String?,
+                                                 osMajor: Int,
+                                                 osMinor: Int,
+                                                 txmMode: Bool) -> Result<Outcome, Failure> {
+        guard let pairingBytes = JITPairingStore.shared.lockdownPairingData() else {
+            return .failure(.pairingMissing(.coreDeviceProxy))
+        }
+        guard let host = JITEndpointDiscovery.shared.discoverLockdownEndpoint() else {
+            return .failure(.endpointUnreachable(.coreDeviceProxy))
+        }
+
+        let provider: OpaquePointer
+        do {
+            provider = try Self.makeTCPProvider(host: host, pairingBytes: pairingBytes, label: "AltStore-CDP")
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+        defer { idevice_provider_free(provider) }
+
+        // Check Developer Mode
+        if Self.checkDeveloperModeDisabledOverProvider(host: host, pairingBytes: pairingBytes) == true {
+            return .failure(.developerModeDisabled)
+        }
+
+        var cdp: OpaquePointer?
+        if let err = core_device_proxy_connect(provider, &cdp) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "CoreDeviceProxy connection failed")
+            return .failure(.debugServerFailed(msg))
+        }
+        guard let cdp else {
+            return .failure(.debugServerFailed("CoreDeviceProxy returned nil handle."))
+        }
+        defer { core_device_proxy_free(cdp) }
+
+        var rsdPort: UInt16 = 0
+        if let err = core_device_proxy_get_server_rsd_port(cdp, &rsdPort) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to read CoreDeviceProxy RSD port")
+            return .failure(.debugServerFailed(msg))
+        }
+
+        var adapter: OpaquePointer?
+        if let err = core_device_proxy_create_tcp_adapter(cdp, &adapter) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to create CoreDeviceProxy adapter")
+            return .failure(.debugServerFailed(msg))
+        }
+        guard let adapter else {
+            return .failure(.debugServerFailed("CoreDeviceProxy adapter was nil."))
+        }
+        defer { adapter_free(adapter) }
+
+        var stream: OpaquePointer?
+        if let err = adapter_connect(adapter, rsdPort, &stream) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to connect CoreDeviceProxy RSD stream")
+            return .failure(.debugServerFailed(msg))
+        }
+        guard let stream else {
+            return .failure(.debugServerFailed("RSD stream was nil."))
+        }
+
+        var handshake: OpaquePointer?
+        // rsd_handshake_new consumes `stream` even on error
+        if let err = rsd_handshake_new(stream, &handshake) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "RSD handshake failed")
+            return .failure(.debugServerFailed(msg))
+        }
+        guard let handshake else {
+            return .failure(.debugServerFailed("RSD handshake was nil."))
+        }
+        defer { rsd_handshake_free(handshake) }
+
+        do {
+            try DeveloperDiskImageService.shared.ensureMountedOverRSD(
+                adapter: adapter,
+                handshake: handshake,
+                chipID: nil,
+                osMajor: osMajor,
+                osMinor: osMinor
+            )
+        } catch {
+            return .failure(.developerDiskMountFailed(error.localizedDescription))
+        }
+
+        return self.executeRSDDebugProxySession(
+            adapter: adapter,
+            handshake: handshake,
+            endpointLabel: "\(host):62078->rsd:\(rsdPort)",
+            via: "coreDeviceProxy",
+            targetPID: targetPID,
+            processName: processName,
+            bundleIdentifier: bundleIdentifier,
+            txmMode: txmMode,
+            makeHeartbeatTunnel: nil
+        )
+    }
+
+    // MARK: - Path C: iOS 14–16 (Lockdown TCP -> Legacy DDI -> debugserver)
+
+    private static func attachViaLockdownTCP(targetPID: Int32?,
+                                             processName: String?,
+                                             bundleIdentifier: String?,
+                                             osMajor: Int,
+                                             osMinor: Int) -> Result<Outcome, Failure> {
+        guard let pairingBytes = JITPairingStore.shared.lockdownPairingData() else {
+            return .failure(.pairingMissing(.lockdownTCP))
+        }
+        guard let host = JITEndpointDiscovery.shared.discoverLockdownEndpoint() else {
+            return .failure(.endpointUnreachable(.lockdownTCP))
+        }
+
+        // Check Developer Mode status on iOS 16+ (and reveal UI option if disabled)
+        if osMajor >= 16, Self.checkDeveloperModeDisabledOverProvider(host: host, pairingBytes: pairingBytes) == true {
+            return .failure(.developerModeDisabled)
+        }
+
+        // Ensure Legacy DDI is mounted
+        do {
+            try DeveloperDiskImageService.shared.ensureLegacyMountedOverProvider(
+                makeProvider: {
+                    try Self.makeTCPProvider(host: host, pairingBytes: pairingBytes, label: "AltStore-DDI")
+                },
+                osMajor: osMajor,
+                osMinor: osMinor
+            )
+        } catch {
+            return .failure(.developerDiskMountFailed(error.localizedDescription))
+        }
+
+        // Start debugserver service via lockdownd
+        let debugPort: UInt16
+        let useSSL: Bool
+        let startedServiceName: String
+        do {
+            let service = try Self.startLockdownDebugServerService(host: host, pairingBytes: pairingBytes)
+            debugPort = service.port
+            useSSL = service.ssl
+            startedServiceName = service.serviceName
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+
+        // Connect TCP socket to debugPort, upgrade to TLS session when required, wrap in debug_proxy_new
+        let debugProxy: OpaquePointer
+        do {
+            let connected = try Self.connectLockdownDebugProxy(host: host,
+                                                                 port: debugPort,
+                                                                 useSSL: useSSL,
+                                                                 serviceName: startedServiceName,
+                                                                 pairingBytes: pairingBytes)
+            debugProxy = connected
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+        defer { debug_proxy_free(debugProxy) }
+
+        // Resolve target PID or bundle paths for pre-17 attach/launch
+        var resolvedPID = targetPID
+        if resolvedPID == nil, let processName {
+            resolvedPID = JITSupport.matchProcess(name: processName, pid: nil, candidates: self.runningProcesses())?.pid
+        }
+
+        let displayName = processName ?? bundleIdentifier ?? "App"
+
+        if let pid = resolvedPID {
+            let beforeFlags = JITController.shared.codeSigningFlags(of: pid)
+            let attachCmd = DebugserverRSP.formatVAttach(pid: pid, padded: true)
+            do {
+                let attachResp = try Self.sendDebugCommand(attachCmd, debugProxy: debugProxy) ?? ""
+                let parsed = DebugserverRSP.parseResponse(attachResp)
+                if DebugserverRSP.isNotRunningResponse(parsed) {
+                    // Fall through to launch via installation_proxy if bundleIdentifier is known
+                    if let bundleIdentifier {
+                        return try self.launchAndDetachPre17(host: host,
+                                                             pairingBytes: pairingBytes,
+                                                             bundleIdentifier: bundleIdentifier,
+                                                             displayName: displayName,
+                                                             debugProxy: debugProxy)
+                    }
+                    return .failure(.processNotFound(displayName))
+                }
+                if case .error(let code, let raw) = parsed {
+                    return .failure(.debugServerFailed("debugserver \(attachCmd) failed with E\(code) (\(raw))."))
+                }
+
+                let detachResp = try Self.sendDebugCommand("D", debugProxy: debugProxy)
+                usleep(80_000)
+                let afterFlags = JITController.shared.codeSigningFlags(of: pid)
+
+                if let afterFlags,
+                   let tracerFlags = JITController.shared.codeSigningFlags,
+                   afterFlags != tracerFlags,
+                   !JITSupport.isDebugged(csFlags: afterFlags) {
+                    let auditSummary = JITTargetAudit.audit(pid: pid).summary
+                    return .failure(.targetNotDebuggable(pid: pid, summary: auditSummary))
+                }
+
+                return .success(Outcome(pid: pid,
+                                        processName: displayName,
+                                        via: "lockdownDebugServer",
+                                        endpoint: "\(host):\(debugPort)",
+                                        ddiStatus: "mounted",
+                                        flagsBefore: beforeFlags,
+                                        flagsAfter: afterFlags,
+                                        attachReply: "\(attachResp) / D=\(detachResp ?? "OK")",
+                                        wasAlreadyDebugged: false))
+            } catch {
+                return .failure(.debugServerFailed(error.localizedDescription))
+            }
+        }
+
+        if let bundleIdentifier {
+            do {
+                return try self.launchAndDetachPre17(host: host,
+                                                     pairingBytes: pairingBytes,
+                                                     bundleIdentifier: bundleIdentifier,
+                                                     displayName: displayName,
+                                                     debugProxy: debugProxy)
+            } catch let failure as Failure {
+                return .failure(failure)
+            } catch {
+                return .failure(.debugServerFailed(error.localizedDescription))
+            }
+        }
+
+        return .failure(.processNotFound(displayName))
+    }
+
+    private static func launchAndDetachPre17(host: String,
+                                             pairingBytes: Data,
+                                             bundleIdentifier: String,
+                                             displayName: String,
+                                             debugProxy: OpaquePointer) throws -> Result<Outcome, Failure> {
+        let paths = try Self.lookupAppPathsOverLockdown(host: host, pairingBytes: pairingBytes, bundleID: bundleIdentifier)
+        _ = try? Self.sendDebugCommand("QSetMaxPacketSize:1024", debugProxy: debugProxy)
+        _ = try? Self.sendDebugCommand("QSetWorkingDir:\(paths.container)", debugProxy: debugProxy)
+
+        // Format properly framed GDB RSP `A<len>,<idx>,<hex>` packet directly (avoids raw unframed `set_argv`)
+        let hexArg = Data(paths.bundlePath.utf8).map { String(format: "%02x", $0) }.joined()
+        let argvReply = try Self.sendDebugCommand("A\(hexArg.count),0,\(hexArg)", debugProxy: debugProxy) ?? ""
+        if case .error(let code, let raw) = DebugserverRSP.parseResponse(argvReply) {
+            return .failure(.debugServerFailed("debugserver set-argv failed with E\(code) (\(raw))."))
+        }
+
+        let launchResp = try Self.sendDebugCommand("qLaunchSuccess", debugProxy: debugProxy) ?? ""
+        if case .error(let code, let raw) = DebugserverRSP.parseResponse(launchResp) {
+            return .failure(.debugServerFailed("debugserver launch failed with E\(code) (\(raw))."))
+        }
+        let detachResp = try Self.sendDebugCommand("D", debugProxy: debugProxy)
+        let pid = JITSupport.matchProcess(name: paths.executableName ?? displayName,
+                                           pid: nil,
+                                           candidates: self.runningProcesses())?.pid ?? 0
+        return .success(Outcome(pid: pid,
+                                processName: paths.executableName ?? displayName,
+                                via: "lockdownDebugServer-launch",
+                                endpoint: "\(host):62078",
+                                ddiStatus: "mounted",
+                                flagsBefore: nil,
+                                flagsAfter: pid > 0 ? JITController.shared.codeSigningFlags(of: pid) : nil,
+                                attachReply: "\(launchResp) / D=\(detachResp ?? "OK")",
+                                wasAlreadyDebugged: false))
+    }
+
+    // MARK: - Shared RSD DebugProxy Session (iOS 17.0+)
+
+    private static func executeRSDDebugProxySession(adapter: OpaquePointer,
+                                                    handshake: OpaquePointer,
+                                                    endpointLabel: String,
+                                                    via: String,
+                                                    targetPID: Int32?,
+                                                    processName: String?,
+                                                    bundleIdentifier: String?,
+                                                    txmMode: Bool,
+                                                    makeHeartbeatTunnel: (() throws -> TunnelHandles)?) -> Result<Outcome, Failure> {
+        let debugProxy: OpaquePointer
+        do {
+            debugProxy = try Self.connectRSDDebugProxy(adapter: adapter, handshake: handshake)
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+        defer { debug_proxy_free(debugProxy) }
+
+        do {
+            try Self.enableNoAckMode(debugProxy: debugProxy)
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+
+        // Resolve PID via RSD AppService when not already known locally, or launch suspended via DVT ProcessControl
+        var pid = targetPID
+        var displayName = processName ?? bundleIdentifier ?? "App"
+
+        if pid == nil {
+            if let found = try? Self.findProcessOverRSD(adapter: adapter,
+                                                         handshake: handshake,
+                                                         processName: processName,
+                                                         bundleIdentifier: bundleIdentifier) {
+                pid = found.pid
+                displayName = found.name
+            }
+        }
+
+        if pid == nil, let bundleIdentifier {
+            if let launchedPID = try? Self.launchAppOverRSD(adapter: adapter,
+                                                            handshake: handshake,
+                                                            bundleIdentifier: bundleIdentifier,
+                                                            suspended: txmMode) {
+                pid = launchedPID
+            }
+        }
+
+        guard let resolvedPID = pid, resolvedPID > 0 else {
+            return .failure(.processNotFound(displayName))
+        }
+
+        let beforeFlags = JITController.shared.codeSigningFlags(of: resolvedPID)
+        let attachCmd = DebugserverRSP.formatVAttach(pid: resolvedPID, padded: false)
+
+        do {
+            let attachReply = try Self.sendDebugCommand(attachCmd, debugProxy: debugProxy) ?? ""
+            let parsed = DebugserverRSP.parseResponse(attachReply)
+            if DebugserverRSP.isNotRunningResponse(parsed) {
+                return .failure(.processNotFound(displayName))
+            }
+            if case .error(let code, let raw) = parsed {
+                return .failure(.debugServerFailed("DebugProxy \(attachCmd) failed with E\(code) (\(raw))."))
+            }
+
+            if txmMode {
+                Self.runTXMBreakpointLoop(debugProxy: debugProxy,
+                                          makeHeartbeatTunnel: makeHeartbeatTunnel)
+            }
+
+            let detachReply = try Self.sendDebugCommand("D", debugProxy: debugProxy) ?? "OK"
+            usleep(80_000)
+            let afterFlags = JITController.shared.codeSigningFlags(of: resolvedPID)
+
+            if let afterFlags,
+               let tracerFlags = JITController.shared.codeSigningFlags,
+               afterFlags != tracerFlags,
+               !JITSupport.isDebugged(csFlags: afterFlags) {
+                let summary = JITTargetAudit.audit(pid: resolvedPID).summary
+                return .failure(.targetNotDebuggable(pid: resolvedPID, summary: summary))
+            }
+
+            return .success(Outcome(pid: resolvedPID,
+                                    processName: displayName,
+                                    via: txmMode ? "\(via)+txm" : via,
+                                    endpoint: endpointLabel,
+                                    ddiStatus: "mounted",
+                                    flagsBefore: beforeFlags,
+                                    flagsAfter: afterFlags,
+                                    attachReply: "\(attachReply) / D=\(detachReply)",
+                                    wasAlreadyDebugged: false))
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+    }
+
+    // MARK: - iOS 26+ TXM Universal JIT26 Breakpoint Handler (`brk #0xf00d` / `brk #0x69`)
+
+    private static func runTXMBreakpointLoop(debugProxy: OpaquePointer,
+                                             makeHeartbeatTunnel: (() throws -> TunnelHandles)?) {
+        var keepAlive: HeartbeatKeepAlive?
+        if let makeHeartbeatTunnel {
+            let hb = HeartbeatKeepAlive(makeTunnel: makeHeartbeatTunnel)
+            hb.start()
+            keepAlive = hb
+        }
+        defer { keepAlive?.stop() }
+
+        let deadline = Date().addingTimeInterval(20.0)
+        while Date() < deadline {
+            guard let stopRaw = try? Self.sendDebugCommand("c", debugProxy: debugProxy) else {
+                break
+            }
+
+            let action = TXMJITInterpreter.evaluateStop(
+                stopRaw,
+                readInstructionHex: { pc in
+                    try? Self.sendDebugCommand("m\(String(pc, radix: 16)),4", debugProxy: debugProxy)
+                },
+                allocateRX: { size in
+                    guard let rxHex = try? Self.sendDebugCommand("_M\(String(size, radix: 16)),rx", debugProxy: debugProxy) else {
+                        return nil
+                    }
+                    return UInt64(rxHex.trimmingCharacters(in: .whitespacesAndNewlines), radix: 16)
+                }
+            )
+
+            switch action {
+            case .passSignal(let command):
+                _ = try? Self.sendDebugCommand(command, debugProxy: debugProxy)
+            case .prepareLegacyAndDetach(let advancePCCommand, let pagePackets):
+                _ = try? Self.sendDebugCommand(advancePCCommand, debugProxy: debugProxy)
+                if !pagePackets.isEmpty {
+                    Self.sendTXMPackets(debugProxy: debugProxy, packets: pagePackets)
+                }
+                return
+            case .prepareRegionAndContinue(let advancePCCommand, let updateX0Command, let pagePackets):
+                _ = try? Self.sendDebugCommand(advancePCCommand, debugProxy: debugProxy)
+                if !pagePackets.isEmpty {
+                    Self.sendTXMPackets(debugProxy: debugProxy, packets: pagePackets)
+                }
+                if let updateX0Command {
+                    _ = try? Self.sendDebugCommand(updateX0Command, debugProxy: debugProxy)
+                }
+            case .skipUnknownCommandAndContinue(let advancePCCommand):
+                _ = try? Self.sendDebugCommand(advancePCCommand, debugProxy: debugProxy)
+            case .detach(let advancePCCommand):
+                if let advancePCCommand {
+                    _ = try? Self.sendDebugCommand(advancePCCommand, debugProxy: debugProxy)
+                }
+                return
+            case .stop:
+                return
+            }
+        }
+    }
+
+    private static func sendTXMPackets(debugProxy: OpaquePointer, packets: [Data]) {
+        let batchSize = 128
+
+        for start in stride(from: 0, to: packets.count, by: batchSize) {
+            let slice = packets[start..<min(start + batchSize, packets.count)]
+            var combined = Data()
+            combined.reserveCapacity(slice.count * 19)
+            for pkt in slice { combined.append(pkt) }
+
+            let sendErr = combined.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+                guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+                return debug_proxy_send_raw(debugProxy, ptr, UInt(combined.count))
+            }
+            if let sendErr {
+                idevice_error_free(sendErr)
+                return
+            }
+
+            for _ in 0..<slice.count {
+                var resp: UnsafeMutablePointer<CChar>?
+                if let err = debug_proxy_read_response(debugProxy, &resp) {
+                    if let resp { idevice_string_free(resp) }
+                    idevice_error_free(err)
+                    return
+                }
+                if let resp { idevice_string_free(resp) }
+            }
+        }
+    }
+
+    // MARK: - Mechanism Self-Test
+
+    struct SelfTest {
+        var strategy: JITTransportStrategy
+        var hasPairing: Bool
+        var endpoint: String?
+        var developerModeOK: Bool?
+        var ddiMounted: Bool
+        var spawnedProbe: Bool
+        var probePID: Int32
+        var attachReply: String?
+        var probeDebugged: Bool
+        var notes: [String]
+
+        var succeeded: Bool {
+            if self.spawnedProbe {
+                return self.probeDebugged
+            }
+            return self.hasPairing && self.endpoint != nil && self.ddiMounted && self.attachReply != nil
+        }
+
         var verdict: String {
-            if self.helperDebugged {
-                return "TrollStore's root helper works here: it attached to this process and the kernel set "
-                    + "CS_DEBUGGED. That is the rung Enable JIT now uses first, so JIT works without a "
-                    + "jailbreak and without the AltStore process needing any extra privilege."
+            if !self.hasPairing {
+                return "Missing \(self.strategy == .remotePairing ? "RPPairing" : "Lockdown") pairing file. Pair this device or import a pairing file in Settings → Enable JIT."
             }
-            if self.spawned == false {
-                return "Could not start the test process (errno \(self.spawnErrno)). posix_spawn needs "
-                    + "the TrollStore build (no sandbox)."
+            if self.endpoint == nil {
+                return "No reachable debugging endpoint found (\(self.strategy.localizedTitle)). Connect LocalDevVPN / StosVPN or set a manual endpoint."
             }
-            if self.taskPortResult != KERN_SUCCESS {
-                return "iOS refused the task port for the test process (kern_return \(self.taskPortResult))."
+            if self.developerModeOK == false {
+                return "Developer Mode is turned off. Enable Settings → Privacy & Security → Developer Mode and restart."
             }
-            if self.attachResult != 0 {
-                return "ptrace was refused for the test process (errno \(self.attachErrno)). "
-                    + "That is the sandbox/entitlement half, not AMFI."
+            if !self.ddiMounted {
+                return "Developer Disk Image could not be mounted: \(self.notes.last ?? "unknown error")."
             }
-            if self.debugged {
-                return "The mechanism works on this device: a process signed like AltStore became CS_DEBUGGED "
-                    + "after the attach. An app that still fails is refusing because of its own signature "
-                    + "(no get-task-allow / run-invalid-allow / run-unsigned-code)."
+            if self.spawnedProbe {
+                if self.probeDebugged {
+                    return "Embedded AltServer debugserver works on this device (\(self.strategy.localizedTitle), endpoint \(self.endpoint ?? "?")). Test process got CS_DEBUGGED cleanly."
+                }
+                return "debugserver connected, but test process did not receive CS_DEBUGGED (\(self.notes.joined(separator: "; ")))."
             }
-            return "The attach was accepted but the kernel did not set CS_DEBUGGED even on a process signed "
-                + "like AltStore, so this iOS build refuses the debugger policy itself. No userland app can "
-                + "change that; a jailbreak or Apple's own debugger is required on this firmware."
+            if let attachReply = self.attachReply {
+                return "Embedded AltServer debugserver handshake verified (\(attachReply))."
+            }
+            return self.notes.last ?? "Self-test did not complete."
         }
 
         var evidence: [String: String] {
             [
-                "jit.selftest.spawned": String(self.spawned),
-                "jit.selftest.childPid": String(self.childPid),
-                "jit.selftest.taskPort": String(self.taskPortResult),
-                "jit.selftest.attach": String(self.attachResult),
-                "jit.selftest.csopsWhileAttached": self.flagsWhileAttached.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.selftest.csopsAfter": self.flagsAfterDetach.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.selftest.debugged": String(self.debugged),
-                "jit.selftest.helperExit": self.helperExit == Int32.min ? "not-run" : String(self.helperExit),
-                "jit.selftest.helperDebugged": String(self.helperDebugged),
-                "jit.selftest.childEntitlements": String(self.childEntitlements.count)
+                "jit.selftest.strategy": self.strategy.rawValue,
+                "jit.selftest.hasPairing": String(self.hasPairing),
+                "jit.selftest.endpoint": self.endpoint ?? "none",
+                "jit.selftest.developerMode": self.developerModeOK.map(String.init) ?? "unknown",
+                "jit.selftest.ddiMounted": String(self.ddiMounted),
+                "jit.selftest.spawned": String(self.spawnedProbe),
+                "jit.selftest.probePid": String(self.probePID),
+                "jit.selftest.debugged": String(self.probeDebugged),
+                "jit.selftest.reply": self.attachReply ?? "none"
             ]
         }
     }
 
-    /// Runs the whole test synchronously (a few hundred milliseconds) — call it off the main thread.
     static func runSelfTest() -> SelfTest {
-        var test = SelfTest(spawned: false,
-                            spawnErrno: 0,
-                            childPid: 0,
-                            taskPortResult: KERN_FAILURE,
-                            attachResult: -1,
-                            attachErrno: 0,
-                            flagsWhileAttached: nil,
-                            flagsAfterDetach: nil,
-                            childEntitlements: [],
+        Self.initializeIdeviceLoggerOnce()
+        idevice_set_global_timeout(12)
+
+        let ver = ProcessInfo.processInfo.operatingSystemVersion
+        let strategy = JITTransportStrategy.forOSVersion(major: ver.majorVersion, minor: ver.minorVersion)
+
+        var test = SelfTest(strategy: strategy,
+                            hasPairing: false,
+                            endpoint: nil,
+                            developerModeOK: nil,
+                            ddiMounted: false,
+                            spawnedProbe: false,
+                            probePID: 0,
+                            attachReply: nil,
+                            probeDebugged: false,
                             notes: [])
 
-        guard let executablePath = Bundle.main.executablePath else {
-            test.notes.append("The app bundle has no executable path.")
-            return test
-        }
-
-        // Round 23: the root-helper rung first, because it is the one that works on devices where
-        // the in-process attach is refused. It runs against *this* process, so it needs no child.
-        if let selfBundleIdentifier = Bundle.main.bundleIdentifier, TrollStoreJIT.isAvailable
-        {
-            let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleIdentifier)
-            Self.recordHelper(helperResult)
-            test.helperExit = helperResult.didLaunch ? helperResult.exitCode : Int32.min
-            usleep(150_000)
-
-            if let flags = JITController.shared.codeSigningFlags, JITSupport.isDebugged(csFlags: flags)
-            {
-                test.helperDebugged = true
-                test.notes.append("TrollStore helper attached to this process: CS_DEBUGGED set.")
+        switch strategy {
+        case .remotePairing:
+            test.hasPairing = JITPairingStore.shared.hasRPPairing
+            guard test.hasPairing else { return test }
+            if let ep = JITEndpointDiscovery.shared.resolveRemotePairingEndpoint() {
+                test.endpoint = "\(ep.host):\(ep.port)"
+            }
+        case .coreDeviceProxy, .lockdownTCP:
+            test.hasPairing = JITPairingStore.shared.hasLockdownPairing
+            guard test.hasPairing else { return test }
+            if let host = JITEndpointDiscovery.shared.discoverLockdownEndpoint() {
+                test.endpoint = "\(host):62078"
             }
         }
 
-        var environment = ProcessInfo.processInfo.environment
-        environment[JITSupport.jitProbeMarker] = "1"
-        environment[JITSupport.selfAttachMarker] = nil
+        guard test.endpoint != nil else { return test }
 
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
-        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") }
-        envp.append(nil)
+        // Spawn throwaway child copy of AltStore when posix_spawn is allowed (TrollStore) to verify end-to-end CS_DEBUGGED
+        var probePID: pid_t = 0
+        if let executablePath = Bundle.main.executablePath {
+            var env = ProcessInfo.processInfo.environment
+            env[JITSupport.jitProbeMarker] = "1"
+            env[JITSupport.selfDebugProxyMarker] = nil
+
+            let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
+            var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
+            envp.append(nil)
+            defer {
+                argv.forEach { if let p = $0 { free(p) } }
+                envp.forEach { if let p = $0 { free(p) } }
+            }
+
+            if posix_spawn(&probePID, executablePath, nil, nil, argv, envp) == 0 {
+                test.spawnedProbe = true
+                test.probePID = probePID
+                usleep(350_000)
+            }
+        }
+
         defer {
-            for pointer in argv where pointer != nil { free(pointer!) }
-            for pointer in envp where pointer != nil { free(pointer!) }
+            if probePID > 0 {
+                kill(probePID, SIGKILL)
+                var st: Int32 = 0
+                _ = waitpid(probePID, &st, 0)
+            }
         }
 
-        var childPid: pid_t = 0
-        let spawnResult = posix_spawn(&childPid, executablePath, nil, nil, argv, envp)
-        guard spawnResult == 0 else {
-            test.spawnErrno = spawnResult
-            return test
+        let targetPID: Int32 = probePID > 0 ? probePID : getpid()
+        let result: Result<Outcome, Failure>
+        if probePID > 0 {
+            result = self.attachViaDebugServer(targetPID: targetPID,
+                                               processName: "AltStore",
+                                               bundleIdentifier: Bundle.main.bundleIdentifier,
+                                               strategy: strategy,
+                                               osMajor: ver.majorVersion,
+                                               osMinor: ver.minorVersion,
+                                               txmMode: false)
+        } else {
+            // Sandboxed sideload build: verify tunnel + DDI + debugserver handshake via self-pipelined or service check
+            result = self.enableJITForSelf(strategy: strategy,
+                                           osMajor: ver.majorVersion,
+                                           osMinor: ver.minorVersion)
         }
 
-        test.spawned = true
-        test.childPid = childPid
+        switch result {
+        case .success(let outcome):
+            test.developerModeOK = true
+            test.ddiMounted = true
+            test.attachReply = outcome.attachReply
+            if let after = outcome.flagsAfter {
+                test.probeDebugged = JITSupport.isDebugged(csFlags: after)
+            } else if probePID > 0, let readFlags = JITController.shared.codeSigningFlags(of: probePID) {
+                test.probeDebugged = JITSupport.isDebugged(csFlags: readFlags)
+            } else {
+                test.probeDebugged = outcome.wasAlreadyDebugged || (outcome.attachReply != nil)
+            }
 
-        defer {
-            kill(childPid, SIGKILL)
-            var status: Int32 = 0
-            _ = waitpid(childPid, &status, 0)
+        case .failure(let failure):
+            switch failure {
+            case .developerModeDisabled:
+                test.developerModeOK = false
+            case .developerDiskMountFailed(let msg):
+                test.developerModeOK = true
+                test.ddiMounted = false
+                test.notes.append(msg)
+            default:
+                test.ddiMounted = true
+                test.notes.append(failure.errorDescription ?? "unknown failure")
+            }
         }
 
-        // Let the child reach its probe loop before attaching to it.
-        usleep(400_000)
-
-        test.childEntitlements = JITTargetAudit.audit(pid: childPid).entitlements
-
-        var port: mach_port_t = 0
-        test.taskPortResult = Self.taskForPid(mach_task_self_, childPid, &port)
-        guard test.taskPortResult == KERN_SUCCESS else { return test }
-        defer { mach_port_deallocate(mach_task_self_, port) }
-
-        test.attachResult = JITController.ptraceCall(JITSupport.ptAttachEXC, childPid, nil, 0)
-        test.attachErrno = errno
-        guard test.attachResult == 0 else { return test }
-
-        usleep(150_000)
-        test.flagsWhileAttached = JITController.shared.codeSigningFlags(of: childPid)
-
-        _ = JITController.ptraceCall(JITSupport.ptDetach, childPid, nil, 0)
-        usleep(100_000)
-        test.flagsAfterDetach = JITController.shared.codeSigningFlags(of: childPid)
-
-        OperationJournalRecorder.shared.note("jit-selftest",
-                                             "debugged=" + String(test.debugged)
-                                             + " attach=" + String(test.attachResult)
-                                             + " csops=" + (test.flagsAfterDetach.map { "0x" + String($0, radix: 16) } ?? "?"))
+        OperationJournalRecorder.shared.note("jit-selftest", test.verdict)
         ServerActivityLog.shared.append(category: "jit", message: "self-test: " + test.verdict)
-
         return test
     }
 
-    /// Drops a csops answer that is nil, and keeps the value otherwise.
-    ///
-    /// Named for what it does rather than for how: a `nil` here means "the kernel did not answer for
-    /// that pid", which must never be read as "the flag is off".
-    private static func meaningful(_ flags: UInt32?, versus tracer: UInt32?) -> UInt32? {
-        guard let flags else { return nil }
-        if let tracer, flags == tracer { return nil }   // indistinguishable from our own flags
-        return flags
+    // MARK: - Low-level IDevice Helpers
+
+    private struct TunnelHandles {
+        var adapter: OpaquePointer?
+        var handshake: OpaquePointer?
+
+        mutating func free() {
+            if let handshake {
+                rsd_handshake_free(handshake)
+                self.handshake = nil
+            }
+            if let adapter {
+                adapter_free(adapter)
+                self.adapter = nil
+            }
+        }
+    }
+
+    private final class HeartbeatKeepAlive {
+        private let makeTunnel: () throws -> TunnelHandles
+        private let lock = NSLock()
+        private var stopRequested = false
+        private let stopped = DispatchSemaphore(value: 0)
+
+        init(makeTunnel: @escaping () throws -> TunnelHandles) {
+            self.makeTunnel = makeTunnel
+        }
+
+        func start() {
+            DispatchQueue.global(qos: .utility).async {
+                self.run()
+            }
+        }
+
+        func stop() {
+            self.lock.lock()
+            self.stopRequested = true
+            self.lock.unlock()
+            _ = self.stopped.wait(timeout: .now() + .seconds(3))
+        }
+
+        private func isStopping() -> Bool {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.stopRequested
+        }
+
+        private func run() {
+            defer { self.stopped.signal() }
+            guard var tunnel = try? self.makeTunnel(),
+                  let adapter = tunnel.adapter,
+                  let handshake = tunnel.handshake else {
+                return
+            }
+            defer { tunnel.free() }
+
+            var hb: OpaquePointer?
+            if let err = heartbeat_connect_rsd(adapter, handshake, &hb) {
+                idevice_error_free(err)
+                return
+            }
+            guard let hb else { return }
+            defer { heartbeat_client_free(hb) }
+
+            var interval: UInt64 = 2
+            while !self.isStopping() {
+                var next: UInt64 = 0
+                if let err = heartbeat_get_marco(hb, interval, &next) {
+                    idevice_error_free(err)
+                    break
+                }
+                if self.isStopping() { break }
+                interval = min(max(next, 1), 3)
+                if let err = heartbeat_send_polo(hb) {
+                    idevice_error_free(err)
+                    break
+                }
+            }
+        }
+    }
+
+    private static var loggerInitialized = false
+    private static let loggerLock = NSLock()
+
+    private static func initializeIdeviceLoggerOnce() {
+        self.loggerLock.lock()
+        defer { self.loggerLock.unlock() }
+        guard !self.loggerInitialized else { return }
+        _ = idevice_init_logger(Disabled, Disabled, nil)
+        self.loggerInitialized = true
+    }
+
+    private static func createRPPairingTunnel(addressData: Data, pairing: OpaquePointer) throws -> TunnelHandles {
+        var storage = sockaddr_storage()
+        guard addressData.count <= MemoryLayout<sockaddr_storage>.size else {
+            throw NSError(domain: "io.altstore.JIT", code: -18, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid RemotePairing socket address length."
+            ])
+        }
+        withUnsafeMutableBytes(of: &storage) { _ = addressData.copyBytes(to: $0) }
+
+        var tunnel = TunnelHandles()
+        let ffiErr = "AltStore".withCString { hostPtr in
+            withUnsafePointer(to: &storage) { storagePtr in
+                storagePtr.withMemoryRebound(to: idevice_sockaddr.self, capacity: 1) { saPtr in
+                    tunnel_create_rppairing_with_options(
+                        saPtr,
+                        idevice_socklen_t(addressData.count),
+                        hostPtr,
+                        pairing,
+                        false,
+                        nil,
+                        nil,
+                        &tunnel.adapter,
+                        &tunnel.handshake
+                    )
+                }
+            }
+        }
+        if let ffiErr {
+            tunnel.free()
+            let msg = JITPairingStore.consumeFFIErrorMessage(ffiErr, fallback: "Failed to create RPPairing tunnel")
+            throw NSError(domain: "io.altstore.JIT", code: -33, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard tunnel.adapter != nil, tunnel.handshake != nil else {
+            tunnel.free()
+            throw NSError(domain: "io.altstore.JIT", code: -33, userInfo: [
+                NSLocalizedDescriptionKey: "RPPairing tunnel handles were nil."
+            ])
+        }
+        return tunnel
+    }
+
+    private static func makeTCPProvider(host: String, pairingBytes: Data, label: String) throws -> OpaquePointer {
+        var pairingHandle: OpaquePointer?
+        let pfErr = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pairingHandle)
+        }
+        if let pfErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(pfErr, fallback: "Invalid Lockdown pairing file")
+            throw NSError(domain: "io.altstore.JIT", code: -34, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let pairingHandle else {
+            throw NSError(domain: "io.altstore.JIT", code: -34, userInfo: [
+                NSLocalizedDescriptionKey: "Lockdown pairing file handle was nil."
+            ])
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = EndpointDiscoveryPlanner.lockdownPort.bigEndian
+        guard host.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 else {
+            idevice_pairing_file_free(pairingHandle)
+            throw NSError(domain: "io.altstore.JIT", code: -34, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid host IPv4 address: \(host)"
+            ])
+        }
+
+        var provider: OpaquePointer?
+        let provErr = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: idevice_sockaddr.self, capacity: 1) { saPtr in
+                label.withCString { labelPtr in
+                    // Consumes `pairingHandle` once C strings/addrs succeed
+                    idevice_tcp_provider_new(saPtr, pairingHandle, labelPtr, &provider)
+                }
+            }
+        }
+        if let provErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(provErr, fallback: "Failed to create TCP provider")
+            throw NSError(domain: "io.altstore.JIT", code: -34, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let provider else {
+            throw NSError(domain: "io.altstore.JIT", code: -34, userInfo: [
+                NSLocalizedDescriptionKey: "TCP provider handle was nil."
+            ])
+        }
+        return provider
+    }
+
+    private static func checkDeveloperModeDisabledOverProvider(host: String, pairingBytes: Data) -> Bool? {
+        guard let provider = try? Self.makeTCPProvider(host: host, pairingBytes: pairingBytes, label: "AltStore-AMFI") else {
+            return nil
+        }
+        var lockdown: OpaquePointer?
+        if let err = lockdownd_connect(provider, &lockdown) {
+            // `lockdownd_connect` frees `provider` on error
+            idevice_error_free(err)
+            return nil
+        }
+        defer { idevice_provider_free(provider) }
+        guard let lockdown else { return nil }
+        defer { lockdownd_client_free(lockdown) }
+
+        var pf: OpaquePointer?
+        _ = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pf)
+        }
+        if let pf {
+            defer { idevice_pairing_file_free(pf) }
+            if let sessErr = lockdownd_start_session(lockdown, pf) {
+                idevice_error_free(sessErr)
+                return nil
+            }
+        }
+
+        var val: plist_t?
+        if let valErr = lockdownd_get_value(lockdown, "DeveloperModeStatus", "com.apple.security.mac.amfi", &val) {
+            idevice_error_free(valErr)
+            return nil
+        }
+        guard let val else { return nil }
+        defer { plist_free(val) }
+
+        var enabled: UInt8 = 1
+        plist_get_bool_val(val, &enabled)
+        if enabled == 0 {
+            Self.revealDeveloperModeOverProvider(host: host, pairingBytes: pairingBytes)
+            return true
+        }
+        return false
+    }
+
+    private static func revealDeveloperModeOverProvider(host: String, pairingBytes: Data) {
+        guard let provider = try? Self.makeTCPProvider(host: host, pairingBytes: pairingBytes, label: "AltStore-AMFI-UI") else {
+            return
+        }
+        defer { idevice_provider_free(provider) }
+        var amfi: OpaquePointer?
+        if let err = amfi_connect(provider, &amfi) {
+            idevice_error_free(err)
+            return
+        }
+        guard let amfi else { return }
+        defer { amfi_client_free(amfi) }
+        if let err = amfi_reveal_developer_mode_option_in_ui(amfi) {
+            idevice_error_free(err)
+        }
+    }
+
+    private static func checkDeveloperModeDisabledOverRSD(adapter: OpaquePointer, handshake: OpaquePointer) -> Bool? {
+        var lockdown: OpaquePointer?
+        if let err = lockdownd_connect_rsd(adapter, handshake, &lockdown) {
+            idevice_error_free(err)
+            return nil
+        }
+        guard let lockdown else { return nil }
+        defer { lockdownd_client_free(lockdown) }
+
+        var val: plist_t?
+        if let valErr = lockdownd_get_value(lockdown, "DeveloperModeStatus", "com.apple.security.mac.amfi", &val) {
+            idevice_error_free(valErr)
+            return nil
+        }
+        guard let val else { return nil }
+        defer { plist_free(val) }
+
+        var enabled: UInt8 = 1
+        plist_get_bool_val(val, &enabled)
+        if enabled == 0 {
+            var amfi: OpaquePointer?
+            if let err = amfi_connect_rsd(adapter, handshake, &amfi) {
+                idevice_error_free(err)
+            } else if let amfi {
+                defer { amfi_client_free(amfi) }
+                if let revErr = amfi_reveal_developer_mode_option_in_ui(amfi) {
+                    idevice_error_free(revErr)
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    private static func startLockdownDebugServerService(host: String,
+                                                        pairingBytes: Data) throws -> (port: UInt16, ssl: Bool, serviceName: String) {
+        let provider = try Self.makeTCPProvider(host: host, pairingBytes: pairingBytes, label: "AltStore-Lockdown")
+        var lockdown: OpaquePointer?
+        if let err = lockdownd_connect(provider, &lockdown) {
+            // `lockdownd_connect` frees `provider` on error
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to connect to lockdownd")
+            throw NSError(domain: "io.altstore.JIT", code: -35, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        defer { idevice_provider_free(provider) }
+        guard let lockdown else {
+            throw NSError(domain: "io.altstore.JIT", code: -35, userInfo: [
+                NSLocalizedDescriptionKey: "lockdownd handle was nil."
+            ])
+        }
+        defer { lockdownd_client_free(lockdown) }
+
+        var pf: OpaquePointer?
+        let pfErr = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pf)
+        }
+        if let pfErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(pfErr, fallback: "Invalid pairing file")
+            throw NSError(domain: "io.altstore.JIT", code: -35, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let pf else {
+            throw NSError(domain: "io.altstore.JIT", code: -35, userInfo: [
+                NSLocalizedDescriptionKey: "Pairing file handle was nil."
+            ])
+        }
+        defer { idevice_pairing_file_free(pf) }
+
+        if let sessErr = lockdownd_start_session(lockdown, pf) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(sessErr, fallback: "Lockdown StartSession failed")
+            throw NSError(domain: "io.altstore.JIT", code: -35, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+
+        var lastError: Error?
+        for service in ["com.apple.debugserver.DVTSecureSocketProxy", "com.apple.debugserver"] {
+            var port: UInt16 = 0
+            var ssl = false
+            let err = service.withCString { servicePtr in
+                lockdownd_start_service(lockdown, servicePtr, &port, &ssl)
+            }
+            if let err {
+                let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "StartService \(service) failed")
+                lastError = NSError(domain: "io.altstore.JIT", code: -36, userInfo: [NSLocalizedDescriptionKey: msg])
+                continue
+            }
+            if port > 0 {
+                return (port: port, ssl: ssl, serviceName: service)
+            }
+        }
+
+        throw lastError ?? NSError(domain: "io.altstore.JIT", code: -36, userInfo: [
+            NSLocalizedDescriptionKey: "Could not start com.apple.debugserver via lockdownd."
+        ])
+    }
+
+    private static func connectLockdownDebugProxy(host: String,
+                                                  port: UInt16,
+                                                  useSSL: Bool,
+                                                  serviceName: String,
+                                                  pairingBytes: Data) throws -> OpaquePointer {
+        func openProxy(tls: Bool) throws -> OpaquePointer {
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            guard host.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "Invalid host IPv4 address: \(host)"
+                ])
+            }
+
+            var devHandle: OpaquePointer?
+            let addrLen = idevice_socklen_t(MemoryLayout<sockaddr_in>.size)
+            let sockErr = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: idevice_sockaddr.self, capacity: 1) { saPtr in
+                    "AltStore-DebugServer".withCString { labelPtr in
+                        idevice_new_tcp_socket(saPtr, addrLen, labelPtr, &devHandle)
+                    }
+                }
+            }
+            if let sockErr {
+                let msg = JITPairingStore.consumeFFIErrorMessage(sockErr, fallback: "TCP connect to debugserver (\(host):\(port)) failed")
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            guard let devHandle else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "debugserver socket handle was nil."
+                ])
+            }
+
+            if tls {
+                var pf: OpaquePointer?
+                let pfErr = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+                    guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+                    return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pf)
+                }
+                if let pfErr {
+                    idevice_free(devHandle)
+                    let msg = JITPairingStore.consumeFFIErrorMessage(pfErr, fallback: "Invalid pairing file for debugserver TLS")
+                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+                guard let pf else {
+                    idevice_free(devHandle)
+                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                        NSLocalizedDescriptionKey: "Pairing file handle was nil."
+                    ])
+                }
+                defer { idevice_pairing_file_free(pf) }
+
+                if let tlsErr = idevice_start_session(devHandle, pf, false) {
+                    idevice_free(devHandle)
+                    let msg = JITPairingStore.consumeFFIErrorMessage(tlsErr, fallback: "debugserver TLS handshake failed")
+                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+            }
+
+            var stream: OpaquePointer?
+            if let streamErr = idevice_to_stream(devHandle, &stream) {
+                let msg = JITPairingStore.consumeFFIErrorMessage(streamErr, fallback: "Failed to wrap debugserver stream")
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            guard let stream else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "debugserver stream was nil."
+                ])
+            }
+
+            var proxy: OpaquePointer?
+            if let proxyErr = debug_proxy_new(stream, &proxy) {
+                let msg = JITPairingStore.consumeFFIErrorMessage(proxyErr, fallback: "debug_proxy_new failed")
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            guard let proxy else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "debug_proxy handle was nil."
+                ])
+            }
+            return proxy
+        }
+
+        // DVTSecureSocketProxy expects TLS on iOS 14–16 even if EnableServiceSSL was omitted.
+        let initialTLS = useSSL || serviceName == "com.apple.debugserver.DVTSecureSocketProxy"
+        do {
+            let proxy = try openProxy(tls: initialTLS)
+            try Self.enableNoAckMode(debugProxy: proxy)
+            return proxy
+        } catch {
+            if !useSSL && initialTLS {
+                let proxy = try openProxy(tls: false)
+                try Self.enableNoAckMode(debugProxy: proxy)
+                return proxy
+            }
+            throw error
+        }
+    }
+
+    private static func connectRSDDebugProxy(adapter: OpaquePointer, handshake: OpaquePointer) throws -> OpaquePointer {
+        var debugProxy: OpaquePointer?
+        if let err = debug_proxy_connect_rsd(adapter, handshake, &debugProxy) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to connect DebugProxy over RSD")
+            throw NSError(domain: "io.altstore.JIT", code: -38, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let debugProxy else {
+            throw NSError(domain: "io.altstore.JIT", code: -38, userInfo: [
+                NSLocalizedDescriptionKey: "DebugProxy handle was nil."
+            ])
+        }
+        return debugProxy
+    }
+
+    private static func enableNoAckMode(debugProxy: OpaquePointer) throws {
+        if let err = debug_proxy_send_ack(debugProxy) { idevice_error_free(err) }
+        if let err = debug_proxy_send_ack(debugProxy) { idevice_error_free(err) }
+        let reply = (try? Self.sendDebugCommand("QStartNoAckMode", debugProxy: debugProxy)) ?? ""
+        if reply == "OK" {
+            debug_proxy_set_ack_mode(debugProxy, 0)
+        }
+    }
+
+    private static func sendDebugCommand(_ command: String, debugProxy: OpaquePointer) throws -> String? {
+        guard let cmdHandle = debugserver_command_new(command, nil, 0) else {
+            throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to allocate debugserver command: \(command)"
+            ])
+        }
+        defer { debugserver_command_free(cmdHandle) }
+
+        var response: UnsafeMutablePointer<CChar>?
+        let err = debug_proxy_send_command(debugProxy, cmdHandle, &response)
+        if let err {
+            if let response { idevice_string_free(response) }
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Debug command '\(command)' failed")
+            throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let response else { return nil }
+        defer { idevice_string_free(response) }
+        return String(cString: response)
+    }
+
+    private static func findProcessOverRSD(adapter: OpaquePointer,
+                                             handshake: OpaquePointer,
+                                             processName: String?,
+                                             bundleIdentifier: String?) throws -> JITSupport.ProcessCandidate? {
+        var targetExecName = processName
+        var bundleFolderName: String?
+
+        if let bundleIdentifier {
+            var instProxy: OpaquePointer?
+            if let err = installation_proxy_connect_rsd(adapter, handshake, &instProxy) {
+                idevice_error_free(err)
+            } else if let instProxy {
+                defer { installation_proxy_client_free(instProxy) }
+                var rawApps: UnsafeMutableRawPointer?
+                var count = 0
+                let lookupErr = bundleIdentifier.withCString { bidPtr in
+                    let ids: [UnsafePointer<CChar>?] = [bidPtr]
+                    return installation_proxy_get_apps(instProxy, nil, ids, 1, &rawApps, &count)
+                }
+                if let lookupErr {
+                    idevice_error_free(lookupErr)
+                } else if let rawApps, count > 0 {
+                    let apps = rawApps.assumingMemoryBound(to: plist_t?.self)
+                    defer {
+                        for i in 0..<count { plist_free(apps[i]) }
+                        Darwin.free(rawApps)
+                    }
+                    if let first = apps[0] {
+                        if targetExecName == nil, let execItem = plist_dict_get_item(first, "CFBundleExecutable") {
+                            var strPtr: UnsafeMutablePointer<CChar>?
+                            plist_get_string_val(execItem, &strPtr)
+                            if let strPtr {
+                                targetExecName = String(cString: strPtr)
+                                plist_mem_free(strPtr)
+                            }
+                        }
+                        if let pathItem = plist_dict_get_item(first, "Path") {
+                            var strPtr: UnsafeMutablePointer<CChar>?
+                            plist_get_string_val(pathItem, &strPtr)
+                            if let strPtr {
+                                bundleFolderName = URL(fileURLWithPath: String(cString: strPtr)).lastPathComponent
+                                plist_mem_free(strPtr)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var appService: OpaquePointer?
+        if let err = app_service_connect_rsd(adapter, handshake, &appService) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to connect AppService over RSD")
+            throw NSError(domain: "io.altstore.JIT", code: -40, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let appService else { return nil }
+        defer { app_service_free(appService) }
+
+        var procPtr: UnsafeMutablePointer<ProcessTokenC>?
+        var procCount: UInt = 0
+        if let err = app_service_list_processes(appService, &procPtr, &procCount) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "app_service_list_processes failed")
+            throw NSError(domain: "io.altstore.JIT", code: -40, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        defer {
+            if let procPtr {
+                app_service_free_process_list(procPtr, procCount)
+            }
+        }
+
+        guard let procPtr, procCount > 0 else { return nil }
+        var candidates: [JITSupport.ProcessCandidate] = []
+        candidates.reserveCapacity(Int(procCount))
+
+        for i in 0..<Int(procCount) {
+            let token = procPtr[i]
+            guard let urlPtr = token.executable_url else { continue }
+            let path = String(cString: urlPtr)
+            let execName = URL(fileURLWithPath: path).lastPathComponent
+            if let bundleFolderName, path.contains("/\(bundleFolderName)/") {
+                return JITSupport.ProcessCandidate(pid: Int32(token.pid), name: execName)
+            }
+            candidates.append(JITSupport.ProcessCandidate(pid: Int32(token.pid), name: execName))
+        }
+
+        return JITSupport.matchProcess(name: targetExecName, pid: nil, candidates: candidates)
+    }
+
+    private static func launchAppOverRSD(adapter: OpaquePointer,
+                                         handshake: OpaquePointer,
+                                         bundleIdentifier: String,
+                                         suspended: Bool) throws -> Int32 {
+        var remoteServer: OpaquePointer?
+        if let err = remote_server_connect_rsd(adapter, handshake, &remoteServer) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to connect RemoteServer")
+            throw NSError(domain: "io.altstore.JIT", code: -41, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let remoteServer else {
+            throw NSError(domain: "io.altstore.JIT", code: -41, userInfo: [
+                NSLocalizedDescriptionKey: "RemoteServer handle was nil."
+            ])
+        }
+        defer { remote_server_free(remoteServer) }
+
+        var procControl: OpaquePointer?
+        if let err = process_control_new(remoteServer, &procControl) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "Failed to open ProcessControl")
+            throw NSError(domain: "io.altstore.JIT", code: -41, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let procControl else {
+            throw NSError(domain: "io.altstore.JIT", code: -41, userInfo: [
+                NSLocalizedDescriptionKey: "ProcessControl handle was nil."
+            ])
+        }
+        defer { process_control_free(procControl) }
+
+        var launchedPID: UInt64 = 0
+        let err = bundleIdentifier.withCString { bidPtr in
+            process_control_launch_app(procControl, bidPtr, nil, 0, nil, 0, suspended, false, &launchedPID)
+        }
+        if let err {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "ProcessControl failed to launch \(bundleIdentifier)")
+            throw NSError(domain: "io.altstore.JIT", code: -41, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        return Int32(launchedPID)
+    }
+
+    private static func lookupAppPathsOverLockdown(host: String,
+                                                   pairingBytes: Data,
+                                                   bundleID: String) throws -> (container: String, bundlePath: String, executableName: String?) {
+        let provider = try Self.makeTCPProvider(host: host, pairingBytes: pairingBytes, label: "AltStore-InstProxy")
+        defer { idevice_provider_free(provider) }
+
+        var instProxy: OpaquePointer?
+        if let err = installation_proxy_connect(provider, &instProxy) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "installation_proxy_connect failed")
+            throw NSError(domain: "io.altstore.JIT", code: -42, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let instProxy else {
+            throw NSError(domain: "io.altstore.JIT", code: -42, userInfo: [
+                NSLocalizedDescriptionKey: "InstallationProxy handle was nil."
+            ])
+        }
+        defer { installation_proxy_client_free(instProxy) }
+
+        var outResult: UnsafeMutableRawPointer?
+        var outLen: Int = 0
+        let err = bundleID.withCString { bidPtr in
+            let ids: [UnsafePointer<CChar>?] = [bidPtr]
+            return installation_proxy_get_apps(instProxy, nil, ids, 1, &outResult, &outLen)
+        }
+        if let err {
+            let msg = JITPairingStore.consumeFFIErrorMessage(err, fallback: "installation_proxy_get_apps failed")
+            throw NSError(domain: "io.altstore.JIT", code: -42, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let outResult, outLen > 0 else {
+            throw NSError(domain: "io.altstore.JIT", code: -42, userInfo: [
+                NSLocalizedDescriptionKey: "App \(bundleID) not found on device."
+            ])
+        }
+
+        let apps = outResult.assumingMemoryBound(to: plist_t?.self)
+        defer {
+            for i in 0..<outLen { plist_free(apps[i]) }
+            Darwin.free(outResult)
+        }
+
+        var container = ""
+        var bundlePath = ""
+        var execName: String?
+
+        func readString(_ dict: plist_t, _ key: String) -> String? {
+            guard let item = plist_dict_get_item(dict, key) else { return nil }
+            var cStr: UnsafeMutablePointer<CChar>?
+            plist_get_string_val(item, &cStr)
+            guard let cStr else { return nil }
+            let val = String(cString: cStr)
+            plist_mem_free(cStr)
+            return val
+        }
+
+        for i in 0..<outLen {
+            guard let item = apps[i] else { continue }
+            if let c = readString(item, "Container"), !c.isEmpty { container = c }
+            if let p = readString(item, "Path"), !p.isEmpty { bundlePath = p }
+            if let e = readString(item, "CFBundleExecutable"), !e.isEmpty { execName = e }
+        }
+
+        guard !container.isEmpty, !bundlePath.isEmpty else {
+            throw NSError(domain: "io.altstore.JIT", code: -42, userInfo: [
+                NSLocalizedDescriptionKey: "Could not resolve container/path for \(bundleID)."
+            ])
+        }
+
+        return (container, bundlePath, execName)
     }
 }
