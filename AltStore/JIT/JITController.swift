@@ -71,13 +71,15 @@ final class JITController {
             hasGetTaskAllow: hasGetTaskAllow,
             isSandboxed: isSandboxed,
             isDebugged: self.isDebugged,
-            isTrollStoreInstalled: environment.isInstalledByTrollStore || environment.trollStoreAppInstalled
+            isTrollStoreInstalled: environment.isInstalledByTrollStore || environment.trollStoreAppInstalled,
+            hasTrollStoreHelper: TrollStoreJIT.isAvailable,
+            hasJailbreakBridge: JailbreakBridge.isAvailable
         )
     }
 
-    // MARK: - Self-JIT via embedded AltServer debugserver
+    // MARK: - Self-JIT via ordered ladder (JailbreakBridge / TrollStoreJIT / embedded debugserver)
 
-    /// Enables JIT on AltStore itself using the detached debugserver helper (or pipelined RSP fallback).
+    /// Enables JIT on AltStore itself using the active pairing-free fast path or detached debugserver helper.
     /// Returns nil on success, or an actionable error message on failure.
     func enableJITThroughEmbeddedServer() -> String? {
         let result = OnDeviceJITAttacher.enableJIT(processName: "AltStore",
@@ -93,6 +95,7 @@ final class JITController {
             ServerActivityLog.shared.append(
                 category: "jit",
                 message: "JIT on for AltStore (pid \(outcome.pid)) via \(outcome.via)"
+                    + (outcome.endpoint.map { " [\($0)]" } ?? "")
             )
             return nil
 
@@ -139,8 +142,13 @@ final class JITController {
             "jit.transport": capability.transportStrategy.rawValue,
             "jit.ddi": capability.ddiStrategy.identifier,
             "jit.ddiCached": String(capability.hasLocalDDI),
+            "jit.trollStoreHelper": String(capability.hasTrollStoreHelper),
+            "jit.trollStoreHelperPath": TrollStoreJIT.helperPath ?? "none",
+            "jit.jailbreakBridge": String(capability.hasJailbreakBridge),
+            "jit.jailbreakBridgeDetail": JailbreakBridge.summary,
             "jit.lockdownPairing": String(capability.hasLockdownPairing),
             "jit.rpPairing": String(capability.hasRPPairing),
+            "jit.debugserverReady": String(capability.hasDebugserverReady),
             "jit.txmMode": String(JITPairingStore.shared.txmModeEnabled),
             "jit.preferredBackend": capability.preferredBackend.rawValue
         ]

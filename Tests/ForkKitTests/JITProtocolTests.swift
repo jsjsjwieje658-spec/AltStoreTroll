@@ -364,4 +364,55 @@ final class JITProtocolTests: XCTestCase {
         XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &badBuf), .checksumMismatch("OK"))
         XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &badBuf), .packet("OK"))
     }
+
+    // MARK: - Lockdown Endpoint Normalization, Ordering & QueryType Frame Codec
+
+    func testHostNormalizationAndLockdownOrderDemotesLoopback() {
+        XCTAssertEqual(EndpointDiscoveryPlanner.normalizeHost("10.7.0.1/32"), "10.7.0.1")
+        XCTAssertEqual(EndpointDiscoveryPlanner.normalizeHost(" 192.168.1.40 / 24 "), "192.168.1.40")
+        XCTAssertEqual(EndpointDiscoveryPlanner.normalizeHost("fe80::1/128"), "fe80::1")
+        XCTAssertNil(EndpointDiscoveryPlanner.normalizeHost("   "))
+        XCTAssertNil(EndpointDiscoveryPlanner.normalizeHost("10.7.0.1/notacidr"))
+
+        let candidates = [
+            JITEndpointCandidate(host: "127.0.0.1", source: .loopback),
+            JITEndpointCandidate(host: "192.168.1.15", source: .wifi),
+            JITEndpointCandidate(host: "10.7.0.1/32", source: .vpnUtun),
+            JITEndpointCandidate(host: "10.7.0.99", source: .manual),
+        ]
+
+        let ordered = EndpointDiscoveryPlanner.lockdownOrder(candidates)
+        XCTAssertEqual(ordered.map(\.host), ["10.7.0.99", "10.7.0.1", "192.168.1.15", "127.0.0.1"])
+        XCTAssertEqual(ordered.last?.source, .loopback)
+    }
+
+    func testLockdownProbeCodecEncodesQueryTypeAndDecodesPlistFrames() throws {
+        let req = LockdownProbeCodec.queryTypeRequestPacket()
+        XCTAssertGreaterThan(req.count, 4)
+        let reqLength = req.prefix(4).withUnsafeBytes { raw in
+            UInt32(bigEndian: raw.load(as: UInt32.self))
+        }
+        XCTAssertEqual(Int(reqLength), req.count - 4)
+        let reqPlist = try PropertyListSerialization.propertyList(from: Data(req.dropFirst(4)), format: nil) as? [String: Any]
+        XCTAssertEqual(reqPlist?["Request"] as? String, "QueryType")
+
+        let replyDict: [String: Any] = ["Request": "QueryType", "Type": "com.apple.mobile.lockdown"]
+        for format in [PropertyListSerialization.PropertyListFormat.xml, .binary] {
+            let body = try PropertyListSerialization.data(fromPropertyList: replyDict, format: format, options: 0)
+            var frame = Data()
+            var beLen = UInt32(body.count).bigEndian
+            withUnsafeBytes(of: &beLen) { frame.append(contentsOf: $0) }
+            frame.append(body)
+
+            let parsed = LockdownProbeCodec.parseResponsePacket(frame)
+            XCTAssertEqual(parsed, .validLockdown(type: "com.apple.mobile.lockdown"))
+        }
+
+        // Truncated or oversized headers handled cleanly
+        XCTAssertEqual(LockdownProbeCodec.parseResponsePacket(Data([0x00, 0x01])), .incomplete(expectedLength: nil))
+        XCTAssertEqual(LockdownProbeCodec.parseResponsePacket(Data([0x00, 0x00, 0x00, 0x64, 0x3C])), .incomplete(expectedLength: 104))
+        guard case .unexpectedPayload = LockdownProbeCodec.parseResponsePacket(Data([0x01, 0x00, 0x00, 0x00, 0x3C])) else {
+            return XCTFail("Oversized header should return unexpectedPayload")
+        }
+    }
 }

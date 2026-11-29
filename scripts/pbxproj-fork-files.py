@@ -107,6 +107,8 @@ SOURCES = [
     # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",
+    "AltStore/JIT/TrollStoreJIT.swift",
+    "AltStore/JIT/JailbreakBridge.swift",
     "AltStore/JIT/JITPairingStore.swift",
     "AltStore/JIT/JITEndpointDiscovery.swift",
     "AltStore/JIT/DeveloperDiskImageService.swift",

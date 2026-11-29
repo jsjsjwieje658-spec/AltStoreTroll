@@ -188,7 +188,7 @@ struct EmbeddedServerRequestHandler: RequestHandler {
         let processID = request.processID.map { Int32($0) }
 
         let requestedName = processName ?? processID.map(String.init) ?? "unknown process"
-        OperationJournalRecorder.shared.note("enableJIT", "embedded debugserver requested for " + requestedName)
+        OperationJournalRecorder.shared.note("enableJIT", "JIT enable requested for " + requestedName)
         ServerActivityLog.shared.append(category: "jit", message: "request enableJIT for " + requestedName)
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -197,7 +197,7 @@ struct EmbeddedServerRequestHandler: RequestHandler {
             switch result {
             case .success(let outcome):
                 OperationJournalRecorder.shared.note("enableJIT",
-                                                     "debugserver attached pid " + String(outcome.pid) + " ("
+                                                     "JIT enabled pid " + String(outcome.pid) + " ("
                                                      + outcome.processName + ") via " + outcome.via
                                                      + ", csops "
                                                      + (outcome.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "?")

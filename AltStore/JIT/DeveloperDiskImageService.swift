@@ -214,7 +214,7 @@ final class DeveloperDiskImageService {
             }
             defer { image_mounter_free(mounter) }
 
-            if Self.isImageMounted(mounter: mounter, imageType: "Personalized") {
+            if try Self.checkImageMounted(mounter: mounter, imageType: "Personalized") {
                 progressHandler?(1.0, "Personalized DDI already mounted.")
                 return
             }
@@ -259,31 +259,105 @@ final class DeveloperDiskImageService {
         }
     }
 
-    // MARK: - Mounting (Lockdown TCP provider: iOS 14–16)
+    // MARK: - Mounting (Lockdown TCP with retained LockdownClient: iOS 14–16)
 
-    /// Ensures the Legacy DeveloperDiskImage is mounted over a Lockdown TCP provider on iOS < 17.
-    /// Note: `image_mounter_connect` frees `provider` on error, so caller gives up ownership via `takeProvider`.
-    func ensureLegacyMountedOverProvider(makeProvider: () throws -> OpaquePointer,
-                                         osMajor: Int,
-                                         osMinor: Int,
-                                         progressHandler: ((Double, String) -> Void)? = nil) throws {
-        let provider = try makeProvider()
-        var mounter: OpaquePointer?
-        if let connErr = image_mounter_connect(provider, &mounter) {
-            // `image_mounter_connect` frees `provider` inside its Err branch.
-            let msg = JITPairingStore.consumeFFIErrorMessage(connErr, fallback: "Failed to connect to MobileImageMounter")
+    /// Ensures the Legacy DeveloperDiskImage is mounted on iOS < 17 using the exact
+    /// iOS <= 16 `MobileImageMounter` protocol:
+    ///   1. Keep a `LockdownClient` session alive across the entire mounter lifetime
+    ///      (unlike `image_mounter_connect`, which drops its temporary `LockdownClient`
+    ///      immediately and causes iOS 16 `mobile_image_mounter` to tear down).
+    ///   2. Start `com.apple.mobile.mobile_image_mounter`, upgrade to TLS when requested,
+    ///      and wrap with `image_mounter_new`.
+    ///   3. Query `GetValue("ProductVersion")` on the retained `LockdownClient` right after
+    ///      creating `ImageMounter` (mirrors `idevice`'s `mobile_image_mounter.rs` note).
+    ///   4. Free `mounter` BEFORE freeing `lockdown` (LIFO `defer`).
+    func ensureLegacyMountedOverHost(host: String,
+                                     port: UInt16 = EndpointDiscoveryPlanner.lockdownPort,
+                                     pairingBytes: Data,
+                                     osMajor: Int,
+                                     osMinor: Int,
+                                     progressHandler: ((Double, String) -> Void)? = nil) throws {
+        var pairingHandle: OpaquePointer?
+        let pfErr = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pairingHandle)
+        }
+        if let pfErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(pfErr, fallback: "Invalid Lockdown pairing file")
             throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
         }
-        defer { idevice_provider_free(provider) }
+        guard let pairingHandle else {
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                NSLocalizedDescriptionKey: "Lockdown pairing file handle was nil."
+            ])
+        }
+        defer { idevice_pairing_file_free(pairingHandle) }
 
+        let lockdownSocket = try Self.connectTCPSocket(host: host, port: port, label: "AltStore-DDI-Lockdown")
+        var lockdown: OpaquePointer?
+        if let clientErr = lockdownd_new(lockdownSocket, &lockdown) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(clientErr, fallback: "Failed to create lockdownd client")
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let lockdown else {
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                NSLocalizedDescriptionKey: "lockdownd handle was nil."
+            ])
+        }
+        defer { lockdownd_client_free(lockdown) }
+
+        if let sessErr = lockdownd_start_session(lockdown, pairingHandle) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(sessErr, fallback: "Lockdown StartSession failed")
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+
+        var mounterPort: UInt16 = 0
+        var mounterSSL = false
+        let startErr = "com.apple.mobile.mobile_image_mounter".withCString { servicePtr in
+            lockdownd_start_service(lockdown, servicePtr, &mounterPort, &mounterSSL)
+        }
+        if let startErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(startErr, fallback: "Failed to start MobileImageMounter service")
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard mounterPort > 0 else {
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                NSLocalizedDescriptionKey: "MobileImageMounter returned port 0."
+            ])
+        }
+
+        let mounterSocket = try Self.connectTCPSocket(host: host, port: mounterPort, label: "AltStore-DDI-Mounter")
+        if mounterSSL {
+            if let tlsErr = idevice_start_session(mounterSocket, pairingHandle, false) {
+                idevice_free(mounterSocket)
+                let msg = JITPairingStore.consumeFFIErrorMessage(tlsErr, fallback: "MobileImageMounter TLS handshake failed")
+                throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+        }
+
+        var mounter: OpaquePointer?
+        if let mounterErr = image_mounter_new(mounterSocket, &mounter) {
+            let msg = JITPairingStore.consumeFFIErrorMessage(mounterErr, fallback: "Failed to wrap MobileImageMounter socket")
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
         guard let mounter else {
             throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
                 NSLocalizedDescriptionKey: "ImageMounter handle was nil."
             ])
         }
+        // Freed BEFORE `lockdown` (LIFO defer order).
         defer { image_mounter_free(mounter) }
 
-        if Self.isImageMounted(mounter: mounter, imageType: "Developer") {
+        // Keep `lockdownd` happy on iOS 16: query a lockdown value AFTER creating ImageMounter
+        // while `lockdown` remains open (required by `idevice`'s `mobile_image_mounter.rs`).
+        var productVersionPlist: plist_t?
+        if let pvErr = lockdownd_get_value(lockdown, "ProductVersion", nil, &productVersionPlist) {
+            idevice_error_free(pvErr)
+        } else if let productVersionPlist {
+            plist_free(productVersionPlist)
+        }
+
+        if try Self.checkImageMounted(mounter: mounter, imageType: "Developer") {
             progressHandler?(1.0, "Developer Disk Image already mounted.")
             return
         }
@@ -315,7 +389,35 @@ final class DeveloperDiskImageService {
 
     // MARK: - Helpers
 
-    private static func isImageMounted(mounter: OpaquePointer, imageType: String) -> Bool {
+    private static func connectTCPSocket(host: String, port: UInt16, label: String) throws -> OpaquePointer {
+        guard let addressData = JITEndpointDiscovery.sockaddrData(host: host, port: port) else {
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid IP address for DDI socket: \(host)"
+            ])
+        }
+
+        var socketHandle: OpaquePointer?
+        let sockErr = addressData.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let saPtr = raw.baseAddress?.assumingMemoryBound(to: idevice_sockaddr.self) else { return nil }
+            return label.withCString { labelPtr in
+                idevice_new_tcp_socket(saPtr, idevice_socklen_t(addressData.count), labelPtr, &socketHandle)
+            }
+        }
+        if let sockErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(sockErr, fallback: "TCP connect to \(host):\(port) failed")
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let socketHandle else {
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                NSLocalizedDescriptionKey: "TCP socket handle for \(host):\(port) was nil."
+            ])
+        }
+        return socketHandle
+    }
+
+    /// Checks whether a Developer image is mounted, distinguishing "not mounted yet"
+    /// (`IdeviceError::NotFound = 20` / `ImageNotMounted = 29`) from transport drops (`Socket = 1`, etc.).
+    private static func checkImageMounted(mounter: OpaquePointer, imageType: String) throws -> Bool {
         var sigPtr: UnsafeMutablePointer<UInt8>?
         var sigLen: Int = 0
         let lookupErr = imageType.withCString { typePtr in
@@ -324,25 +426,36 @@ final class DeveloperDiskImageService {
         if let sigPtr {
             idevice_data_free(sigPtr, UInt(sigLen))
         }
-        if lookupErr == nil && sigLen > 0 {
-            return true
-        }
         if let lookupErr {
-            idevice_error_free(lookupErr)
-        }
+            let lookupCode = lookupErr.pointee.code
+            let lookupMsg = JITPairingStore.consumeFFIErrorMessage(lookupErr, fallback: "MobileImageMounter LookupImage failed")
+            if lookupCode == 20 || lookupCode == 29 { // NotFound / ImageNotMounted
+                return false
+            }
 
-        var devicesPtr: UnsafeMutablePointer<plist_t?>?
-        var devicesLen: Int = 0
-        let copyErr = image_mounter_copy_devices(mounter, &devicesPtr, &devicesLen)
-        if let copyErr {
-            idevice_error_free(copyErr)
+            // Fallback to CopyDevices in case the OS version uses CopyDevices cleanly,
+            // otherwise propagate the transport error loudly rather than pretending unmounted.
+            var devicesPtr: UnsafeMutablePointer<plist_t?>?
+            var devicesLen: Int = 0
+            let copyErr = image_mounter_copy_devices(mounter, &devicesPtr, &devicesLen)
+            if let copyErr {
+                let copyCode = copyErr.pointee.code
+                let copyMsg = JITPairingStore.consumeFFIErrorMessage(copyErr, fallback: "MobileImageMounter CopyDevices failed")
+                if copyCode == 20 || copyCode == 29 {
+                    return false
+                }
+                throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                    NSLocalizedDescriptionKey: "\(lookupMsg); \(copyMsg)"
+                ])
+            }
+            if let devicesPtr, devicesLen > 0 {
+                idevice_plist_array_free(devicesPtr, UInt(devicesLen))
+                return true
+            }
             return false
         }
-        if let devicesPtr, devicesLen > 0 {
-            idevice_plist_array_free(devicesPtr, UInt(devicesLen))
-            return true
-        }
-        return false
+
+        return sigLen > 0
     }
 
     private static func readChipIDOverRSD(adapter: OpaquePointer, handshake: OpaquePointer) throws -> UInt64 {

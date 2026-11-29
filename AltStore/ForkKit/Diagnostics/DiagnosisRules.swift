@@ -411,11 +411,11 @@ public enum DiagnosisRules {
         case 11: // unknownRequest — surfaced when debugserver JIT prerequisites or attach failed
             return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
                 id: "altserver.jitNotAvailableInProcess",
-                title: "The embedded AltServer could not grant JIT via debugserver",
-                explanation: "\"Enable JIT\" drives Apple's platform debugserver / DebugProxy through the embedded AltServer (via IDevice: Lockdown TCP on iOS 14–16, CoreDeviceProxy on iOS 17.0–17.3, or RemotePairing on iOS 17.4–26+). Check `jit.reason`, `jit.transport`, `jit.endpoint`, and `jit.target.amfi` to see whether pairing, endpoint reachability, Developer Disk Image mounting, or the target app's get-task-allow entitlement failed.",
+                title: "The embedded AltServer could not grant JIT",
+                explanation: "\"Enable JIT\" tries pairing-free fast paths first when present (TrollStore/TrollStoreLite helper and active jailbreak libjailbreak) and otherwise drives Apple's platform debugserver / DebugProxy through the embedded AltServer (Lockdown TCP on iOS 14–16, CoreDeviceProxy on iOS 17.0–17.3, or RemotePairing on iOS 17.4–26+). Check `jit.reason`, `jit.transport`, `jit.endpoint`, and `jit.target.amfi` to see whether pairing, VPN/Wi-Fi Sync (`EnableWifiConnections`), Developer Disk Image mounting, or the target app's get-task-allow entitlement failed.",
                 remediation: [
-                    "Make sure a pairing file is saved in Settings → Enable JIT (Pair This Device on iOS 17.4+, or Import Pairing File for .mobiledevicepairing / RPPairing).",
-                    "Ensure the local tunnel/endpoint is reachable: connect LocalDevVPN / StosVPN (10.7.0.1) on iOS 17.4+, or verify loopback/Wi-Fi on iOS 14–17.3.",
+                    "On iOS 14–17.3 without an active jailbreak/TrollStore helper: export a `.mobiledevicepairing` file once over USB with Wi-Fi Sync (`EnableWifiConnections`) turned on, import it in Settings → Enable JIT, and connect LocalDevVPN / StosVPN (10.7.0.1) or local Wi-Fi — stock iOS `lockdownd` blocks pairing and rejects `127.0.0.1` loopback.",
+                    "On iOS 17.4+: pair via Settings → Enable JIT → Pair This Device (RPPairing) and keep LocalDevVPN / StosVPN (10.7.0.1) connected.",
                     "Confirm Developer Mode is enabled on iOS 16+: Settings → Privacy & Security → Developer Mode → On.",
                     "Confirm the target app is running and carries get-task-allow (TrollStore installs and developer-signed apps include it).",
                     "On iOS 26+ TXM devices, enable TXM Breakpoint Mode in Settings → Enable JIT if the app expects brk #0xf00d page preparation.",

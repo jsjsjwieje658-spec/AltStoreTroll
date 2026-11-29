@@ -85,6 +85,10 @@ public enum JITDDIStrategy: Equatable, Codable, Sendable {
 }
 
 public enum JITBackend: String, Codable, CaseIterable, Sendable {
+    /// Pairing-free fast path via TrollStore / TrollStoreLite root helper (`trollstorehelper enable-jit`).
+    case trollStoreHelper
+    /// Pairing-free fast path on actively jailbroken devices via `libjailbreak` (`jbclient_platform_set_process_debugged`).
+    case jailbreakBridge
     /// Embedded AltServer connects to iOS 17.4+ `remoted` via `RPPairing` + Local VPN/loopback.
     case remotePairingTunnel
     /// Embedded AltServer connects to iOS 17.0–17.3.x `CoreDeviceProxy` via Lockdown TCP -> RSD.
@@ -94,11 +98,13 @@ public enum JITBackend: String, Codable, CaseIterable, Sendable {
     /// Self-JIT via a spawned helper child connecting through the embedded AltServer debugserver path
     /// so `AltStore` itself never deadlocks waiting on its own frozen threads.
     case selfDetachedHelper
-    /// Missing pairing file or reachable endpoint on this device.
+    /// Missing fast path, pairing file, or reachable endpoint on this device.
     case unavailable
 
     public var localizedTitle: String {
         switch self {
+        case .trollStoreHelper: return "TrollStore Helper (pairing-free)"
+        case .jailbreakBridge: return "Jailbreak Bridge (libjailbreak)"
         case .remotePairingTunnel: return "RemotePairing debugserver"
         case .coreDeviceProxy: return "CoreDeviceProxy debugserver"
         case .lockdownDebugServer: return "Lockdown debugserver"
@@ -120,6 +126,8 @@ public struct JITCapability: Equatable, Sendable {
     /// `csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once debugserver attached & detached.
     public var isDebugged: Bool
     public var isTrollStoreInstalled: Bool
+    public var hasTrollStoreHelper: Bool
+    public var hasJailbreakBridge: Bool
 
     public init(osMajorVersion: Int = 16,
                 osMinorVersion: Int = 0,
@@ -130,7 +138,9 @@ public struct JITCapability: Equatable, Sendable {
                 hasGetTaskAllow: Bool = false,
                 isSandboxed: Bool = true,
                 isDebugged: Bool = false,
-                isTrollStoreInstalled: Bool = false) {
+                isTrollStoreInstalled: Bool = false,
+                hasTrollStoreHelper: Bool = false,
+                hasJailbreakBridge: Bool = false) {
         self.osMajorVersion = osMajorVersion
         self.osMinorVersion = osMinorVersion
         self.hasLockdownPairing = hasLockdownPairing
@@ -141,6 +151,8 @@ public struct JITCapability: Equatable, Sendable {
         self.isSandboxed = isSandboxed
         self.isDebugged = isDebugged
         self.isTrollStoreInstalled = isTrollStoreInstalled
+        self.hasTrollStoreHelper = hasTrollStoreHelper
+        self.hasJailbreakBridge = hasJailbreakBridge
     }
 
     public var transportStrategy: JITTransportStrategy {
@@ -160,25 +172,35 @@ public struct JITCapability: Equatable, Sendable {
         }
     }
 
+    public var hasDebugserverReady: Bool {
+        self.hasRequiredPairing && self.hasReachableEndpoint
+    }
+
     public var availableBackends: [JITBackend] {
-        guard self.hasRequiredPairing, self.hasReachableEndpoint else {
-            return [.unavailable]
+        var backends: [JITBackend] = []
+        if self.hasTrollStoreHelper {
+            backends.append(.trollStoreHelper)
+        }
+        if self.hasJailbreakBridge {
+            backends.append(.jailbreakBridge)
         }
 
-        var backends: [JITBackend]
-        switch self.transportStrategy {
-        case .remotePairing:
-            backends = [.remotePairingTunnel]
-        case .coreDeviceProxy:
-            backends = [.coreDeviceProxy]
-        case .lockdownTCP:
-            backends = [.lockdownDebugServer]
+        if self.hasRequiredPairing && self.hasReachableEndpoint {
+            switch self.transportStrategy {
+            case .remotePairing:
+                backends.append(.remotePairingTunnel)
+            case .coreDeviceProxy:
+                backends.append(.coreDeviceProxy)
+            case .lockdownTCP:
+                backends.append(.lockdownDebugServer)
+            }
+
+            if !self.isSandboxed {
+                backends.append(.selfDetachedHelper)
+            }
         }
 
-        if !self.isSandboxed {
-            backends.append(.selfDetachedHelper)
-        }
-        return backends
+        return backends.isEmpty ? [.unavailable] : backends
     }
 
     public var preferredBackend: JITBackend {
@@ -317,20 +339,53 @@ public enum JITSupport {
         if capability.isDebugged {
             return "JIT is enabled in this process (CS_DEBUGGED)."
         }
+        if capability.hasTrollStoreHelper || capability.hasJailbreakBridge {
+            let extra = capability.hasDebugserverReady ? "" : " (pairing-free)"
+            return "Ready — \(capability.preferredBackend.localizedTitle)\(extra)."
+        }
         if capability.isJITAvailable {
             return "Ready — the embedded AltServer can grant JIT via \(capability.preferredBackend.localizedTitle)."
         }
+        return self.debugserverStatusLine(capability: capability)
+    }
+
+    public static func debugserverStatusLine(capability: JITCapability) -> String {
+        if capability.hasDebugserverReady {
+            switch capability.transportStrategy {
+            case .remotePairing:
+                return "Ready — RemotePairing debugserver"
+            case .coreDeviceProxy:
+                return "Ready — CoreDeviceProxy debugserver"
+            case .lockdownTCP:
+                return "Ready — Lockdown debugserver"
+            }
+        }
         if !capability.hasRequiredPairing {
-            return "Pairing file needed — pair this device or import a pairing file below."
+            switch capability.transportStrategy {
+            case .remotePairing:
+                return "Pairing file needed — pair this device (RPPairing) or import a file below."
+            case .lockdownTCP, .coreDeviceProxy:
+                return "Pairing file needed — import a USB-generated .mobiledevicepairing file below."
+            }
         }
         if !capability.hasReachableEndpoint {
-            return "Tunnel or loopback endpoint not reachable yet — connect LocalDevVPN / StosVPN or set a manual endpoint."
+            switch capability.transportStrategy {
+            case .remotePairing:
+                return "Tunnel endpoint not reachable yet — connect LocalDevVPN / StosVPN (10.7.0.1) or set a manual endpoint."
+            case .lockdownTCP, .coreDeviceProxy:
+                return "Lockdown endpoint not reachable — connect LocalDevVPN / StosVPN (10.7.0.1) or enable Wi-Fi Sync."
+            }
         }
-        return "JIT prerequisites incomplete."
+        return "Debugserver prerequisites incomplete."
     }
 
     public static func unavailableReason(capability: JITCapability) -> String? {
         guard !capability.isJITAvailable else { return nil }
+        return self.debugserverUnavailableReason(capability: capability)
+    }
+
+    public static func debugserverUnavailableReason(capability: JITCapability) -> String? {
+        guard !capability.hasDebugserverReady else { return nil }
 
         if !capability.hasRequiredPairing {
             switch capability.transportStrategy {
@@ -339,13 +394,19 @@ public enum JITSupport {
                     + "Use Pair This Device or import a pairing file (SideStore / StikDebug / Jitterbug / pymobiledevice3)."
             case .lockdownTCP, .coreDeviceProxy:
                 return "Missing a Lockdown pairing file (.mobiledevicepairing / .plist) for iOS \(capability.osMajorVersion).\(capability.osMinorVersion). "
-                    + "Import a pairing file from a trusted Mac/PC (or pair over network if reachable)."
+                    + "Stock lockdownd rejects TCP/loopback pairing, so generate this file once via USB with Wi-Fi Sync enabled and import it here."
             }
         }
 
         if !capability.hasReachableEndpoint {
-            return "No reachable device debugging endpoint was found. Connect LocalDevVPN / StosVPN (10.7.0.1) "
-                + "or verify loopback / local Wi-Fi reachability."
+            switch capability.transportStrategy {
+            case .remotePairing:
+                return "No reachable device debugging endpoint was found. Connect LocalDevVPN / StosVPN (10.7.0.1) "
+                    + "or verify Bonjour / manual endpoint reachability."
+            case .lockdownTCP, .coreDeviceProxy:
+                return "No reachable lockdownd endpoint answered QueryType on port 62078. Connect LocalDevVPN / StosVPN (10.7.0.1) "
+                    + "or ensure Wi-Fi Sync (EnableWifiConnections) is turned on for this USB pairing record (stock iOS rejects 127.0.0.1)."
+            }
         }
 
         return nil
@@ -359,9 +420,9 @@ public enum JITSupport {
         case .remotePairing:
             lines.append("iOS 17.4+ requires an RPPairing file and a local loopback VPN (LocalDevVPN or StosVPN) so AltStore can reach remoted.")
         case .coreDeviceProxy:
-            lines.append("iOS 17.0–17.3.x requires a Lockdown pairing file (.mobiledevicepairing) and a reachable CoreDeviceProxy endpoint (127.0.0.1 when unsandboxed, or LocalDevVPN/Wi-Fi).")
+            lines.append("iOS 17.0–17.3.x debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching CoreDeviceProxy over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). TrollStore / active jailbreak fast paths need no pairing.")
         case .lockdownTCP:
-            lines.append("iOS 14–16 requires a Lockdown pairing file (.mobiledevicepairing) and a reachable lockdownd endpoint (127.0.0.1 when unsandboxed, or LocalDevVPN/Wi-Fi).")
+            lines.append("iOS 14–16 debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching lockdownd over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). TrollStore / active jailbreak fast paths need no pairing.")
         }
 
         lines.append("Developer Mode must be enabled on iOS 16+: Settings → Privacy & Security → Developer Mode → On.")

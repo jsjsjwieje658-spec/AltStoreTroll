@@ -244,18 +244,110 @@ public struct JITEndpointCandidate: Equatable, Sendable {
     }
 }
 
+public enum LockdownProbeCodec {
+
+    public enum ProbePacketParseResult: Equatable, Sendable {
+        case incomplete(expectedLength: Int?)
+        case validLockdown(type: String)
+        case unexpectedPayload(String)
+    }
+
+    public static let maxProbeFrameBytes = 1024 * 1024
+
+    public static func queryTypeRequestPacket(label: String = "AltStore") -> Data {
+        let plist: [String: Any] = [
+            "Label": label,
+            "Request": "QueryType"
+        ]
+        return (try? self.encodePacket(plist: plist)) ?? Data()
+    }
+
+    public static func encodePacket(plist: [String: Any]) throws -> Data {
+        let payload = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        var beLength = UInt32(payload.count).bigEndian
+        var frame = Data(bytes: &beLength, count: 4)
+        frame.append(payload)
+        return frame
+    }
+
+    public static func parseResponsePacket(_ buffer: Data) -> ProbePacketParseResult {
+        guard buffer.count >= 4 else {
+            return .incomplete(expectedLength: nil)
+        }
+
+        let start = buffer.startIndex
+        let length = (Int(buffer[start]) << 24)
+            | (Int(buffer[start + 1]) << 16)
+            | (Int(buffer[start + 2]) << 8)
+            | Int(buffer[start + 3])
+
+        guard length > 0, length <= self.maxProbeFrameBytes else {
+            return .unexpectedPayload("Invalid lockdownd frame length \(length).")
+        }
+
+        let totalLength = 4 + length
+        guard buffer.count >= totalLength else {
+            return .incomplete(expectedLength: totalLength)
+        }
+
+        let body = buffer[(start + 4)..<(start + totalLength)]
+        guard let raw = try? PropertyListSerialization.propertyList(from: Data(body), options: [], format: nil),
+              let dict = raw as? [String: Any] else {
+            return .unexpectedPayload("lockdownd probe response was not a valid plist dictionary.")
+        }
+
+        if let type = dict["Type"] as? String, !type.isEmpty {
+            return .validLockdown(type: type)
+        }
+        if let err = dict["Error"] as? String, !err.isEmpty {
+            return .unexpectedPayload("lockdownd returned error: \(err)")
+        }
+        return .unexpectedPayload("lockdownd response missing Type field.")
+    }
+}
+
 public enum EndpointDiscoveryPlanner {
     public static let lockdownPort: UInt16 = 62078
     public static let defaultLocalVPNHost = "10.7.0.1"
     public static let defaultLoopbackHost = "127.0.0.1"
     public static let remotePairingPortRange: ClosedRange<UInt16> = 49152...65535
 
+    /// Normalizes a user-entered or cached endpoint host (trims whitespace and strips CIDR
+    /// suffix such as `/32` copied from LocalDevVPN / StosVPN).
+    public static func normalizeHost(_ rawHost: String) -> String? {
+        var cleaned = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        if let slashIndex = cleaned.lastIndex(of: "/") {
+            let suffix = cleaned[cleaned.index(after: slashIndex)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !suffix.isEmpty, suffix.allSatisfy({ ("0"..."9").contains($0) }) else {
+                return nil
+            }
+            cleaned = String(cleaned[..<slashIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    /// Orders candidate endpoints specifically for `lockdownd` (TCP port 62078):
+    /// `manual` -> `vpnUtun` (`10.7.0.1` first) -> `wifi` (`en0`) -> `loopback` (`127.0.0.1` LAST).
+    /// Stock iOS `lockdownd` rejects `127.0.0.1` immediately after TCP accept (`ECONNRESET` / `EPIPE`),
+    /// so loopback must never shadow `10.7.0.1` or Wi-Fi.
+    public static func lockdownOrder(_ candidates: [JITEndpointCandidate]) -> [JITEndpointCandidate] {
+        self.orderCandidates(candidates, preferLoopbackFirst: false)
+    }
+
     /// Orders and deduplicates candidate endpoints, keeping the highest-priority source for each `(host, port)`.
     public static func orderCandidates(_ candidates: [JITEndpointCandidate],
                                        preferLoopbackFirst: Bool = false) -> [JITEndpointCandidate] {
-        let filtered = candidates.filter { !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let normalized: [JITEndpointCandidate] = candidates.compactMap { candidate in
+            guard let host = self.normalizeHost(candidate.host) else { return nil }
+            var copy = candidate
+            copy.host = host
+            return copy
+        }
 
-        let sorted = filtered.sorted { lhs, rhs in
+        let sorted = normalized.sorted { lhs, rhs in
             let lhsRank = self.rank(lhs, preferLoopbackFirst: preferLoopbackFirst)
             let rhsRank = self.rank(rhs, preferLoopbackFirst: preferLoopbackFirst)
             if lhsRank != rhsRank {
@@ -273,12 +365,9 @@ public enum EndpointDiscoveryPlanner {
         var seen = Set<String>()
         var unique: [JITEndpointCandidate] = []
         for candidate in sorted {
-            let trimmedHost = candidate.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = "\(trimmedHost):\(candidate.port.map(String.init) ?? "*")"
+            let key = "\(candidate.host):\(candidate.port.map(String.init) ?? "*")"
             if seen.insert(key).inserted {
-                var clean = candidate
-                clean.host = trimmedHost
-                unique.append(clean)
+                unique.append(candidate)
             }
         }
         return unique
@@ -291,7 +380,7 @@ public enum EndpointDiscoveryPlanner {
         case .bonjour:
             return 1
         case .loopback:
-            return preferLoopbackFirst ? 2 : 3
+            return preferLoopbackFirst ? 2 : 5
         case .vpnUtun:
             return preferLoopbackFirst ? 3 : 2
         case .wifi:

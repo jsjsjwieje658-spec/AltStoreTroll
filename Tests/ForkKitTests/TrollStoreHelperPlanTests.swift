@@ -261,4 +261,16 @@ final class TrollStoreHelperPlanTests: XCTestCase {
 
         XCTAssertNotEqual(DiagnosisRules.resolve(input).ruleID, "appleApi.htmlInsteadOfPlist")
     }
+
+    func testTrollStoreLiteAndRoothidePathsSupported() {
+        XCTAssertTrue(TrollStoreHelperPlan.wellKnownApplicationPaths.contains("/var/jb/Applications/TrollStoreLite.app"))
+        XCTAssertTrue(TrollStoreHelperPlan.wellKnownApplicationPaths.contains("/Applications/TrollStoreLite.app"))
+        XCTAssertTrue(TrollStoreHelperPlan.bundleIdentifiers.contains("com.opa334.TrollStoreLite"))
+
+        XCTAssertTrue(TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(".jbroot-1234567890ABCDEF"))
+        XCTAssertTrue(TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(".jbroot-0123456789abcdef"))
+        XCTAssertFalse(TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(".jbroot-short"))
+        XCTAssertFalse(TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName("jbroot-1234567890abcdef"))
+        XCTAssertFalse(TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(".jbroot-1234567890abcdeg"))
+    }
 }

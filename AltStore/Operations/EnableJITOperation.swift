@@ -136,11 +136,12 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                     return
 
                 case .needsManualLaunch(let reason):
-                    // If our embedded debugserver engine is configured (pairing + endpoint), it can still find
-                    // or launch the process over RSD ProcessControl / Lockdown debugserver even when LaunchServices refused.
-                    if JITController.shared.makeCapability(checkEndpoint: false).hasRequiredPairing
+                    // If a pairing-free TrollStore helper or the embedded debugserver engine is configured,
+                    // it can still find or launch the process even when local LaunchServices refused.
+                    let capability = JITController.shared.makeCapability(checkEndpoint: false)
+                    if capability.hasTrollStoreHelper || capability.hasRequiredPairing
                     {
-                        OperationJournalRecorder.shared.note("enableJIT", "local launch skipped; trying embedded debugserver directly")
+                        OperationJournalRecorder.shared.note("enableJIT", "local launch skipped; trying embedded JIT path directly")
                         self.sendAttachRequest(server: server,
                                                udid: udid,
                                                processName: processName,
@@ -286,10 +287,12 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
         guard let reason = JITAttachReportStore.shared.lastFailure else { return error }
 
         let capability = JITController.shared.makeCapability(checkEndpoint: false)
+        let extraReason = JITSupport.unavailableReason(capability: capability)
+            ?? (!capability.hasDebugserverReady ? JITSupport.debugserverUnavailableReason(capability: capability) : nil)
         let hint: String
-        if !capability.hasRequiredPairing
+        if let extraReason
         {
-            hint = " " + (JITSupport.unavailableReason(capability: capability) ?? "")
+            hint = " " + extraReason
         }
         else
         {

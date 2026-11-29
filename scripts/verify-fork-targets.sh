@@ -56,7 +56,7 @@ while IFS= read -r file; do
   fi
 
   ok "$file"
-done < <(find AltStore/ForkKit AltStore/EmbeddedServer AltStore/Diagnostics -name '*.swift' | sort)
+done < <(find AltStore/ForkKit AltStore/EmbeddedServer AltStore/Diagnostics AltStore/JIT -name '*.swift' | sort)
 
 echo "==> 2/4 No duplicated object ids"
 duplicates="$(grep -oE "^\s+[A-F0-9]{24} /\*.*\*/ = \{" "$PROJECT" | awk '{print $1}' | sort | uniq -d)"

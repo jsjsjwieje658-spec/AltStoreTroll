@@ -102,29 +102,54 @@ final class TrollStoreHelperRunner {
         )
     }
 
-    /// TrollStore.app bundles discovered in the container tree (never in `/Applications`,
-    /// which `TrollStoreHelperPlan.wellKnownApplicationPaths` already covers).
+    /// TrollStore.app / TrollStoreLite.app bundles discovered in container roots or
+    /// jailbreak roots (`.jbroot-<16hex>/Applications/`, `JB_ROOT_PATH`, `/var/jb/Applications`
+    /// is already in `TrollStoreHelperPlan.wellKnownApplicationPaths`).
     private static func trollStoreApplicationBundlePaths(fileManager: FileManager) -> [String] {
-        let root = TrollStoreHelperPlan.applicationContainerRoot
+        var paths: [String] = []
+        var seen = Set<String>()
 
-        guard let containers = try? fileManager.contentsOfDirectory(atPath: root) else {
-            return []
+        func considerBundleDirectory(_ bundlePath: String) {
+            guard !seen.contains(bundlePath),
+                  let info = self.infoPlist(at: bundlePath, fileManager: fileManager),
+                  TrollStoreHelperPlan.isTrollStoreApp(infoPlist: info) else {
+                return
+            }
+            seen.insert(bundlePath)
+            paths.append(bundlePath)
         }
 
-        var paths: [String] = []
+        // Check env-provided roothide / rootless root paths first when present.
+        let env = ProcessInfo.processInfo.environment
+        for key in ["JB_ROOT_PATH", "JBROOT", "JailbreakRoot"] {
+            if let jbRoot = env[key], !jbRoot.isEmpty {
+                let appsDir = (jbRoot as NSString).appendingPathComponent("Applications")
+                if let items = try? fileManager.contentsOfDirectory(atPath: appsDir) {
+                    for item in items.sorted() where item.hasSuffix(".app") {
+                        considerBundleDirectory(appsDir + "/" + item)
+                    }
+                }
+            }
+        }
 
-        for container in containers.sorted() {
-            let containerPath = root + "/" + container
+        let root = TrollStoreHelperPlan.applicationContainerRoot
+        if let containers = try? fileManager.contentsOfDirectory(atPath: root) {
+            for container in containers.sorted() {
+                let containerPath = root + "/" + container
 
-            guard let contents = try? fileManager.contentsOfDirectory(atPath: containerPath) else { continue }
+                if TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(container) {
+                    let appsDir = containerPath + "/Applications"
+                    if let apps = try? fileManager.contentsOfDirectory(atPath: appsDir) {
+                        for item in apps.sorted() where item.hasSuffix(".app") {
+                            considerBundleDirectory(appsDir + "/" + item)
+                        }
+                    }
+                    continue
+                }
 
-            for item in contents where item.hasSuffix(".app") {
-                let bundlePath = containerPath + "/" + item
-                guard self.infoPlist(at: bundlePath, fileManager: fileManager) is [String: Any] else { continue }
-
-                if let info = self.infoPlist(at: bundlePath, fileManager: fileManager),
-                   TrollStoreHelperPlan.isTrollStoreApp(infoPlist: info) {
-                    paths.append(bundlePath)
+                guard let contents = try? fileManager.contentsOfDirectory(atPath: containerPath) else { continue }
+                for item in contents where item.hasSuffix(".app") {
+                    considerBundleDirectory(containerPath + "/" + item)
                 }
             }
         }

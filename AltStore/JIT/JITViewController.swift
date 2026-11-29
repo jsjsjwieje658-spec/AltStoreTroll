@@ -43,6 +43,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
     private var sections: [Section] = []
     private var installedApps: [InstalledApp] = []
+    private var cachedEndpointReachable: Bool?
+    private var endpointProbeGeneration = 0
     private var activePairingSession: JITOnDevicePairingSession?
     private weak var activePairingAlert: UIAlertController?
 
@@ -67,26 +69,58 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                                                selector: #selector(self.pairingOrConfigDidChange),
                                                name: JITPairingStore.didChangeNotification,
                                                object: nil)
-        self.rebuild()
+        self.rebuild(probeEndpoint: true)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        self.rebuild()
+        self.rebuild(probeEndpoint: true)
     }
 
     @objc private func pairingOrConfigDidChange() {
         DispatchQueue.main.async { [weak self] in
-            self?.rebuild()
+            self?.cachedEndpointReachable = nil
+            self?.rebuild(probeEndpoint: true)
         }
     }
 
     // MARK: - Building
 
-    private func rebuild() {
+    private func refreshEndpointReachabilityInBackground(strategy: JITTransportStrategy) {
+        self.endpointProbeGeneration &+= 1
+        let generation = self.endpointProbeGeneration
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let reachable = JITEndpointDiscovery.shared.hasAnyReachableEndpoint(for: strategy)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.endpointProbeGeneration == generation else { return }
+                if self.cachedEndpointReachable != reachable {
+                    self.cachedEndpointReachable = reachable
+                    self.rebuild(probeEndpoint: false)
+                }
+            }
+        }
+    }
+
+    private func rebuild(probeEndpoint: Bool = false) {
         let controller = JITController.shared
-        let capability = controller.makeCapability(checkEndpoint: true)
+        var capability = controller.makeCapability(checkEndpoint: false)
+        capability.hasReachableEndpoint = self.cachedEndpointReachable ?? false
         let flags = controller.codeSigningFlags.map { "0x" + String($0, radix: 16) } ?? NSLocalizedString("unavailable", comment: "")
+
+        let fastPathSummary = [
+            TrollStoreJIT.isAvailable
+                ? NSLocalizedString("TrollStore Helper: ready", comment: "")
+                : NSLocalizedString("TrollStore Helper: not present", comment: ""),
+            JailbreakBridge.summary
+        ].joined(separator: "\n")
+
+        let debugserverDetail: String
+        if self.cachedEndpointReachable == nil && capability.hasRequiredPairing {
+            debugserverDetail = NSLocalizedString("Checking reachable Lockdown / VPN endpoint…", comment: "")
+        } else {
+            debugserverDetail = JITSupport.debugserverStatusLine(capability: capability)
+        }
 
         var sections: [Section] = []
 
@@ -95,6 +129,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             .status(title: NSLocalizedString("JIT in this process", comment: ""),
                     detail: JITSupport.statusLine(capability: capability)),
             .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags),
+            .status(title: NSLocalizedString("Fast paths (pairing-free)", comment: ""), detail: fastPathSummary),
+            .status(title: NSLocalizedString("Debugserver fallback", comment: ""), detail: debugserverDetail),
             .status(title: NSLocalizedString("Debugserver transport", comment: ""),
                     detail: capability.transportStrategy.localizedTitle)
         ]
@@ -116,11 +152,14 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         if let reason = JITSupport.unavailableReason(capability: capability) {
             statusRows.append(.note(reason))
+        } else if !capability.hasDebugserverReady,
+                  let debugserverNote = JITSupport.debugserverUnavailableReason(capability: capability) {
+            statusRows.append(.note(NSLocalizedString("Debugserver fallback note: ", comment: "") + debugserverNote))
         }
 
         sections.append(Section(
             title: NSLocalizedString("THIS APP", comment: ""),
-            footer: NSLocalizedString("AltStore uses its embedded AltServer debugserver engine (via IDevice) to grant CS_DEBUGGED cleanly without jailbreak or ptrace hacks.", comment: ""),
+            footer: NSLocalizedString("AltStore grants CS_DEBUGGED via TrollStore Helper or Jailbreak Bridge when present, and falls back to its embedded AltServer debugserver engine (via IDevice).", comment: ""),
             rows: statusRows
         ))
 
@@ -203,6 +242,10 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         self.sections = sections
         self.tableView.reloadData()
+
+        if probeEndpoint {
+            self.refreshEndpointReachabilityInBackground(strategy: capability.transportStrategy)
+        }
     }
 
     private func fetchInstalledApps() -> [InstalledApp] {
@@ -226,7 +269,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
     private func enableJITForThisApp() {
         let spinner = UIAlertController(title: NSLocalizedString("Enable JIT for AltStore", comment: ""),
-                                        message: NSLocalizedString("Connecting to debugserver via detached helper…", comment: ""),
+                                        message: NSLocalizedString("Enabling JIT via active fast path or embedded debugserver…", comment: ""),
                                         preferredStyle: .alert)
         self.present(spinner, animated: true)
 
@@ -268,15 +311,15 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         if strategy != .remotePairing {
             let alert = UIAlertController(
-                title: NSLocalizedString("Pair via Lockdown TCP", comment: ""),
-                message: NSLocalizedString("iOS 14–17.3 uses a Lockdown (.mobiledevicepairing) file. Tap Pair Over Loopback/VPN to try pairing directly (tap Trust when prompted), or use Import Pairing File to load a .mobiledevicepairing from a computer.", comment: ""),
+                title: NSLocalizedString("Lockdown Pairing Required (iOS 14–17.3)", comment: ""),
+                message: NSLocalizedString("iOS 14–17.3 requires a USB-created .mobiledevicepairing file with Wi-Fi Sync enabled in Finder or Apple Devices. Stock iOS lockdownd resets new pairing attempts over TCP/VPN/loopback (ECONNRESET 54).", comment: ""),
                 preferredStyle: .alert
             )
-            alert.addAction(UIAlertAction(title: NSLocalizedString("Pair Over Loopback/VPN", comment: ""), style: .default) { [weak self] _ in
-                self?.runLockdownTCPPairing()
-            })
             alert.addAction(UIAlertAction(title: NSLocalizedString("Import Pairing File…", comment: ""), style: .default) { [weak self] _ in
                 self?.presentPairingFilePicker()
+            })
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Try TCP Pair (Advanced)", comment: ""), style: .default) { [weak self] _ in
+                self?.runLockdownTCPPairing()
             })
             alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
             self.present(alert, animated: true)
@@ -341,23 +384,28 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
     }
 
     private func runLockdownTCPPairing() {
-        let host = JITEndpointDiscovery.shared.discoverLockdownEndpoint(timeout: 0.5)
-            ?? JITPairingStore.shared.manualHost
-            ?? EndpointDiscoveryPlanner.defaultLoopbackHost
-
         let progress = UIAlertController(title: NSLocalizedString("Pairing…", comment: ""),
-                                         message: String(format: NSLocalizedString("Connecting to lockdownd at %@:62078. Tap Trust on the iOS prompt if shown.", comment: ""), host),
+                                         message: NSLocalizedString("Searching for reachable lockdownd endpoint and starting TCP pair…", comment: ""),
                                          preferredStyle: .alert)
         self.present(progress, animated: true)
 
         DispatchQueue.global(qos: .userInitiated).async {
+            let host = JITEndpointDiscovery.shared.discoverLockdownEndpoint(timeout: 0.6)
+                ?? JITPairingStore.shared.manualHost
+                ?? EndpointDiscoveryPlanner.defaultLocalVPNHost
+
+            DispatchQueue.main.async {
+                progress.message = String(format: NSLocalizedString("Connecting to lockdownd at %@:62078. Tap Trust on the iOS prompt if shown.", comment: ""), host)
+            }
+
             do {
                 try JITPairingStore.shared.pairLockdownOverTCP(host: host)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.dismissPresentedAlert(progress) {
                         self.showAlert(message: String(format: NSLocalizedString("Lockdown pairing succeeded (%@) and saved.", comment: ""), host))
-                        self.rebuild()
+                        self.cachedEndpointReachable = nil
+                        self.rebuild(probeEndpoint: true)
                     }
                 }
             } catch {
@@ -388,7 +436,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         do {
             let inspection = try JITPairingStore.shared.importPairingFile(at: url)
             self.showAlert(message: String(format: NSLocalizedString("Imported %@ successfully.", comment: ""), inspection.kind.localizedTitle))
-            self.rebuild()
+            self.cachedEndpointReachable = nil
+            self.rebuild(probeEndpoint: true)
         } catch {
             self.showAlert(message: error.localizedDescription)
         }
@@ -397,11 +446,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
     private func promptEndpointOverride() {
         let alert = UIAlertController(
             title: NSLocalizedString("Endpoint Override", comment: ""),
-            message: NSLocalizedString("Leave blank for automatic discovery (LocalDevVPN 10.7.0.1 / loopback 127.0.0.1 / Bonjour _remotepairing._tcp).", comment: ""),
+            message: NSLocalizedString("Leave blank for automatic discovery (LocalDevVPN 10.7.0.1 / Wi-Fi / Bonjour _remotepairing._tcp). CIDR suffixes like /32 are stripped automatically.", comment: ""),
             preferredStyle: .alert
         )
         alert.addTextField { field in
-            field.placeholder = "Host IP (e.g. 10.7.0.1 or 127.0.0.1)"
+            field.placeholder = "Host IP (e.g. 10.7.0.1)"
             field.text = JITPairingStore.shared.manualHost
             field.keyboardType = .decimalPad
         }
@@ -411,16 +460,18 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             field.keyboardType = .numberPad
         }
         alert.addAction(UIAlertAction(title: NSLocalizedString("Save", comment: ""), style: .default) { [weak self] _ in
-            let host = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawHost = alert.textFields?[0].text ?? ""
             let portText = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            JITPairingStore.shared.manualHost = (host?.isEmpty == false) ? host : nil
+            JITPairingStore.shared.manualHost = EndpointDiscoveryPlanner.normalizeHost(rawHost)
             JITPairingStore.shared.manualPort = UInt16(portText)
-            self?.rebuild()
+            self?.cachedEndpointReachable = nil
+            self?.rebuild(probeEndpoint: true)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("Reset to Auto", comment: ""), style: .destructive) { [weak self] _ in
             JITPairingStore.shared.manualHost = nil
             JITPairingStore.shared.manualPort = nil
-            self?.rebuild()
+            self?.cachedEndpointReachable = nil
+            self?.rebuild(probeEndpoint: true)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
         self.present(alert, animated: true)
@@ -468,7 +519,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
     private func runSelfTest() {
         let alert = UIAlertController(
             title: NSLocalizedString("Test JIT mechanism", comment: ""),
-            message: NSLocalizedString("Testing pairing, endpoint, DDI, and debugserver…", comment: ""),
+            message: NSLocalizedString("Testing TrollStore Helper, Jailbreak Bridge, pairing, endpoint, DDI, and debugserver…", comment: ""),
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
@@ -539,7 +590,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         case .pairOnDevice:
             content.text = NSLocalizedString("Pair This Device", comment: "")
-            content.secondaryText = NSLocalizedString("Create a pairing record directly on-device via RemotePairing or Lockdown TCP.", comment: "")
+            content.secondaryText = NSLocalizedString("iOS 17.4+: pair on-device via RemotePairing. iOS 14–17.3: import USB .mobiledevicepairing.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -572,7 +623,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         case .enableSelf:
             content.text = NSLocalizedString("Enable JIT for AltStore", comment: "")
-            content.secondaryText = NSLocalizedString("Attaches via a detached helper + embedded debugserver so CS_DEBUGGED is set cleanly.", comment: "")
+            content.secondaryText = NSLocalizedString("Runs the active fast path or detached embedded debugserver so CS_DEBUGGED is set cleanly.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -588,7 +639,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         case .selfTest:
             content.text = NSLocalizedString("Test JIT mechanism", comment: "")
-            content.secondaryText = NSLocalizedString("Verifies pairing, endpoint, DDI mount, and debugserver attach end-to-end.", comment: "")
+            content.secondaryText = NSLocalizedString("Tests TrollStore Helper, Jailbreak Bridge, pairing, endpoint, DDI, and debugserver end-to-end.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -623,7 +674,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             self.prepareDDI()
         case .clearPairing:
             JITPairingStore.shared.clearPairingFiles()
-            self.rebuild()
+            self.cachedEndpointReachable = nil
+            self.rebuild(probeEndpoint: true)
         case .enableSelf:
             self.enableJITForThisApp()
         case .selfTest:

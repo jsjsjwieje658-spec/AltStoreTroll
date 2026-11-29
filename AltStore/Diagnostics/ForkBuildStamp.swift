@@ -166,7 +166,22 @@ enum ForkBuildStamp {
     ///   * iOS >= 26.4    : `RPPairing` tunnel -> RSD -> Cryptex1 DDI -> `DebugProxy` (+ TXM loop)
     /// Self-JIT spawns a short-lived detached child copy of AltStore so the child talks to
     /// `debugserver` while AltStore pauses momentarily and resumes with `CS_DEBUGGED`.
-    static let identifier = "2026-11-29-embedded-debugserver-jit"
+    /// `jit-ladder-lockdown-fix`: repairs iOS 14–16 Lockdown/DDI/debugserver JIT and restores
+    /// pairing-free fast paths ahead of embedded debugserver:
+    ///   1. `TrollStoreJIT`: discovers TrollStore & TrollStoreLite root helpers across `/var/jb`,
+    ///      `.jbroot-<16hex>`, and env paths, using root persona `posix_spawn` with automatic
+    ///      plain-spawn fallback when Dopamine 16.7.x/17.5.x returns `EPERM` on `persona_np`.
+    ///   2. `JailbreakBridge`: activates `libjailbreak.dylib` (`jbclient_platform_set_process_debugged`)
+    ///      only when `jbclient_get_jbroot() != NULL`, verified via `csops(CS_DEBUGGED)`.
+    ///   3. `JITEndpointDiscovery` & `JITPairingStore`: orders Lockdown probing `manual -> vpnUtun -> wifi -> loopback`,
+    ///      probes port 62078 with a real `LockdownProbeCodec` `QueryType` plist frame instead of SYN-only
+    ///      connect (preventing `127.0.0.1` accept+reset from shadowing `10.7.0.1` / `en0`), strips `/32` CIDR
+    ///      suffixes, checks `IFF_UP | IFF_RUNNING`, and moves probing off the Settings main thread.
+    ///   4. `DeveloperDiskImageService` & `OnDeviceJITAttacher`: opens a shared `LockdownHeartbeatSession`
+    ///      (`Marco`/`Polo` with `max(next + 5, 15)` timeout), retains a live `LockdownClient` queried with
+    ///      `GetValue(ProductVersion)` right after opening `ImageMounter` (`ensureLegacyMountedOverHost`) and
+    ///      for `debugserver`, and stops treating DDI socket errors as "not mounted".
+    static let identifier = "2026-11-29-jit-ladder-lockdown-fix"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

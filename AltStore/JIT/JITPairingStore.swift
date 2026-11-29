@@ -67,14 +67,12 @@ final class JITPairingStore {
 
     var manualHost: String? {
         get {
-            let value = UserDefaults.standard.string(forKey: Keys.manualHost)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (value?.isEmpty == false) ? value : nil
+            guard let raw = UserDefaults.standard.string(forKey: Keys.manualHost) else { return nil }
+            return EndpointDiscoveryPlanner.normalizeHost(raw)
         }
         set {
-            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let trimmed, !trimmed.isEmpty {
-                UserDefaults.standard.set(trimmed, forKey: Keys.manualHost)
+            if let newValue, let normalized = EndpointDiscoveryPlanner.normalizeHost(newValue) {
+                UserDefaults.standard.set(normalized, forKey: Keys.manualHost)
             } else {
                 UserDefaults.standard.removeObject(forKey: Keys.manualHost)
             }
@@ -301,8 +299,18 @@ final class JITPairingStore {
             }
         }
         if let pairErr {
-            let msg = Self.consumeFFIErrorMessage(pairErr, fallback: "Lockdown pairing failed (tap Trust if prompted)")
-            throw NSError(domain: "io.altstore.JIT", code: -21, userInfo: [NSLocalizedDescriptionKey: msg])
+            let detail = Self.consumeFFIErrorMessage(pairErr, fallback: "Lockdown pairing failed")
+            let hint: String
+            if host == EndpointDiscoveryPlanner.defaultLoopbackHost
+                || detail.localizedCaseInsensitiveContains("ConnectionReset")
+                || detail.localizedCaseInsensitiveContains("BrokenPipe")
+                || detail.localizedCaseInsensitiveContains("54")
+                || detail.localizedCaseInsensitiveContains("32") {
+                hint = " Stock iOS lockdownd blocks pairing over TCP/VPN/loopback. Generate a .mobiledevicepairing file once over USB (Mac/PC with Wi-Fi Sync enabled) and import it via Import Pairing File…."
+            } else {
+                hint = " (tap Trust on device if prompted)."
+            }
+            throw NSError(domain: "io.altstore.JIT", code: -21, userInfo: [NSLocalizedDescriptionKey: detail + hint])
         }
         guard let pairingFile else {
             throw NSError(domain: "io.altstore.JIT", code: -21, userInfo: [

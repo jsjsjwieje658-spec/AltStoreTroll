@@ -486,15 +486,21 @@ final class LocalAppInstaller {
             FileManager.default.fileExists(atPath: path)
         }
 
-        // TrollStore.app / TrollStoreLite.app live either in /Applications or in the
-        // container tree; the marker check above already covers "installed by TrollStore".
-        let trollStoreAppPresent = ["/Applications/TrollStore.app", "/Applications/TrollStoreLite.app"]
-            .contains { FileManager.default.fileExists(atPath: $0) }
+        // TrollStore.app / TrollStoreLite.app live in /Applications, /var/jb/Applications,
+        // or the container tree (including Dopamine-roothide .jbroot-*/Applications); the
+        // marker check above already covers "installed by TrollStore".
+        let helperPath = TrollStoreHelperRunner.locateHelper()?.path
+        let trollStoreAppPresent = helperPath != nil || [
+            "/Applications/TrollStore.app",
+            "/Applications/TrollStoreLite.app",
+            "/var/jb/Applications/TrollStore.app",
+            "/var/jb/Applications/TrollStoreLite.app"
+        ].contains { FileManager.default.fileExists(atPath: $0) }
 
         return TrollStoreEnvironment.make(isInstalledByTrollStore: markerPresent,
                                           trollStoreAppInstalled: trollStoreAppPresent,
                                           fakesignToolAvailable: LocalFakesigner.shared.isAvailable,
-                                          trollStoreHelperPath: TrollStoreHelperRunner.locateHelper()?.path)
+                                          trollStoreHelperPath: helperPath)
     }()
 
     /// Unzips `ipaURL`, fake-signs the bundle, and returns a new .ipa.

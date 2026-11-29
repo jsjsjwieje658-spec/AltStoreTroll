@@ -117,14 +117,30 @@ public struct TrollStoreHelperPlan: Equatable, Sendable {
     /// Bundle identifiers of TrollStore itself (Shared/TSUtil.h).
     public static let bundleIdentifiers = TrollStoreEnvironment.trollStoreBundleIdentifiers
 
-    /// Where TrollStore.app ends up, depending on how TrollStore was installed.
+    /// Where TrollStore.app / TrollStoreLite.app ends up, depending on install style
+    /// (rootful `/Applications`, TrollStoreLite `/var/jb/Applications`).
     public static let wellKnownApplicationPaths = [
         "/Applications/TrollStore.app",
-        "/Applications/TrollStoreLite.app"
+        "/Applications/TrollStoreLite.app",
+        "/var/jb/Applications/TrollStore.app",
+        "/var/jb/Applications/TrollStoreLite.app"
     ]
 
-    /// Containers live here; TrollStore.app is usually `<UUID>/TrollStore.app`.
+    /// Containers live here; TrollStore.app is usually `<UUID>/TrollStore.app`, while
+    /// Dopamine-roothide places TrollStoreLite inside `.jbroot-<16hex>/Applications/TrollStoreLite.app`.
     public static let applicationContainerRoot = "/var/containers/Bundle/Application"
+
+    /// True when `name` matches Dopamine-roothide's randomized jailbreak root prefix
+    /// (`.jbroot-` followed by 16 hexadecimal digits).
+    public static func isRoothideJailbreakRootDirectoryName(_ name: String) -> Bool {
+        let prefix = ".jbroot-"
+        guard name.hasPrefix(prefix) else { return false }
+        let suffix = name.dropFirst(prefix.count)
+        guard suffix.count == 16 else { return false }
+        return suffix.allSatisfy { char in
+            ("0"..."9").contains(char) || ("a"..."f").contains(char) || ("A"..."F").contains(char)
+        }
+    }
 
     public let helperURL: URL
     public let ipaURL: URL
