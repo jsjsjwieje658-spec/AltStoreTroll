@@ -6,7 +6,7 @@
 //  real Apple debugserver / DebugProxy JIT flow via IDevice across iOS 14 through iOS 26+:
 //
 //    * iOS 14 – 16.x    : Lockdown TCP -> Legacy DDI -> lockdownd_start_service("com.apple.debugserver(.DVTSecureSocketProxy)")
-//                         -> idevice_new_tcp_socket (+ TLS start_session if SSL) -> debug_proxy_new -> vAttach -> D
+//                         -> POSIX TCP (+ OpenSSL TLS session with Lockdown HostCert/Key if SSL) -> GDB RSP vAttach -> D
 //    * iOS 17.0 – 17.3.x: Lockdown TCP -> CoreDeviceProxy -> TCP Adapter -> RSD -> Personalized DDI -> DebugProxy
 //    * iOS 17.4 – 26.3  : RPPairing Tunnel -> RSD -> Personalized DDI -> DebugProxy (+ optional TXM JIT26 loop)
 //    * iOS >= 26.4      : RPPairing Tunnel -> RSD -> Cryptex1 DDI -> DebugProxy (+ optional TXM JIT26 loop)
@@ -19,6 +19,7 @@
 import Foundation
 import Darwin
 import IDevice
+import OpenSSL
 
 struct OnDeviceJITAttacher {
 
@@ -691,19 +692,18 @@ struct OnDeviceJITAttacher {
             return .failure(.debugServerFailed(error.localizedDescription))
         }
 
-        // Connect TCP socket to debugPort, upgrade to TLS session when required, wrap in debug_proxy_new
-        let debugProxy: OpaquePointer
+        // Connect TCP socket to debugPort, upgrade to TLS session when required, and speak GDB RSP
+        let debugSession: LockdownDebugSession
         do {
-            let connected = try Self.connectLockdownDebugProxy(host: host,
-                                                                 port: debugPort,
-                                                                 useSSL: useSSL,
-                                                                 serviceName: startedServiceName,
-                                                                 pairingBytes: pairingBytes)
-            debugProxy = connected
+            debugSession = try Self.connectLockdownDebugSession(host: host,
+                                                                port: debugPort,
+                                                                useSSL: useSSL,
+                                                                serviceName: startedServiceName,
+                                                                pairingBytes: pairingBytes)
         } catch {
             return .failure(.debugServerFailed(error.localizedDescription))
         }
-        defer { debug_proxy_free(debugProxy) }
+        defer { debugSession.close() }
 
         // Resolve target PID or bundle paths for pre-17 attach/launch
         var resolvedPID = targetPID
@@ -717,7 +717,7 @@ struct OnDeviceJITAttacher {
             let beforeFlags = JITController.shared.codeSigningFlags(of: pid)
             let attachCmd = DebugserverRSP.formatVAttach(pid: pid, padded: true)
             do {
-                let attachResp = try Self.sendDebugCommand(attachCmd, debugProxy: debugProxy) ?? ""
+                let attachResp = try debugSession.sendCommand(attachCmd)
                 let parsed = DebugserverRSP.parseResponse(attachResp)
                 if DebugserverRSP.isNotRunningResponse(parsed) {
                     // Fall through to launch via installation_proxy if bundleIdentifier is known
@@ -726,7 +726,7 @@ struct OnDeviceJITAttacher {
                                                              pairingBytes: pairingBytes,
                                                              bundleIdentifier: bundleIdentifier,
                                                              displayName: displayName,
-                                                             debugProxy: debugProxy)
+                                                             debugSession: debugSession)
                     }
                     return .failure(.processNotFound(displayName))
                 }
@@ -734,7 +734,7 @@ struct OnDeviceJITAttacher {
                     return .failure(.debugServerFailed("debugserver \(attachCmd) failed with E\(code) (\(raw))."))
                 }
 
-                let detachResp = try Self.sendDebugCommand("D", debugProxy: debugProxy)
+                let detachResp = try debugSession.sendCommand("D")
                 usleep(80_000)
                 let afterFlags = JITController.shared.codeSigningFlags(of: pid)
 
@@ -753,7 +753,7 @@ struct OnDeviceJITAttacher {
                                         ddiStatus: "mounted",
                                         flagsBefore: beforeFlags,
                                         flagsAfter: afterFlags,
-                                        attachReply: "\(attachResp) / D=\(detachResp ?? "OK")",
+                                        attachReply: "\(attachResp) / D=\(detachResp)",
                                         wasAlreadyDebugged: false))
             } catch {
                 return .failure(.debugServerFailed(error.localizedDescription))
@@ -766,7 +766,7 @@ struct OnDeviceJITAttacher {
                                                      pairingBytes: pairingBytes,
                                                      bundleIdentifier: bundleIdentifier,
                                                      displayName: displayName,
-                                                     debugProxy: debugProxy)
+                                                     debugSession: debugSession)
             } catch let failure as Failure {
                 return .failure(failure)
             } catch {
@@ -781,23 +781,23 @@ struct OnDeviceJITAttacher {
                                              pairingBytes: Data,
                                              bundleIdentifier: String,
                                              displayName: String,
-                                             debugProxy: OpaquePointer) throws -> Result<Outcome, Failure> {
+                                             debugSession: LockdownDebugSession) throws -> Result<Outcome, Failure> {
         let paths = try Self.lookupAppPathsOverLockdown(host: host, pairingBytes: pairingBytes, bundleID: bundleIdentifier)
-        _ = try? Self.sendDebugCommand("QSetMaxPacketSize:1024", debugProxy: debugProxy)
-        _ = try? Self.sendDebugCommand("QSetWorkingDir:\(paths.container)", debugProxy: debugProxy)
+        _ = try? debugSession.sendCommand("QSetMaxPacketSize:1024")
+        _ = try? debugSession.sendCommand("QSetWorkingDir:\(paths.container)")
 
-        // Format properly framed GDB RSP `A<len>,<idx>,<hex>` packet directly (avoids raw unframed `set_argv`)
+        // Format properly framed GDB RSP `A<len>,<idx>,<hex>` packet directly
         let hexArg = Data(paths.bundlePath.utf8).map { String(format: "%02x", $0) }.joined()
-        let argvReply = try Self.sendDebugCommand("A\(hexArg.count),0,\(hexArg)", debugProxy: debugProxy) ?? ""
+        let argvReply = try debugSession.sendCommand("A\(hexArg.count),0,\(hexArg)")
         if case .error(let code, let raw) = DebugserverRSP.parseResponse(argvReply) {
             return .failure(.debugServerFailed("debugserver set-argv failed with E\(code) (\(raw))."))
         }
 
-        let launchResp = try Self.sendDebugCommand("qLaunchSuccess", debugProxy: debugProxy) ?? ""
+        let launchResp = try debugSession.sendCommand("qLaunchSuccess")
         if case .error(let code, let raw) = DebugserverRSP.parseResponse(launchResp) {
             return .failure(.debugServerFailed("debugserver launch failed with E\(code) (\(raw))."))
         }
-        let detachResp = try Self.sendDebugCommand("D", debugProxy: debugProxy)
+        let detachResp = try debugSession.sendCommand("D")
         let pid = JITSupport.matchProcess(name: paths.executableName ?? displayName,
                                            pid: nil,
                                            candidates: self.runningProcesses())?.pid ?? 0
@@ -808,7 +808,7 @@ struct OnDeviceJITAttacher {
                                 ddiStatus: "mounted",
                                 flagsBefore: nil,
                                 flagsAfter: pid > 0 ? JITController.shared.codeSigningFlags(of: pid) : nil,
-                                attachReply: "\(launchResp) / D=\(detachResp ?? "OK")",
+                                attachReply: "\(launchResp) / D=\(detachResp)",
                                 wasAlreadyDebugged: false))
     }
 
@@ -1279,12 +1279,11 @@ struct OnDeviceJITAttacher {
         let ffiErr = "AltStore".withCString { hostPtr in
             withUnsafePointer(to: &storage) { storagePtr in
                 storagePtr.withMemoryRebound(to: idevice_sockaddr.self, capacity: 1) { saPtr in
-                    tunnel_create_rppairing_with_options(
+                    tunnel_create_rppairing(
                         saPtr,
                         idevice_socklen_t(addressData.count),
                         hostPtr,
                         pairing,
-                        false,
                         nil,
                         nil,
                         &tunnel.adapter,
@@ -1510,12 +1509,14 @@ struct OnDeviceJITAttacher {
         ])
     }
 
-    private static func connectLockdownDebugProxy(host: String,
-                                                  port: UInt16,
-                                                  useSSL: Bool,
-                                                  serviceName: String,
-                                                  pairingBytes: Data) throws -> OpaquePointer {
-        func openProxy(tls: Bool) throws -> OpaquePointer {
+    private final class LockdownDebugSession {
+        private var fd: Int32 = -1
+        private var sslCtx: OpaquePointer?
+        private var ssl: OpaquePointer?
+        private var noAckMode = false
+        private var rxBuffer = Data()
+
+        init(host: String, port: UInt16, tls: Bool, pairingBytes: Data) throws {
             var addr = sockaddr_in()
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             addr.sin_family = sa_family_t(AF_INET)
@@ -1526,86 +1527,231 @@ struct OnDeviceJITAttacher {
                 ])
             }
 
-            var devHandle: OpaquePointer?
-            let addrLen = idevice_socklen_t(MemoryLayout<sockaddr_in>.size)
-            let sockErr = withUnsafePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: idevice_sockaddr.self, capacity: 1) { saPtr in
-                    "AltStore-DebugServer".withCString { labelPtr in
-                        idevice_new_tcp_socket(saPtr, addrLen, labelPtr, &devHandle)
-                    }
+            let sock = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard sock >= 0 else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to create debugserver TCP socket: \(String(cString: strerror(errno)))"
+                ])
+            }
+            self.fd = sock
+
+            var noSigPipe: Int32 = 1
+            _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            var noDelay: Int32 = 1
+            _ = Darwin.setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &noDelay, socklen_t(MemoryLayout<Int32>.size))
+            var timeout = timeval(tv_sec: 10, tv_usec: 0)
+            _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+            let connectRc = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                    Darwin.connect(sock, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            if let sockErr {
-                let msg = JITPairingStore.consumeFFIErrorMessage(sockErr, fallback: "TCP connect to debugserver (\(host):\(port)) failed")
-                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
-            }
-            guard let devHandle else {
+            guard connectRc == 0 else {
+                let errText = String(cString: strerror(errno))
+                self.close()
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: "debugserver socket handle was nil."
+                    NSLocalizedDescriptionKey: "TCP connect to debugserver (\(host):\(port)) failed: \(errText)"
                 ])
             }
 
             if tls {
-                var pf: OpaquePointer?
-                let pfErr = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
-                    guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
-                    return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pf)
-                }
-                if let pfErr {
-                    idevice_free(devHandle)
-                    let msg = JITPairingStore.consumeFFIErrorMessage(pfErr, fallback: "Invalid pairing file for debugserver TLS")
-                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
-                }
-                guard let pf else {
-                    idevice_free(devHandle)
-                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                        NSLocalizedDescriptionKey: "Pairing file handle was nil."
-                    ])
-                }
-                defer { idevice_pairing_file_free(pf) }
-
-                if let tlsErr = idevice_start_session(devHandle, pf, false) {
-                    idevice_free(devHandle)
-                    let msg = JITPairingStore.consumeFFIErrorMessage(tlsErr, fallback: "debugserver TLS handshake failed")
-                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
+                do {
+                    try self.upgradeToTLS(pairingBytes: pairingBytes)
+                } catch {
+                    self.close()
+                    throw error
                 }
             }
-
-            var stream: OpaquePointer?
-            if let streamErr = idevice_to_stream(devHandle, &stream) {
-                let msg = JITPairingStore.consumeFFIErrorMessage(streamErr, fallback: "Failed to wrap debugserver stream")
-                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
-            }
-            guard let stream else {
-                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: "debugserver stream was nil."
-                ])
-            }
-
-            var proxy: OpaquePointer?
-            if let proxyErr = debug_proxy_new(stream, &proxy) {
-                let msg = JITPairingStore.consumeFFIErrorMessage(proxyErr, fallback: "debug_proxy_new failed")
-                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [NSLocalizedDescriptionKey: msg])
-            }
-            guard let proxy else {
-                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: "debug_proxy handle was nil."
-                ])
-            }
-            return proxy
         }
 
+        deinit {
+            self.close()
+        }
+
+        func close() {
+            if let ssl = self.ssl {
+                _ = SSL_shutdown(ssl)
+                SSL_free(ssl)
+                self.ssl = nil
+            }
+            if let ctx = self.sslCtx {
+                SSL_CTX_free(ctx)
+                self.sslCtx = nil
+            }
+            if self.fd >= 0 {
+                _ = Darwin.close(self.fd)
+                self.fd = -1
+            }
+        }
+
+        private func upgradeToTLS(pairingBytes: Data) throws {
+            guard let material = PairingFileClassifier.extractLockdownIdentityMaterial(from: pairingBytes) else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "Lockdown pairing file lacks HostCertificate / HostPrivateKey for debugserver TLS."
+                ])
+            }
+            guard let method = TLS_client_method(),
+                  let ctx = SSL_CTX_new(method) else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "OpenSSL SSL_CTX_new failed."
+                ])
+            }
+            self.sslCtx = ctx
+            SSL_CTX_set_verify(ctx, 0, nil) // SSL_VERIFY_NONE: device presents self-signed lockdown cert
+
+            let certBIO = material.hostCertificatePEM.withUnsafeBytes { raw in
+                BIO_new_mem_buf(raw.baseAddress, Int32(raw.count))
+            }
+            defer { if let certBIO { _ = BIO_free(certBIO) } }
+            guard let certBIO, let cert = PEM_read_bio_X509(certBIO, nil, nil, nil) else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to parse HostCertificate PEM for debugserver TLS."
+                ])
+            }
+            defer { X509_free(cert) }
+            guard SSL_CTX_use_certificate(ctx, cert) == 1 else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("SSL_CTX_use_certificate")
+                ])
+            }
+
+            let keyBIO = material.hostPrivateKeyPEM.withUnsafeBytes { raw in
+                BIO_new_mem_buf(raw.baseAddress, Int32(raw.count))
+            }
+            defer { if let keyBIO { _ = BIO_free(keyBIO) } }
+            guard let keyBIO, let pkey = PEM_read_bio_PrivateKey(keyBIO, nil, nil, nil) else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to parse HostPrivateKey PEM for debugserver TLS."
+                ])
+            }
+            defer { EVP_PKEY_free(pkey) }
+            guard SSL_CTX_use_PrivateKey(ctx, pkey) == 1 else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("SSL_CTX_use_PrivateKey")
+                ])
+            }
+
+            guard let ssl = SSL_new(ctx) else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("SSL_new")
+                ])
+            }
+            self.ssl = ssl
+            guard SSL_set_fd(ssl, self.fd) == 1, SSL_connect(ssl) == 1 else {
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("debugserver TLS handshake")
+                ])
+            }
+        }
+
+        func enableNoAckMode() throws {
+            try self.writeRaw(Data("++".utf8))
+            let reply = (try? self.sendCommand("QStartNoAckMode")) ?? ""
+            if reply == "OK" {
+                self.noAckMode = true
+            }
+        }
+
+        func sendCommand(_ command: String) throws -> String {
+            let packet = DebugserverRSP.checksummedPacket(command)
+            for _ in 0..<4 {
+                try self.writeRaw(packet)
+                var retransmit = false
+                while !retransmit {
+                    if let event = DebugserverRSP.extractNextPacket(from: &self.rxBuffer) {
+                        switch event {
+                        case .packet(let payload):
+                            if !self.noAckMode {
+                                try? self.writeRaw(Data("+".utf8))
+                            }
+                            return payload
+                        case .retransmitRequested:
+                            retransmit = true
+                        case .checksumMismatch:
+                            if !self.noAckMode {
+                                try? self.writeRaw(Data("-".utf8))
+                            }
+                        }
+                    } else {
+                        let chunk = try self.readChunk()
+                        self.rxBuffer.append(chunk)
+                    }
+                }
+            }
+            throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
+                NSLocalizedDescriptionKey: "debugserver requested retransmit repeatedly for '\(command)'."
+            ])
+        }
+
+        private func writeRaw(_ data: Data) throws {
+            guard !data.isEmpty else { return }
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < data.count {
+                    let written: Int
+                    if let ssl = self.ssl {
+                        written = Int(SSL_write(ssl, base.advanced(by: offset), Int32(data.count - offset)))
+                    } else {
+                        written = Darwin.send(self.fd, base.advanced(by: offset), data.count - offset, 0)
+                    }
+                    if written <= 0 {
+                        let reason = self.ssl != nil ? Self.lastOpenSSLError("SSL_write") : String(cString: strerror(errno))
+                        throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
+                            NSLocalizedDescriptionKey: "debugserver write failed: \(reason)"
+                        ])
+                    }
+                    offset += written
+                }
+            }
+        }
+
+        private func readChunk() throws -> Data {
+            var buf = [UInt8](repeating: 0, count: 4096)
+            let count: Int
+            if let ssl = self.ssl {
+                count = Int(SSL_read(ssl, &buf, Int32(buf.count)))
+            } else {
+                count = Darwin.recv(self.fd, &buf, buf.count, 0)
+            }
+            guard count > 0 else {
+                let reason = self.ssl != nil ? Self.lastOpenSSLError("SSL_read") : String(cString: strerror(errno))
+                throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
+                    NSLocalizedDescriptionKey: "debugserver read failed: \(reason)"
+                ])
+            }
+            return Data(buf.prefix(count))
+        }
+
+        private static func lastOpenSSLError(_ prefix: String) -> String {
+            let errCode = ERR_get_error()
+            if errCode == 0 {
+                return "\(prefix) failed."
+            }
+            var buf = [CChar](repeating: 0, count: 256)
+            ERR_error_string_n(errCode, &buf, buf.count)
+            return "\(prefix): \(String(cString: buf))"
+        }
+    }
+
+    private static func connectLockdownDebugSession(host: String,
+                                                    port: UInt16,
+                                                    useSSL: Bool,
+                                                    serviceName: String,
+                                                    pairingBytes: Data) throws -> LockdownDebugSession {
         // DVTSecureSocketProxy expects TLS on iOS 14–16 even if EnableServiceSSL was omitted.
         let initialTLS = useSSL || serviceName == "com.apple.debugserver.DVTSecureSocketProxy"
         do {
-            let proxy = try openProxy(tls: initialTLS)
-            try Self.enableNoAckMode(debugProxy: proxy)
-            return proxy
+            let session = try LockdownDebugSession(host: host, port: port, tls: initialTLS, pairingBytes: pairingBytes)
+            try session.enableNoAckMode()
+            return session
         } catch {
             if !useSSL && initialTLS {
-                let proxy = try openProxy(tls: false)
-                try Self.enableNoAckMode(debugProxy: proxy)
-                return proxy
+                let session = try LockdownDebugSession(host: host, port: port, tls: false, pairingBytes: pairingBytes)
+                try session.enableNoAckMode()
+                return session
             }
             throw error
         }

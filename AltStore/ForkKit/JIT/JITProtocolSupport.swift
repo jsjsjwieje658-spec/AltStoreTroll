@@ -82,6 +82,29 @@ public enum PairingFileClassifier {
     public static func classify(data: Data) -> PairingFileKind {
         self.inspect(data: data).kind
     }
+
+    public static func extractLockdownIdentityMaterial(from data: Data) -> (hostCertificatePEM: Data, hostPrivateKeyPEM: Data)? {
+        guard let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = raw as? [String: Any] else {
+            return nil
+        }
+
+        func pemData(forKey key: String) -> Data? {
+            if let value = dict[key] as? Data, !value.isEmpty {
+                return value
+            }
+            if let str = dict[key] as? String, !str.isEmpty {
+                return Data(str.utf8)
+            }
+            return nil
+        }
+
+        guard let cert = pemData(forKey: "HostCertificate"),
+              let key = pemData(forKey: "HostPrivateKey") else {
+            return nil
+        }
+        return (cert, key)
+    }
 }
 
 // MARK: - Developer Disk Image Manifests
@@ -503,6 +526,80 @@ public enum DebugserverRSP {
         }
         let actual = payload.utf8.reduce(UInt8(0)) { $0 &+ $1 }
         return actual == expected ? payload : nil
+    }
+
+    public enum RSPFrameEvent: Equatable, Sendable {
+        case packet(String)
+        case retransmitRequested
+        case checksumMismatch(String)
+    }
+
+    /// Consumes and decodes the next complete GDB RSP packet (or NACK retransmit signal) from a
+    /// streaming receive buffer, unescaping `}` (`0x7d` ^ `0x20`) sequences after verifying checksum.
+    public static func extractNextPacket(from buffer: inout Data) -> RSPFrameEvent? {
+        while !buffer.isEmpty {
+            let first = buffer[buffer.startIndex]
+            if first == 0x2B { // '+' ACK
+                buffer.removeFirst()
+                continue
+            }
+            if first == 0x2D { // '-' NACK
+                buffer.removeFirst()
+                return .retransmitRequested
+            }
+            if first != 0x24 { // discard noise before '$'
+                if let dollarIdx = buffer.firstIndex(of: 0x24) {
+                    buffer.removeSubrange(buffer.startIndex..<dollarIdx)
+                } else {
+                    buffer.removeAll()
+                    return nil
+                }
+            }
+
+            // Find `#` followed by 2 hex checksum bytes
+            guard let hashIdx = buffer.firstIndex(of: 0x23) else {
+                return nil
+            }
+            let csumStart = buffer.index(after: hashIdx)
+            guard buffer.distance(from: csumStart, to: buffer.endIndex) >= 2 else {
+                return nil
+            }
+            let csumEnd = buffer.index(csumStart, offsetBy: 2)
+            let payloadSlice = buffer[buffer.index(after: buffer.startIndex)..<hashIdx]
+            let csumData = buffer[csumStart..<csumEnd]
+            buffer.removeSubrange(buffer.startIndex..<csumEnd)
+
+            let csumStr = String(decoding: csumData, as: UTF8.self)
+            guard let expected = UInt8(csumStr, radix: 16) else {
+                let raw = String(decoding: payloadSlice, as: UTF8.self)
+                return .checksumMismatch(raw)
+            }
+            let actual = payloadSlice.reduce(UInt8(0)) { $0 &+ $1 }
+            guard actual == expected else {
+                let raw = String(decoding: payloadSlice, as: UTF8.self)
+                return .checksumMismatch(raw)
+            }
+
+            // Unescape GDB RSP `0x7d <byte ^ 0x20>` sequences
+            var unescaped = Data()
+            unescaped.reserveCapacity(payloadSlice.count)
+            var idx = payloadSlice.startIndex
+            while idx < payloadSlice.endIndex {
+                let byte = payloadSlice[idx]
+                if byte == 0x7D {
+                    let nextIdx = payloadSlice.index(after: idx)
+                    if nextIdx < payloadSlice.endIndex {
+                        unescaped.append(payloadSlice[nextIdx] ^ 0x20)
+                        idx = payloadSlice.index(after: nextIdx)
+                        continue
+                    }
+                }
+                unescaped.append(byte)
+                idx = payloadSlice.index(after: idx)
+            }
+            return .packet(String(decoding: unescaped, as: UTF8.self))
+        }
+        return nil
     }
 }
 

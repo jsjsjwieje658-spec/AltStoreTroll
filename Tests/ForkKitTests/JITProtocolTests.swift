@@ -315,4 +315,53 @@ final class JITProtocolTests: XCTestCase {
         XCTAssertEqual(pkts5.count, 1)
         XCTAssertEqual(DebugserverRSP.verifyChecksummedPacket(pkts5[0]), "M150000000,1:69")
     }
+
+    func testLockdownIdentityMaterialExtractionAndRSPStreamingDecode() throws {
+        let certPEM = "-----BEGIN CERTIFICATE-----\nMIIBTESTCERT\n-----END CERTIFICATE-----\n"
+        let keyPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIBTESTKEY\n-----END RSA PRIVATE KEY-----\n"
+        let plistDict: [String: Any] = [
+            "HostCertificate": Data(certPEM.utf8),
+            "RootCertificate": Data("-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----\n".utf8),
+            "HostPrivateKey": keyPEM, // verify String PEM also accepted
+            "SystemBUID": "TEST-BUID",
+        ]
+        let binaryPlist = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .binary, options: 0)
+        let extracted = PairingFileClassifier.extractLockdownIdentityMaterial(from: binaryPlist)
+        XCTAssertEqual(extracted?.hostCertificatePEM, Data(certPEM.utf8))
+        XCTAssertEqual(extracted?.hostPrivateKeyPEM, Data(keyPEM.utf8))
+
+        let rpOnly = try PropertyListSerialization.data(fromPropertyList: ["identifier": "abc", "private_key": Data([1, 2])], format: .xml, options: 0)
+        XCTAssertNil(PairingFileClassifier.extractLockdownIdentityMaterial(from: rpOnly))
+
+        // Fragmented RSP stream: '+' ACK, '-' NACK, partial packet, escaped '$' (0x7d 0x04), and pipelined packet
+        var rx = Data("+-$".utf8)
+        XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &rx), .retransmitRequested)
+        XCTAssertNil(DebugserverRSP.extractNextPacket(from: &rx)) // waiting for '#xx'
+
+        rx.append(Data("OK#9a$T05thread:1234;#".utf8))
+        XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &rx), .packet("OK"))
+        // Missing 2 checksum hex bytes on second packet
+        XCTAssertNil(DebugserverRSP.extractNextPacket(from: &rx))
+
+        let t05Payload = "T05thread:1234;"
+        let t05Sum = t05Payload.utf8.reduce(UInt8(0)) { $0 &+ $1 }
+        let t05RawHex = String(t05Sum, radix: 16)
+        let t05Csum = t05RawHex.count == 1 ? "0" + t05RawHex : t05RawHex
+        rx.append(Data(t05Csum.utf8))
+        XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &rx), .packet(t05Payload))
+        XCTAssertTrue(rx.isEmpty)
+
+        // Escaped 0x7d 0x04 -> '$' (0x24) checksummed over escaped bytes
+        let escapedBytes: [UInt8] = Array("O".utf8) + [0x7D, 0x04] + Array("!".utf8)
+        let escSum = escapedBytes.reduce(UInt8(0)) { $0 &+ $1 }
+        let escRawHex = String(escSum, radix: 16)
+        let escCsum = escRawHex.count == 1 ? "0" + escRawHex : escRawHex
+        var escBuf = Data([0x24] + escapedBytes + Array("#\(escCsum)".utf8))
+        XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &escBuf), .packet("O$!"))
+
+        // Bad checksum returns checksumMismatch and consumes packet
+        var badBuf = Data("$OK#ff$OK#9a".utf8)
+        XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &badBuf), .checksumMismatch("OK"))
+        XCTAssertEqual(DebugserverRSP.extractNextPacket(from: &badBuf), .packet("OK"))
+    }
 }
