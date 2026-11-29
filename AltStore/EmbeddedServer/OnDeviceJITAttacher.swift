@@ -295,7 +295,7 @@ struct OnDeviceJITAttacher {
         if let executablePath = Bundle.main.executablePath {
             let spawnOutcome = self.spawnDetachedSelfHelper(executablePath: executablePath, targetPID: selfPID)
             switch spawnOutcome {
-            case .success(let exitStatus):
+            case .exited(let exitStatus):
                 usleep(100_000)
                 let after = controller.codeSigningFlags
                 if let after, JITSupport.isDebugged(csFlags: after) {
@@ -315,7 +315,7 @@ struct OnDeviceJITAttacher {
                         "Self-JIT debugserver helper exited with status \(exitStatus). Ensure pairing and DDI are configured in Settings → Enable JIT."
                     ))
                 }
-            case .failure:
+            case .spawnFailed:
                 // Sandboxed sideload build could not posix_spawn: try pipelined single-buffer RSP packet
                 // write over debugserver so D is buffered in kernel TCP rx before parent suspends.
                 break
@@ -329,7 +329,12 @@ struct OnDeviceJITAttacher {
                                                 beforeFlags: before)
     }
 
-    private static func spawnDetachedSelfHelper(executablePath: String, targetPID: Int32) -> Result<Int32, Int32> {
+    private enum SpawnHelperOutcome {
+        case exited(Int32)
+        case spawnFailed(Int32)
+    }
+
+    private static func spawnDetachedSelfHelper(executablePath: String, targetPID: Int32) -> SpawnHelperOutcome {
         let config = JITSupport.SelfJITLaunchConfig(
             targetPID: targetPID,
             pairingDirectoryPath: JITPairingStore.shared.baseDirectoryURL.path,
@@ -350,7 +355,7 @@ struct OnDeviceJITAttacher {
         var childPID: pid_t = 0
         let rc = posix_spawn(&childPID, executablePath, nil, nil, argv, envp)
         guard rc == 0 else {
-            return .failure(rc)
+            return .spawnFailed(rc)
         }
 
         var status: Int32 = 0
@@ -359,7 +364,7 @@ struct OnDeviceJITAttacher {
             let r = waitpid(childPID, &status, WNOHANG)
             if r == childPID {
                 let exitCode = (status & 0x7f) == 0 ? ((status >> 8) & 0xff) : -1
-                return .success(exitCode)
+                return .exited(exitCode)
             }
             if r < 0 && errno != EINTR {
                 break
@@ -370,7 +375,7 @@ struct OnDeviceJITAttacher {
 
         kill(childPID, SIGKILL)
         _ = waitpid(childPID, &status, 0)
-        return .failure(ETIMEDOUT)
+        return .spawnFailed(ETIMEDOUT)
     }
 
     private static func attachSelfPipelinedFallback(selfPID: Int32,

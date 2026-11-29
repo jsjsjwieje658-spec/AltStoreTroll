@@ -219,7 +219,12 @@ final class DeveloperDiskImageService {
                 return
             }
 
-            let resolvedChipID = try chipID ?? Self.readChipIDOverRSD(adapter: adapter, handshake: handshake)
+            let resolvedChipID: UInt64
+            if let chipID {
+                resolvedChipID = chipID
+            } else {
+                resolvedChipID = try Self.readChipIDOverRSD(adapter: adapter, handshake: handshake)
+            }
             let dir = try self.ensureFilesDownloaded(for: manifest, progressHandler: progressHandler)
 
             let image = try Data(contentsOf: dir.appendingPathComponent("Image.dmg"), options: .mappedIfSafe)
