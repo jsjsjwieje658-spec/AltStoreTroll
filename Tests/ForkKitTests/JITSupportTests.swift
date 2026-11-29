@@ -112,8 +112,8 @@ final class JITSupportTests: XCTestCase {
         let capability = JITCapability(isTrollStoreInstalled: true,
                                        hasGetTaskAllow: true,
                                        isSandboxed: true,
-                                       hasTaskForPidAllow: false,
-                                       isDebugged: false)
+                                       isDebugged: false,
+                                       hasTaskForPidAllow: false)
         XCTAssertEqual(capability.availableBackends, [.unavailable])
         XCTAssertFalse(capability.isJITAvailable)
 
