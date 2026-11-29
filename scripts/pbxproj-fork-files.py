@@ -58,6 +58,9 @@ SOURCES = [
     "AltStore/EmbeddedServer/AnisetteV3Client.swift",
     "AltStore/Diagnostics/DiagnosisRecorder.swift",
     "AltStore/Diagnostics/ForkBuildStamp.swift",
+    # Round 22: mirrors Library/Diagnosis into Documents so a crash is readable from Files/Filza
+    # even when Settings — the screen with the log viewer — is the screen that crashes.
+    "AltStore/Diagnostics/ForkDiagnosticsExport.swift",
     "AltStore/Diagnostics/CorecryptoProbe.swift",
     "AltStore/Diagnostics/DeviceIdentity.swift",
     "AltStore/Diagnostics/EntitlementReader.swift",

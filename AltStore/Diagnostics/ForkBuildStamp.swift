@@ -54,6 +54,16 @@ enum ForkBuildStamp {
     /// System; both need root and TrollStore's CA material. Installs are therefore delegated to
     /// `TrollStore.app/trollstorehelper`, and the in-process ldid path is only a fallback that
     /// now reports `install.coretrustFakesignNotTrusted` instead of a bare 0xe800801c.
+    /// `settings-crash-revert-and-documents-journal`: build 93 killed the Settings tab on launch of
+    /// the screen, and left no .ips — the crash journal could only be read from Settings, i.e. from
+    /// the screen that was dying. Two changes: (1) the fork cells' storyboard is back to the
+    /// build-92 shape (removing `IBUITableViewCellStyleDefault` from a *static* cell stopped it
+    /// matching the layout IB compiled), and the chevron is now `.disclosureIndicator`, drawn by
+    /// UIKit in the accessory area, with the storyboard's `Next` image view hidden — so exactly one
+    /// `>` can appear, and no storyboard edit is involved; (2) `Library/Diagnosis` is mirrored into
+    /// Documents at every launch (`ForkDiagnosticsExport`) and file sharing is on, so
+    /// `operation-journal.jsonl` is readable from Files/Filza even when the UI cannot start.
+    ///
     /// `target-signature-audit-and-selftest`: build 92 answered the next question itself. AMFI's
     /// `proc_check_run_cs_invalid` consults the **target's** entitlements — `get-task-allow`, else
     /// `run-invalid-allow`, else `run-unsigned-code`, else `_permitUnrestrictedDebugging()` — so the
@@ -133,7 +143,7 @@ enum ForkBuildStamp {
     /// a last resort. `/var/MobileDevice/ProvisioningProfiles` is no longer treated as a
     /// precondition: installd installs the profile from the bundle
     /// (`-[MIInstallableBundle _installEmbeddedProfileInBundle:]`).
-    static let identifier = "2026-11-29-target-signature-audit-and-selftest"
+    static let identifier = "2026-11-29-settings-crash-revert-and-documents-journal"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

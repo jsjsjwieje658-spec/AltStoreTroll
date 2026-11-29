@@ -52,7 +52,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // previous launch's last step. A process killed by ldid's exit(-1) or by
         // jetsam reports nothing else, so this journal line is the whole diagnosis.
         OperationJournalRecorder.shared.start()
-        OperationJournalRecorder.shared.recoverPreviousSession()
+        let recoveredSession = OperationJournalRecorder.shared.recoverPreviousSession()
+
+        // Round 22: make the journal readable without Settings. Build 93's crash could not be
+        // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the
+        // screen that died, and no .ips was written. Documents is visible in Files/Filza.
+        DispatchQueue.global(qos: .utility).async {
+            ForkDiagnosticsExport.mirrorToDocuments(recoveredSession: recoveredSession)
+        }
 
         // Round 15: the first thing that can happen. When this process was spawned by
         // `JITController.enableJITThroughSelfAttach()`, it must call ptrace(PT_TRACE_ME) and exit

@@ -882,18 +882,6 @@ extension SettingsViewController
 
 extension SettingsViewController
 {
-    /// Round 21: the only place the chevron is verified, because it is the first moment the row has
-    /// been laid out. See `verifyChevron(on:)`.
-    override func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath)
-    {
-        super.tableView(tableView, willDisplay: cell, forRowAt: indexPath)
-
-        guard indexPath.section < Section.allCases.count,
-              Section.allCases[indexPath.section] == .fork else { return }
-
-        SettingsViewController.verifyChevron(on: cell)
-    }
-
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
     {
         let settingsSection = Section.allCases[indexPath.section]
@@ -1099,17 +1087,23 @@ extension SettingsViewController
     {
         cell.accessoryType = .none
 
-        // Round 21: the fork cells are plain cells again (no `style="IBUITableViewCellStyleDefault"`,
-        // no `textLabel="…"` binding in Settings.storyboard). Build 92 set the chevron image in code
-        // and the user still saw no `>`: with the Default style bound, UIKit lays out its own
-        // textLabel/imageView pair and the chevron we had put in the content view never appeared.
-        // Every original row that *does* show `>` is a plain cell with a label subview and a
-        // `Next` image view — so the fork rows are built exactly that way now, and the label is
-        // looked up in the content view instead of through `cell.textLabel`.
-        let label = Self.titleLabel(in: cell)
+        // Round 22: `textLabel` again — the storyboard binds the row's label to the cell's
+        // `textLabel` outlet (that is what `textLabel="fk18t-…"` in Settings.storyboard means), so
+        // this is the same label the storyboard shows, and it needs no lookup that could pick the
+        // wrong view. See `ensureChevron(on:)` for the chevron itself.
+        let label = cell.textLabel
         label?.font = .boldSystemFont(ofSize: 17)
         label?.textColor = .white
         label?.numberOfLines = 1
+
+        // A static table can hand back a row index the enum does not have if the storyboard and
+        // `ForkRow` ever drift; returning early leaves a blank row, which is survivable, where
+        // `ForkRow.allCases[indexPath.row]` would trap and take the whole screen down.
+        guard indexPath.row < ForkRow.allCases.count else
+        {
+            Self.ensureChevron(on: cell)
+            return
+        }
 
         let row = ForkRow.allCases[indexPath.row]
         switch row
@@ -1137,79 +1131,26 @@ extension SettingsViewController
         Self.ensureChevron(on: cell)
     }
 
-    /// The row's title label.
+    /// Round 22: exactly one `>`, drawn by UIKit.
     ///
-    /// A plain-storyboard cell has no `textLabel` (that property exists only for the built-in cell
-    /// styles), so the label is the one in the content view. `cell.textLabel` is still tried first
-    /// so the method keeps working if the cell ever goes back to a built-in style.
-    static func titleLabel(in cell: UITableViewCell) -> UILabel?
-    {
-        if let label = cell.contentView.subviews.compactMap({ $0 as? UILabel }).first {
-            return label
-        }
-        return cell.textLabel
-    }
-
-    /// Guarantees exactly one `>`, and only one, on a fork row.
+    /// Rounds 19–21 tried to make the storyboard's own `Next` image view visible (by name, by
+    /// `isHidden`, by `alpha`, then by removing the cell's `IBUITableViewCellStyleDefault`). The
+    /// last of those crashed the Settings tab on device — with the style removed the cell stops
+    /// matching the static-table layout IB compiled, and the screen died before it was drawn.
     ///
-    /// Round 19 added `image="Next"` to the five storyboard cells; round 20 also set the image by
-    /// name and forced `isHidden = false`. Neither worked on the device, because the cells carried
-    /// the built-in `Default` style, and UIKit laid the row out with its own textLabel/imageView
-    /// pair — the chevron image view was simply never drawn.
-    ///
-    /// So the row now has no built-in style at all (see `configure(forkCell:at:)`), and this method
-    /// only has to make sure the storyboard's image view really has an image. `verifyChevron` runs
-    /// after layout and is the last resort: if the image view ended up with no size or no image, the
-    /// cell gets the system accessory instead. The two are mutually exclusive, so a row can never
-    /// show two chevrons.
+    /// So the storyboard is back to the build-92 shape and the chevron no longer depends on it at
+    /// all: `.disclosureIndicator` is drawn by `UITableView` itself in the accessory area, which is
+    /// the one place a chevron cannot be hidden by a cell's content layout. The storyboard image
+    /// view is hidden so a second chevron can never appear.
     private static func ensureChevron(on cell: UITableViewCell)
     {
-        cell.accessoryType = .none
+        for subview in cell.contentView.subviews where subview is UIImageView
+        {
+            subview.isHidden = true
+        }
+
         cell.accessoryView = nil
-
-        guard let chevron = self.chevronImageView(in: cell) else { return }
-
-        if chevron.image == nil
-        {
-            chevron.image = UIImage(named: "Next")
-        }
-
-        chevron.isHidden = false
-        chevron.alpha = 1.0
-    }
-
-    private static func chevronImageView(in cell: UITableViewCell) -> UIImageView?
-    {
-        cell.contentView.subviews.compactMap { $0 as? UIImageView }.first
-    }
-
-    /// Called from `willDisplay`, i.e. after the row has been laid out.
-    ///
-    /// Reports `false`-worthy layouts and installs the system chevron in their place. This is what
-    /// makes "the user can see a `>`" independent of asset names and storyboard quirks.
-    private static func verifyChevron(on cell: UITableViewCell)
-    {
-        guard let chevron = self.chevronImageView(in: cell) else
-        {
-            if cell.accessoryType == .none { cell.accessoryType = .disclosureIndicator }
-            return
-        }
-
-        let isDrawn = !chevron.isHidden
-            && chevron.alpha > 0.01
-            && chevron.image != nil
-            && chevron.bounds.width > 1
-            && chevron.bounds.height > 1
-
-        if isDrawn
-        {
-            cell.accessoryType = .none
-        }
-        else
-        {
-            chevron.isHidden = true
-            cell.accessoryType = .disclosureIndicator
-        }
+        cell.accessoryType = .disclosureIndicator
     }
 
     func perform(forkRow row: ForkRow)

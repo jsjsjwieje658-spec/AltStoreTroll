@@ -598,6 +598,7 @@
 		F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */; };
 		F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */; };
 		F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */; };
+		F0D666F0FA2FCF99D97EB657 /* ForkDiagnosticsExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1373,6 +1374,7 @@
 		F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerActivityLog.swift; path = "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift"; sourceTree = SOURCE_ROOT; };
 		F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltServerConsoleViewController.swift; path = "AltStore/Diagnostics/AltServerConsoleViewController.swift"; sourceTree = SOURCE_ROOT; };
 		F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITTargetAudit.swift; path = "AltStore/JIT/JITTargetAudit.swift"; sourceTree = SOURCE_ROOT; };
+		F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ForkDiagnosticsExport.swift; path = "AltStore/Diagnostics/ForkDiagnosticsExport.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1509,6 +1511,7 @@
 				F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */,
 				F0B56F28E7E98B1B00603A50 /* DiagnosisRecorder.swift */,
 				F0AD8CC6C5954C0F022D06A0 /* ForkBuildStamp.swift */,
+				F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */,
 				F07083DF58390645E7EB1EF4 /* CorecryptoProbe.swift */,
 				F02A0323549AFD88C92063B7 /* DeviceIdentity.swift */,
 				F00682265760B3797A57C1E8 /* EntitlementReader.swift */,
@@ -1562,6 +1565,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3688,6 +3692,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0D666F0FA2FCF99D97EB657 /* ForkDiagnosticsExport.swift in Sources */,
 				F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */,
 				F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */,
 				F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */,
@@ -4603,7 +4608,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4673,7 +4678,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
