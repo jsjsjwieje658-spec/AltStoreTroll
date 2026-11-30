@@ -105,9 +105,11 @@ SOURCES = [
     # `JITController`, `JITViewController` implement the real iOS 14–26+ debugserver JIT stack.
     "AltStore/ForkKit/JIT/JITSupport.swift",
     "AltStore/ForkKit/JIT/JITProtocolSupport.swift",
+    "AltStore/ForkKit/JIT/JITVerification.swift",
     # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",
+    "AltStore/JIT/JITRuntimeProbe.c",
     "AltStore/JIT/TrollStoreJIT.swift",
     "AltStore/JIT/JITPairingStore.swift",
     "AltStore/JIT/JITEndpointDiscovery.swift",

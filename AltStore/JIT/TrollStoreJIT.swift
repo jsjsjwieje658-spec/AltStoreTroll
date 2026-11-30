@@ -2,21 +2,28 @@
 //  TrollStoreJIT.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  Pairing-free Mechanism 1 JIT fast path:
+//  100% self-contained, pairing-free, TrollStore-style JIT engine (zero external helper apps,
+//  zero pairing files, zero VPN requirements):
 //
-//    1. In-app TrollStore-style root JIT helper (`--altstore-jit-helper`):
-//       AltStore spawns its own executable (`Bundle.main.executablePath`) with Darwin persona 99
-//       (`POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE`, uid 0 / gid 0) using `com.apple.private.persona-mgmt`
-//       (automatically fixed up on iOS 17.6+ Dopamine-roothide by `jbclient_persona_fix`).
-//       The pre-UIKit child (`AltStore/main.swift`) resolves target PIDs via `sysctl(KERN_PROC_ALL)`
-//       + `proc_pidpath` (with optional `RBSProcessPredicate` fallback) and performs
-//       `ptrace(PT_ATTACHEXC)` + `usleep(100_000)` + `ptrace(PT_DETACH)` as root (`uid 0`),
-//       requiring no external `TrollStore.app` / `trollstorehelper` binary on device.
+//    1. In-app Root JIT helper (`--altstore-jit-helper`, persona 99, uid 0 / gid 0):
+//       Spawns `Bundle.main.executablePath` with `posix_spawnattr_set_persona_np(99, OVERRIDE)`
+//       + `uid 0 / gid 0` using `com.apple.private.persona-mgmt` (`no-sandbox` / `platform-application`).
+//       Inside the pre-UIKit child (`AltStore/main.swift`):
+//         - Resolves target PIDs via explicit `--pid`, `sysctl(KERN_PROC_ALL)` + `proc_pidpath` +
+//           team-suffix-aware bundle ID matching, executable name, and `RunningBoardServices`.
+//         - Attaches with `ptrace(PT_ATTACHEXC)`, synchronizes `SSTOP` via `waitpid(WUNTRACED|WNOHANG)`,
+//           detaches with `PT_DETACH` (`EBUSY` retry loop so targets never stay stopped),
+//           and verifies post-detach kernel `SYS_csops` (`CS_DEBUGGED=1`, `CS_KILL=0`, `CS_HARD=0`)
+//           plus `P_TRACED=0` before reporting success.
 //
-//    2. External `trollstorehelper enable-jit <bundleID>` fallback:
-//       When present (classic TrollStore, rootless `/var/jb`, or Dopamine-roothide `.jbroot-*`),
-//       tried automatically if the in-app root helper could not elevate or attach, with persona 99
-//       first and plain setuid `posix_spawn` fallback.
+//    2. In-app Direct ptrace fallback (`--altstore-jit-helper --allow-nonroot` / direct syscall):
+//       Used when persona elevation is unavailable on permissive/jailbroken kernels carrying
+//       `task_for_pid-allow` + `no-sandbox`; strictly verified via kernel `SYS_csops`.
+//
+//    3. In-app `PT_TRACE_ME` Self-JIT (`--altstore-self-traceme`):
+//       Spawns a short-lived self child calling `ptrace(PT_TRACE_ME)` (which makes XNU call
+//       `cs_allow_invalid()` on both child and parent when MAC allows debugging), detaches
+//       cleanly, and verifies kernel `CS_DEBUGGED` on AltStore itself without needing persona 99.
 //
 
 import Darwin
@@ -27,7 +34,8 @@ enum TrollStoreJIT {
 
     enum Source: String {
         case inAppRootHelper = "inAppRootHelper"
-        case externalTrollStoreHelper = "trollstoreHelper"
+        case inAppDirectPtrace = "inAppDirectPtrace"
+        case inAppSelfTraceMe = "inAppSelfTraceMe"
         case none = "none"
     }
 
@@ -38,6 +46,13 @@ enum TrollStoreJIT {
         var exitCode: Int32?
         var spawnError: Int32?
         var usedPersonaOverride: Bool
+        var helperUID: UInt32?
+        var targetPID: Int32?
+        var attachErrno: Int32?
+        var detachErrno: Int32?
+        var beforeRawFlags: UInt32?
+        var afterRawFlags: UInt32?
+        var postTraced: Bool?
         var output: String
         var summary: String
 
@@ -57,6 +72,27 @@ enum TrollStoreJIT {
             if let spawnError = self.spawnError {
                 dict["jit.helper.errno"] = String(spawnError)
             }
+            if let helperUID = self.helperUID {
+                dict["jit.helper.uid"] = String(helperUID)
+            }
+            if let targetPID = self.targetPID {
+                dict["jit.helper.targetPID"] = String(targetPID)
+            }
+            if let attachErrno = self.attachErrno {
+                dict["jit.helper.attachErrno"] = String(attachErrno)
+            }
+            if let detachErrno = self.detachErrno {
+                dict["jit.helper.detachErrno"] = String(detachErrno)
+            }
+            if let beforeRawFlags = self.beforeRawFlags {
+                dict["jit.helper.beforeCSFlags"] = "0x" + String(beforeRawFlags, radix: 16)
+            }
+            if let afterRawFlags = self.afterRawFlags {
+                dict["jit.helper.afterCSFlags"] = "0x" + String(afterRawFlags, radix: 16)
+            }
+            if let postTraced = self.postTraced {
+                dict["jit.helper.postTraced"] = String(postTraced)
+            }
             if !self.output.isEmpty {
                 dict["jit.helper.output"] = self.output
             }
@@ -64,19 +100,7 @@ enum TrollStoreJIT {
         }
     }
 
-    // MARK: - Discovery & Capabilities
-
-    static var helperURL: URL? {
-        TrollStoreHelperRunner.locateHelper()
-    }
-
-    static var helperPath: String? {
-        self.helperURL?.path
-    }
-
-    static var hasExternalHelper: Bool {
-        self.helperURL != nil
-    }
+    // MARK: - Capabilities (Self-Contained Only)
 
     /// True when this binary carries `com.apple.private.persona-mgmt` (or is an unsandboxed
     /// TrollStore install) and can spawn `--altstore-jit-helper` with root persona `99` / `uid 0`.
@@ -89,134 +113,186 @@ enum TrollStoreJIT {
             && EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox)
     }
 
+    /// True when this binary can try direct non-persona `ptrace` (e.g. `task_for_pid-allow` + `no-sandbox`).
+    static var canUseDirectPtraceFallback: Bool {
+        guard Bundle.main.executablePath != nil else { return false }
+        return EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox)
+            && (EntitlementReader.hasEntitlement(ReadinessEntitlements.taskForPIDAllow) || self.canUseInAppRootHelper)
+    }
+
+    /// True when this binary can spawn `--altstore-self-traceme` for pairing-free Self-JIT.
+    static var canUseSelfTraceMe: Bool {
+        guard Bundle.main.executablePath != nil else { return false }
+        let isUnsandboxed = EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox)
+        let hasGetTaskAllow = EntitlementReader.hasEntitlement(ReadinessEntitlements.getTaskAllow)
+        return isUnsandboxed && hasGetTaskAllow
+    }
+
     static var isAvailable: Bool {
-        self.canUseInAppRootHelper || self.hasExternalHelper
+        self.canUseInAppRootHelper || self.canUseDirectPtraceFallback
     }
 
     // MARK: - Invocation
 
-    /// Grants `CS_DEBUGGED` using Mechanism 1 (in-app root JIT helper first, then external
-    /// `trollstorehelper` fallback when installed). Never throws; captures full status for Mechanism 2.
+    /// Grants `CS_DEBUGGED` entirely using self-contained in-app logic (no external apps, no pairing).
+    /// Ladder:
+    ///   1. In-app Root Helper (`persona 99`, `uid 0`) -> `--altstore-jit-helper`
+    ///   2. In-app Direct ptrace helper (`--altstore-jit-helper --allow-nonroot`) or in-process `ALTPtrace`
+    ///   3. In-app Self `PT_TRACE_ME` (`--altstore-self-traceme`, when `targetPID == getpid()`)
     static func enableJIT(bundleIdentifier: String,
                           targetPID: Int32? = nil,
                           executableName: String? = nil) -> Result {
-        var inAppFailure: Result?
-
-        if self.canUseInAppRootHelper, let selfExecutable = Bundle.main.executablePath {
-            var helperArgs = [
-                URL(fileURLWithPath: selfExecutable).lastPathComponent,
-                JITSupport.inAppRootJITArgument
-            ]
-            if !bundleIdentifier.isEmpty {
-                helperArgs.append(contentsOf: ["--bundle-id", bundleIdentifier])
-            }
-            if let targetPID, targetPID > 1 {
-                helperArgs.append(contentsOf: ["--pid", String(targetPID)])
-            }
-            if let executableName, !executableName.isEmpty {
-                helperArgs.append(contentsOf: ["--executable-name", executableName])
-            }
-
-            let attempt = self.spawnHelper(at: selfExecutable,
-                                           arguments: helperArgs,
-                                           source: .inAppRootHelper,
-                                           useRootPersona: true,
-                                           successDescription: "in-app root JIT (\(bundleIdentifier.isEmpty ? (executableName ?? "pid \(targetPID ?? -1)") : bundleIdentifier)) exited 0")
-            if attempt.succeeded {
-                return attempt
-            }
-            inAppFailure = attempt
-        }
-
-        guard let helper = self.helperURL else {
-            if let inAppFailure {
-                return inAppFailure
-            }
-            let tried = TrollStoreHelperRunner.candidateHelperPaths().joined(separator: ", ")
+        guard let selfExecutable = Bundle.main.executablePath else {
             return Result(succeeded: false,
                           source: .none,
                           helperPath: nil,
                           exitCode: nil,
                           spawnError: nil,
                           usedPersonaOverride: false,
+                          helperUID: nil,
+                          targetPID: targetPID,
+                          attachErrno: nil,
+                          detachErrno: nil,
+                          beforeRawFlags: nil,
+                          afterRawFlags: nil,
+                          postTraced: nil,
                           output: "",
-                          summary: "Neither persona-mgmt in-app root JIT nor trollstorehelper is available (checked: \(tried.isEmpty ? "none" : tried)).")
+                          summary: "Missing Bundle.main.executablePath for self-contained JIT helper.")
         }
 
-        guard !bundleIdentifier.isEmpty else {
-            return inAppFailure ?? Result(succeeded: false,
-                                          source: .externalTrollStoreHelper,
-                                          helperPath: helper.path,
-                                          exitCode: nil,
-                                          spawnError: nil,
-                                          usedPersonaOverride: false,
-                                          output: "",
-                                          summary: "Missing bundle identifier for trollstorehelper enable-jit.")
-        }
+        let isSelfTarget = (targetPID == getpid()) ||
+            (!bundleIdentifier.isEmpty &&
+             Bundle.main.bundleIdentifier.map { JITSupport.bundleIdentifiersMatch($0, bundleIdentifier) } == true &&
+             targetPID == nil)
 
-        let helperName = URL(fileURLWithPath: helper.path).lastPathComponent
-        let externalArgs = [helperName.isEmpty ? TrollStoreHelperPlan.helperFileName : helperName, "enable-jit", bundleIdentifier]
+        var failures: [String] = []
+        var lastResult: Result?
 
-        // External attempt 1: persona override uid 0 (standard TrollStore spawnRoot pattern).
-        let personaAttempt = self.spawnHelper(at: helper.path,
-                                              arguments: externalArgs,
-                                              source: .externalTrollStoreHelper,
-                                              useRootPersona: true,
-                                              successDescription: "trollstorehelper enable-jit \(bundleIdentifier) exited 0")
-        if personaAttempt.succeeded {
-            return personaAttempt
-        }
-
-        // External attempt 2: plain posix_spawn (relies on setuid bit 04755 when persona SPI returns EPERM).
-        let shouldRetryWithoutPersona = personaAttempt.spawnError != nil || personaAttempt.exitCode == 255 || personaAttempt.exitCode == -1
-        if shouldRetryWithoutPersona {
-            let plainAttempt = self.spawnHelper(at: helper.path,
-                                                arguments: externalArgs,
-                                                source: .externalTrollStoreHelper,
-                                                useRootPersona: false,
-                                                successDescription: "trollstorehelper enable-jit \(bundleIdentifier) exited 0")
-            if plainAttempt.succeeded {
-                return plainAttempt
+        // Rung 1: In-app Root Persona 99 Helper
+        if self.canUseInAppRootHelper {
+            let helperArgs = self.makeHelperArguments(executablePath: selfExecutable,
+                                                      bundleIdentifier: bundleIdentifier,
+                                                      targetPID: targetPID,
+                                                      executableName: executableName,
+                                                      allowNonRoot: false)
+            let rootAttempt = self.spawnHelper(at: selfExecutable,
+                                               arguments: helperArgs,
+                                               source: .inAppRootHelper,
+                                               useRootPersona: true,
+                                               successDescription: "in-app root JIT (\(bundleIdentifier.isEmpty ? (executableName ?? "pid \(targetPID ?? -1)") : bundleIdentifier)) verified CS_DEBUGGED")
+            if rootAttempt.succeeded {
+                return rootAttempt
             }
+            failures.append("root=(\(rootAttempt.summary))")
+            lastResult = rootAttempt
+        }
 
-            var parts: [String] = []
-            if let inAppFailure {
-                parts.append("inApp=(\(inAppFailure.summary))")
+        // Rung 2: Non-persona helper / direct ptrace (strictly kernel-verified!)
+        if self.canUseDirectPtraceFallback {
+            let directArgs = self.makeHelperArguments(executablePath: selfExecutable,
+                                                      bundleIdentifier: bundleIdentifier,
+                                                      targetPID: targetPID,
+                                                      executableName: executableName,
+                                                      allowNonRoot: true)
+            let directSpawn = self.spawnHelper(at: selfExecutable,
+                                               arguments: directArgs,
+                                               source: .inAppDirectPtrace,
+                                               useRootPersona: false,
+                                               successDescription: "in-app direct ptrace helper verified CS_DEBUGGED")
+            if directSpawn.succeeded {
+                return directSpawn
             }
-            parts.append("persona=(\(personaAttempt.summary))")
-            parts.append("setuid=(\(plainAttempt.summary))")
-            return Result(succeeded: false,
-                          source: .externalTrollStoreHelper,
-                          helperPath: helper.path,
-                          exitCode: plainAttempt.exitCode ?? personaAttempt.exitCode,
-                          spawnError: plainAttempt.spawnError ?? personaAttempt.spawnError,
-                          usedPersonaOverride: false,
-                          output: plainAttempt.output.isEmpty ? (personaAttempt.output.isEmpty ? (inAppFailure?.output ?? "") : personaAttempt.output) : plainAttempt.output,
-                          summary: parts.joined(separator: "; "))
+            failures.append("directSpawn=(\(directSpawn.summary))")
+            lastResult = directSpawn
+
+            if let pid = targetPID, pid > 1, pid != getpid() {
+                let inProcAttempt = self.directAttachInProcess(pid: pid)
+                if inProcAttempt.succeeded {
+                    return inProcAttempt
+                }
+                failures.append("directInProc=(\(inProcAttempt.summary))")
+                lastResult = inProcAttempt
+            }
         }
 
-        if let inAppFailure {
-            return Result(succeeded: false,
-                          source: .externalTrollStoreHelper,
-                          helperPath: helper.path,
-                          exitCode: personaAttempt.exitCode,
-                          spawnError: personaAttempt.spawnError,
-                          usedPersonaOverride: personaAttempt.usedPersonaOverride,
-                          output: personaAttempt.output.isEmpty ? inAppFailure.output : personaAttempt.output,
-                          summary: "inApp=(\(inAppFailure.summary)); external=(\(personaAttempt.summary))")
+        // Rung 3: Self PT_TRACE_ME (`--altstore-self-traceme`, zero persona requirement)
+        if isSelfTarget && self.canUseSelfTraceMe {
+            let traceMeAttempt = self.enableSelfViaTraceMe(executablePath: selfExecutable)
+            if traceMeAttempt.succeeded {
+                return traceMeAttempt
+            }
+            failures.append("selfTraceMe=(\(traceMeAttempt.summary))")
+            lastResult = traceMeAttempt
         }
 
-        return personaAttempt
+        if let lastResult {
+            return Result(succeeded: false,
+                          source: lastResult.source,
+                          helperPath: selfExecutable,
+                          exitCode: lastResult.exitCode,
+                          spawnError: lastResult.spawnError,
+                          usedPersonaOverride: lastResult.usedPersonaOverride,
+                          helperUID: lastResult.helperUID,
+                          targetPID: lastResult.targetPID ?? targetPID,
+                          attachErrno: lastResult.attachErrno,
+                          detachErrno: lastResult.detachErrno,
+                          beforeRawFlags: lastResult.beforeRawFlags,
+                          afterRawFlags: lastResult.afterRawFlags,
+                          postTraced: lastResult.postTraced,
+                          output: lastResult.output,
+                          summary: failures.isEmpty ? lastResult.summary : failures.joined(separator: "; "))
+        }
+
+        return Result(succeeded: false,
+                      source: .none,
+                      helperPath: selfExecutable,
+                      exitCode: nil,
+                      spawnError: nil,
+                      usedPersonaOverride: false,
+                      helperUID: nil,
+                      targetPID: targetPID,
+                      attachErrno: nil,
+                      detachErrno: nil,
+                      beforeRawFlags: nil,
+                      afterRawFlags: nil,
+                      postTraced: nil,
+                      output: "",
+                      summary: "Self-contained JIT entitlements unavailable (persona-mgmt=false, no-sandbox=false).")
+    }
+
+    private static func makeHelperArguments(executablePath: String,
+                                            bundleIdentifier: String,
+                                            targetPID: Int32?,
+                                            executableName: String?,
+                                            allowNonRoot: Bool) -> [String] {
+        var helperArgs = [
+            URL(fileURLWithPath: executablePath).lastPathComponent,
+            JITSupport.inAppRootJITArgument
+        ]
+        if allowNonRoot {
+            helperArgs.append("--allow-nonroot")
+        }
+        if !bundleIdentifier.isEmpty {
+            helperArgs.append(contentsOf: ["--bundle-id", bundleIdentifier])
+        }
+        if let targetPID, targetPID > 1 {
+            helperArgs.append(contentsOf: ["--pid", String(targetPID)])
+        }
+        if let executableName, !executableName.isEmpty {
+            helperArgs.append(contentsOf: ["--executable-name", executableName])
+        }
+        return helperArgs
     }
 
     // MARK: - Pre-UIKit Root Helper Entrypoint (`AltStore/main.swift`)
 
-    /// Executed inside the short-lived `uid 0` child spawned with `--altstore-jit-helper`.
+    /// Executed inside the short-lived child spawned with `--altstore-jit-helper`.
     /// Must never touch UIKit, Core Data, or `OperationJournalRecorder`. Returns exit status for `_exit`.
     static func performInAppRootJITHelperMain(arguments: [String]) -> Int32 {
         var requestedPID: pid_t?
         var bundleIdentifier: String?
         var executableName: String?
+        var allowNonRoot = false
 
         var idx = 1
         while idx < arguments.count {
@@ -232,6 +308,9 @@ enum TrollStoreJIT {
                 let value = arguments[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
                 if !value.isEmpty { executableName = value }
                 idx += 2
+            } else if arg == "--allow-nonroot" {
+                allowNonRoot = true
+                idx += 1
             } else {
                 idx += 1
             }
@@ -241,7 +320,13 @@ enum TrollStoreJIT {
         let selfEUID = geteuid()
         let selfPID = getpid()
 
-        fputs("altstore-jit-helper: uid=\(selfUID) euid=\(selfEUID) requestedPID=\(requestedPID ?? -1) bundle=\(bundleIdentifier ?? "-") exe=\(executableName ?? "-")\n", stderr)
+        fputs("altstore-jit-helper: uid=\(selfUID) euid=\(selfEUID) requestedPID=\(requestedPID ?? -1) bundle=\(bundleIdentifier ?? "-") exe=\(executableName ?? "-") allowNonRoot=\(allowNonRoot)\n", stderr)
+
+        if !allowNonRoot && selfEUID != 0 {
+            fputs("altstore-jit-helper: root elevation (persona 99, euid 0) did not take effect (euid=\(selfEUID))\n", stderr)
+            fflush(stderr)
+            return 77
+        }
 
         let targetPIDs = self.resolveTargetPIDs(requestedPID: requestedPID,
                                                 bundleIdentifier: bundleIdentifier,
@@ -256,35 +341,282 @@ enum TrollStoreJIT {
 
         var lastErrno: Int32 = EPERM
         for pid in targetPIDs {
-            var beforeFlags: UInt32 = 0
-            let beforeOK = ALTCSOpsRaw(pid, JITSupport.csOpsStatus, &beforeFlags, MemoryLayout<UInt32>.size) == 0
+            let attachOutcome = self.attachDetachAndVerify(pid: pid)
+            let beforeStr = attachOutcome.beforeFlags.map { "0x" + String($0, radix: 16) } ?? "err"
+            let afterStr = attachOutcome.afterFlags.map { "0x" + String($0, radix: 16) } ?? "err"
+            let tracedInt = attachOutcome.postTraced.map { $0 ? 1 : 0 } ?? -1
+            fputs("JIT_ATTACH|uid=\(selfUID)|euid=\(selfEUID)|pid=\(pid)|attach=\(attachOutcome.attachErrno)|detach=\(attachOutcome.detachErrno)|before=\(beforeStr)|after=\(afterStr)|traced=\(tracedInt)|ok=\(attachOutcome.succeeded ? 1 : 0)\n", stderr)
 
-            var attachErrno: Int32 = 0
-            let attachRC = ALTPtrace(Int32(ALT_PT_ATTACHEXC), pid, nil, 0, &attachErrno)
-            if attachRC == 0 {
-                usleep(100_000)
-
-                var detachErrno: Int32 = 0
-                let detachRC = ALTPtrace(Int32(ALT_PT_DETACH), pid, nil, 0, &detachErrno)
-
-                var afterFlags: UInt32 = 0
-                let afterOK = ALTCSOpsRaw(pid, JITSupport.csOpsStatus, &afterFlags, MemoryLayout<UInt32>.size) == 0
-                let beforeStr = beforeOK ? "0x" + String(beforeFlags, radix: 16) : "err"
-                let afterStr = afterOK ? "0x" + String(afterFlags, radix: 16) : "err"
-                fputs("altstore-jit-helper: attached pid=\(pid) detachRC=\(detachRC) detachErrno=\(detachErrno) csops \(beforeStr)->\(afterStr)\n", stderr)
+            if attachOutcome.succeeded {
                 fflush(stderr)
                 return 0
             }
 
-            lastErrno = attachErrno == 0 ? EPERM : attachErrno
-            fputs("altstore-jit-helper: ptrace(PT_ATTACHEXC, \(pid)) failed rc=\(attachRC) errno=\(lastErrno) (\(String(cString: strerror(lastErrno))))\n", stderr)
+            if attachOutcome.attachErrno != 0 {
+                lastErrno = attachOutcome.attachErrno
+            } else if attachOutcome.detachErrno != 0 {
+                lastErrno = attachOutcome.detachErrno
+            } else {
+                lastErrno = EACCES
+            }
         }
 
         fflush(stderr)
         if selfEUID != 0 && lastErrno == EPERM {
-            return 77 // persona-mgmt root elevation did not take effect
+            return 77
         }
         return Int32(max(1, min(120, lastErrno)))
+    }
+
+    /// Pre-UIKit child spawned with `--altstore-self-traceme` for Self-JIT without needing persona 99.
+    /// XNU `ptrace(PT_TRACE_ME)` calls `cs_allow_invalid()` on both child and parent (`AltStore`).
+    static func performInAppSelfTraceMeChild() -> Int32 {
+        var traceErrno: Int32 = 0
+        let rc = ALTPtrace(Int32(ALT_PT_TRACE_ME), 0, nil, 0, &traceErrno)
+        if rc != 0 {
+            let code = traceErrno == 0 ? EPERM : traceErrno
+            fputs("altstore-self-traceme: PT_TRACE_ME failed rc=\(rc) errno=\(code) (\(String(cString: strerror(code))))\n", stderr)
+            fflush(stderr)
+            return Int32(max(1, min(120, code)))
+        }
+        fputs("altstore-self-traceme: PT_TRACE_ME ok pid=\(getpid()) ppid=\(getppid())\n", stderr)
+        fflush(stderr)
+        _ = raise(SIGSTOP)
+        return 0
+    }
+
+    // MARK: - Core XNU Attach / SSTOP Sync / Detach / csops Verification
+
+    private struct AttachOutcome {
+        var succeeded: Bool
+        var attachErrno: Int32
+        var detachErrno: Int32
+        var beforeFlags: UInt32?
+        var afterFlags: UInt32?
+        var postTraced: Bool?
+    }
+
+    private static func attachDetachAndVerify(pid: pid_t) -> AttachOutcome {
+        var beforeRaw: UInt32 = 0
+        let beforeOK = ALTCSOpsRaw(pid, JITSupport.csOpsStatus, &beforeRaw, MemoryLayout<UInt32>.size) == 0
+        let beforeFlags: UInt32? = beforeOK ? beforeRaw : nil
+
+        var attachErrno: Int32 = 0
+        var attachRC = ALTPtrace(Int32(ALT_PT_ATTACHEXC), pid, nil, 0, &attachErrno)
+        if attachRC != 0 && (attachErrno == ENOSYS || attachErrno == EPERM) {
+            // Secondary direct syscall(SYS_ptrace) probe in case libc ptrace was altered/wrapped.
+            var directErrno: Int32 = 0
+            let directRC = ALTDirectPtrace(Int32(ALT_PT_ATTACHEXC), pid, nil, 0, &directErrno)
+            if directRC == 0 {
+                attachRC = 0
+                attachErrno = 0
+            } else if attachErrno == ENOSYS {
+                attachRC = directRC
+                attachErrno = directErrno
+            }
+        }
+
+        guard attachRC == 0 else {
+            return AttachOutcome(
+                succeeded: false,
+                attachErrno: attachErrno == 0 ? EPERM : attachErrno,
+                detachErrno: 0,
+                beforeFlags: beforeFlags,
+                afterFlags: beforeFlags,
+                postTraced: Self.readIsTraced(pid: pid)
+            )
+        }
+
+        // Synchronize with asynchronous SIGSTOP delivery (`t->p_stat == SSTOP`) so PT_DETACH never leaves target frozen.
+        var stopStatus: Int32 = 0
+        var sawStop = false
+        for _ in 0..<5 {
+            if waitpid(pid, &stopStatus, WUNTRACED | WNOHANG) == pid {
+                sawStop = true
+                break
+            }
+            usleep(20_000)
+        }
+        if !sawStop {
+            usleep(40_000)
+        }
+
+        var detachErrno: Int32 = 0
+        var detachRC: Int32 = -1
+        for _ in 0..<25 {
+            detachErrno = 0
+            detachRC = ALTPtrace(Int32(ALT_PT_DETACH), pid, nil, 0, &detachErrno)
+            if detachRC == 0 {
+                break
+            }
+            if detachErrno == ENOSYS {
+                detachErrno = 0
+                detachRC = ALTDirectPtrace(Int32(ALT_PT_DETACH), pid, nil, 0, &detachErrno)
+                if detachRC == 0 {
+                    break
+                }
+            }
+            if detachErrno != EBUSY {
+                break
+            }
+            _ = waitpid(pid, &stopStatus, WUNTRACED | WNOHANG)
+            usleep(20_000)
+        }
+
+        var afterRaw: UInt32 = 0
+        let afterOK = ALTCSOpsRaw(pid, JITSupport.csOpsStatus, &afterRaw, MemoryLayout<UInt32>.size) == 0
+        let afterFlags: UInt32? = afterOK ? afterRaw : nil
+        let postTraced = Self.readIsTraced(pid: pid)
+
+        let csDebugged = afterFlags.map { ($0 & JITSupport.csDebuggedFlag) != 0 } ?? false
+        let csUnsafe = afterFlags.map { ($0 & (JITSupport.csHardFlag | JITSupport.csKillFlag | JITSupport.csKilledFlag)) != 0 } ?? true
+        let detachedCleanly = (detachRC == 0) && (postTraced != true)
+
+        return AttachOutcome(
+            succeeded: detachedCleanly && csDebugged && !csUnsafe,
+            attachErrno: 0,
+            detachErrno: detachRC == 0 ? 0 : (detachErrno == 0 ? EBUSY : detachErrno),
+            beforeFlags: beforeFlags,
+            afterFlags: afterFlags,
+            postTraced: postTraced
+        )
+    }
+
+    private static func directAttachInProcess(pid: pid_t) -> Result {
+        let outcome = self.attachDetachAndVerify(pid: pid)
+        let beforeHex = outcome.beforeFlags.map { "0x" + String($0, radix: 16) } ?? "?"
+        let afterHex = outcome.afterFlags.map { "0x" + String($0, radix: 16) } ?? "?"
+        let msg = "direct ptrace pid=\(pid) attachErrno=\(outcome.attachErrno) detachErrno=\(outcome.detachErrno) csops \(beforeHex)->\(afterHex) traced=\(outcome.postTraced.map(String.init) ?? "?")"
+        return Result(succeeded: outcome.succeeded,
+                      source: .inAppDirectPtrace,
+                      helperPath: Bundle.main.executablePath,
+                      exitCode: outcome.succeeded ? 0 : 1,
+                      spawnError: nil,
+                      usedPersonaOverride: false,
+                      helperUID: geteuid(),
+                      targetPID: pid,
+                      attachErrno: outcome.attachErrno,
+                      detachErrno: outcome.detachErrno,
+                      beforeRawFlags: outcome.beforeFlags,
+                      afterRawFlags: outcome.afterFlags,
+                      postTraced: outcome.postTraced,
+                      output: msg,
+                      summary: outcome.succeeded ? "in-app direct ptrace verified CS_DEBUGGED (\(afterHex))" : msg)
+    }
+
+    private static func enableSelfViaTraceMe(executablePath: String) -> Result {
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("altstore-traceme-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: outputURL) }
+
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+
+        let outFD = open(outputURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        if outFD >= 0 {
+            posix_spawn_file_actions_adddup2(&fileActions, outFD, STDOUT_FILENO)
+            posix_spawn_file_actions_adddup2(&fileActions, outFD, STDERR_FILENO)
+        }
+        defer {
+            if outFD >= 0 { close(outFD) }
+        }
+
+        let selfPID = getpid()
+        var beforeFlags: UInt32 = 0
+        let hasBefore = ALTCSOpsRaw(selfPID, JITSupport.csOpsStatus, &beforeFlags, MemoryLayout<UInt32>.size) == 0
+
+        var cleanEnv = ProcessInfo.processInfo.environment
+        cleanEnv.removeValue(forKey: JITSupport.selfDebugProxyMarker)
+        cleanEnv.removeValue(forKey: JITSupport.jitProbeMarker)
+
+        let args = [
+            URL(fileURLWithPath: executablePath).lastPathComponent,
+            JITSupport.inAppSelfTraceMeArgument
+        ]
+        var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+        var envp: [UnsafeMutablePointer<CChar>?] = cleanEnv.map { strdup("\($0.key)=\($0.value)") }
+        argv.append(nil)
+        envp.append(nil)
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+
+        var childPID: pid_t = 0
+        let spawnRc = argv.withUnsafeMutableBufferPointer { argvBuf in
+            envp.withUnsafeMutableBufferPointer { envpBuf in
+                posix_spawn(&childPID, executablePath, &fileActions, nil, argvBuf.baseAddress, envpBuf.baseAddress)
+            }
+        }
+
+        guard spawnRc == 0 else {
+            return Result(succeeded: false,
+                          source: .inAppSelfTraceMe,
+                          helperPath: executablePath,
+                          exitCode: nil,
+                          spawnError: spawnRc,
+                          usedPersonaOverride: false,
+                          helperUID: geteuid(),
+                          targetPID: selfPID,
+                          attachErrno: nil,
+                          detachErrno: nil,
+                          beforeRawFlags: hasBefore ? beforeFlags : nil,
+                          afterRawFlags: nil,
+                          postTraced: nil,
+                          output: "",
+                          summary: "posix_spawn self-traceme errno \(spawnRc) (\(String(cString: strerror(spawnRc))))")
+        }
+
+        var status: Int32 = 0
+        var waited: pid_t = -1
+        repeat {
+            waited = waitpid(childPID, &status, WUNTRACED)
+        } while waited == -1 && errno == EINTR
+
+        var detachErrno: Int32 = 0
+        if waited == childPID && Self.isWaitStatusStopped(status) {
+            _ = ALTPtrace(Int32(ALT_PT_DETACH), childPID, nil, 0, &detachErrno)
+            var finalStatus: Int32 = 0
+            var reaped: pid_t = -1
+            repeat {
+                reaped = waitpid(childPID, &finalStatus, 0)
+            } while reaped == -1 && errno == EINTR
+        }
+
+        let output = self.readOutput(at: outputURL)
+        var afterFlags: UInt32 = 0
+        let hasAfter = ALTCSOpsRaw(selfPID, JITSupport.csOpsStatus, &afterFlags, MemoryLayout<UInt32>.size) == 0
+        let debugged = hasAfter && ((afterFlags & JITSupport.csDebuggedFlag) != 0)
+        let unsafe = !hasAfter || ((afterFlags & (JITSupport.csHardFlag | JITSupport.csKillFlag | JITSupport.csKilledFlag)) != 0)
+        let succeeded = debugged && !unsafe
+        let afterHex = hasAfter ? "0x" + String(afterFlags, radix: 16) : "err"
+
+        return Result(succeeded: succeeded,
+                      source: .inAppSelfTraceMe,
+                      helperPath: executablePath,
+                      exitCode: succeeded ? 0 : 1,
+                      spawnError: nil,
+                      usedPersonaOverride: false,
+                      helperUID: geteuid(),
+                      targetPID: selfPID,
+                      attachErrno: nil,
+                      detachErrno: detachErrno,
+                      beforeRawFlags: hasBefore ? beforeFlags : nil,
+                      afterRawFlags: hasAfter ? afterFlags : nil,
+                      postTraced: Self.readIsTraced(pid: selfPID),
+                      output: output,
+                      summary: succeeded ? "in-app PT_TRACE_ME verified CS_DEBUGGED (\(afterHex))" : "PT_TRACE_ME did not grant CS_DEBUGGED (after=\(afterHex), out=\(output))")
+    }
+
+    private static func isWaitStatusStopped(_ status: Int32) -> Bool {
+        (status & 0x7f) == 0x7f
+    }
+
+    private static func readIsTraced(pid: pid_t) -> Bool? {
+        var traced: Int32 = 0
+        guard ALTProcessIsTraced(pid, &traced) == 0 else { return nil }
+        return traced != 0
     }
 
     // MARK: - Pre-UIKit PID Resolution (no UIKit / RunningBoard entitlement required)
@@ -309,14 +641,14 @@ enum TrollStoreJIT {
             ordered.append(pid)
         }
 
-        // 1. Validate explicit `--pid` first (avoid PID-reuse mismatch if Info.plist disagrees).
+        // 1. Validate explicit `--pid` first (supports team-suffixed bundle IDs, rejects reused unrelated PIDs).
         if let requestedPID, requestedPID > 1, requestedPID != excludingPID {
             errno = 0
             let alive = kill(requestedPID, 0) == 0 || errno != ESRCH
             if alive {
                 let path = self.executablePath(forPID: requestedPID)
                 let resolvedBID = path.flatMap { JITSupport.bundleIdentifier(forExecutableURL: URL(fileURLWithPath: $0)) }
-                if let bundleIdentifier, let resolvedBID, resolvedBID.caseInsensitiveCompare(bundleIdentifier) != .orderedSame {
+                if let bundleIdentifier, let resolvedBID, !JITSupport.bundleIdentifiersMatch(resolvedBID, bundleIdentifier) {
                     fputs("altstore-jit-helper: ignoring requestedPID=\(requestedPID) (belongs to \(resolvedBID), expected \(bundleIdentifier))\n", stderr)
                 } else {
                     appendUnique(requestedPID)
@@ -324,11 +656,11 @@ enum TrollStoreJIT {
             }
         }
 
-        // 2. Scan sysctl(KERN_PROC_ALL) + ALTProcPidPath for exact bundle ID or executable name matches.
+        // 2. Scan sysctl(KERN_PROC_ALL) + ALTProcPidPath for exact or team-suffixed bundle ID matches.
         let entries = self.snapshotProcesses(excludingPID: excludingPID)
         if let bundleIdentifier {
             for entry in entries {
-                if let bid = entry.bundleIdentifier, bid.caseInsensitiveCompare(bundleIdentifier) == .orderedSame {
+                if let bid = entry.bundleIdentifier, JITSupport.bundleIdentifiersMatch(bid, bundleIdentifier) {
                     appendUnique(entry.pid)
                 }
             }
@@ -337,7 +669,7 @@ enum TrollStoreJIT {
         if ordered.isEmpty, let executableName, !executableName.isEmpty {
             for entry in entries {
                 if let bundleIdentifier, let bid = entry.bundleIdentifier,
-                   bid.caseInsensitiveCompare(bundleIdentifier) != .orderedSame {
+                   !JITSupport.bundleIdentifiersMatch(bid, bundleIdentifier) {
                     continue
                 }
                 let baseName = entry.path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? entry.comm
@@ -445,8 +777,6 @@ enum TrollStoreJIT {
 
     // MARK: - Private posix_spawn plumbing
 
-    // Verified against apple-oss-distributions/xnu (libsyscall/wrappers/spawn/spawn_private.h)
-    // and opa334/TrollStore (Shared/TSUtil.m): posix_spawnattr_set_persona_np takes 3 args.
     private typealias SetPersonaNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, uid_t, UInt32) -> Int32
     private typealias SetPersonaUIDNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, uid_t) -> Int32
     private typealias SetPersonaGIDNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, gid_t) -> Int32
@@ -460,7 +790,7 @@ enum TrollStoreJIT {
                                     useRootPersona: Bool,
                                     successDescription: String) -> Result {
         let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("trollstore-jit-\(UUID().uuidString).log")
+            .appendingPathComponent("altstore-jit-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: outputURL) }
 
         var fileActions: posix_spawn_file_actions_t?
@@ -545,6 +875,13 @@ enum TrollStoreJIT {
                           exitCode: nil,
                           spawnError: spawnRc,
                           usedPersonaOverride: actuallyUsedPersona,
+                          helperUID: nil,
+                          targetPID: nil,
+                          attachErrno: nil,
+                          detachErrno: nil,
+                          beforeRawFlags: nil,
+                          afterRawFlags: nil,
+                          postTraced: nil,
                           output: "",
                           summary: "posix_spawn errno \(spawnRc) (\(String(cString: strerror(spawnRc))))")
         }
@@ -556,6 +893,7 @@ enum TrollStoreJIT {
         } while waited == -1 && errno == EINTR
 
         let output = self.readOutput(at: outputURL)
+        let parsed = self.parseAttachLine(from: output)
 
         guard waited == childPID else {
             let err = errno
@@ -565,6 +903,13 @@ enum TrollStoreJIT {
                           exitCode: nil,
                           spawnError: err,
                           usedPersonaOverride: actuallyUsedPersona,
+                          helperUID: parsed.uid,
+                          targetPID: parsed.pid,
+                          attachErrno: parsed.attachErrno,
+                          detachErrno: parsed.detachErrno,
+                          beforeRawFlags: parsed.beforeFlags,
+                          afterRawFlags: parsed.afterFlags,
+                          postTraced: parsed.traced,
                           output: output,
                           summary: "waitpid errno \(err)")
         }
@@ -577,12 +922,18 @@ enum TrollStoreJIT {
                           exitCode: nil,
                           spawnError: nil,
                           usedPersonaOverride: actuallyUsedPersona,
+                          helperUID: parsed.uid,
+                          targetPID: parsed.pid,
+                          attachErrno: parsed.attachErrno,
+                          detachErrno: parsed.detachErrno,
+                          beforeRawFlags: parsed.beforeFlags,
+                          afterRawFlags: parsed.afterFlags,
+                          postTraced: parsed.traced,
                           output: output,
                           summary: "killed by signal \(signal)")
         }
 
         let rawByte = (status >> 8) & 0xff
-        // WEXITSTATUS is unsigned 8-bit (`255` == `(uint8_t)-1` from helper)
         let exitCode: Int32 = rawByte == 255 ? -1 : rawByte
 
         if exitCode == 0 {
@@ -592,6 +943,13 @@ enum TrollStoreJIT {
                           exitCode: 0,
                           spawnError: nil,
                           usedPersonaOverride: actuallyUsedPersona,
+                          helperUID: parsed.uid,
+                          targetPID: parsed.pid,
+                          attachErrno: parsed.attachErrno,
+                          detachErrno: parsed.detachErrno,
+                          beforeRawFlags: parsed.beforeFlags,
+                          afterRawFlags: parsed.afterFlags,
+                          postTraced: parsed.traced,
                           output: output,
                           summary: successDescription)
         }
@@ -603,8 +961,54 @@ enum TrollStoreJIT {
                       exitCode: exitCode,
                       spawnError: nil,
                       usedPersonaOverride: actuallyUsedPersona,
+                      helperUID: parsed.uid,
+                      targetPID: parsed.pid,
+                      attachErrno: parsed.attachErrno,
+                      detachErrno: parsed.detachErrno,
+                      beforeRawFlags: parsed.beforeFlags,
+                      afterRawFlags: parsed.afterFlags,
+                      postTraced: parsed.traced,
                       output: output,
                       summary: "exit \(exitCode)\(extra)")
+    }
+
+    private struct ParsedAttachTelemetry {
+        var uid: UInt32?
+        var pid: Int32?
+        var attachErrno: Int32?
+        var detachErrno: Int32?
+        var beforeFlags: UInt32?
+        var afterFlags: UInt32?
+        var traced: Bool?
+    }
+
+    private static func parseAttachLine(from output: String) -> ParsedAttachTelemetry {
+        var res = ParsedAttachTelemetry()
+        for line in output.split(separator: "\n") {
+            let s = String(line)
+            guard s.hasPrefix("JIT_ATTACH|") else { continue }
+            var kv: [String: String] = [:]
+            for part in s.split(separator: "|").dropFirst() {
+                let pair = part.split(separator: "=", maxSplits: 1)
+                if pair.count == 2 {
+                    kv[String(pair[0])] = String(pair[1])
+                }
+            }
+            res.uid = kv["euid"].flatMap(UInt32.init) ?? kv["uid"].flatMap(UInt32.init)
+            res.pid = kv["pid"].flatMap(Int32.init)
+            res.attachErrno = kv["attach"].flatMap(Int32.init)
+            res.detachErrno = kv["detach"].flatMap(Int32.init)
+            if let b = kv["before"], b.hasPrefix("0x") {
+                res.beforeFlags = UInt32(b.dropFirst(2), radix: 16)
+            }
+            if let a = kv["after"], a.hasPrefix("0x") {
+                res.afterFlags = UInt32(a.dropFirst(2), radix: 16)
+            }
+            if let t = kv["traced"], let ti = Int(t), ti >= 0 {
+                res.traced = (ti != 0)
+            }
+        }
+        return res
     }
 
     private static func readOutput(at url: URL) -> String {

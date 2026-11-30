@@ -223,7 +223,20 @@ enum ForkBuildStamp {
     ///   `selfHookMasked` warnings when Dopamine masks userland `csops(getpid())`, and logs unified
     ///   user-action successes and failures to `DiagnosisRecorder` while keeping `ServerActivityLog`
     ///   embedded-server-only.
-    static let identifier = "2026-11-29-inapp-root-jit-and-action-log"
+    /// `self-contained-verified-jit`: Build 99:
+    ///   1. 100% self-contained, pairing-free JIT engine (`TrollStoreJIT` + `AltStore/main.swift`):
+    ///      removes external `trollstorehelper` / `TrollStore.app` from JIT paths and hides pairing
+    ///      clutter when self-contained JIT is active; adds `waitpid(WUNTRACED|WNOHANG)` + `PT_DETACH`
+    ///      `EBUSY` retry loop, `SYS_ptrace` syscall fallback, team-suffixed bundle ID matching, and
+    ///      `--altstore-self-traceme` (`PT_TRACE_ME`) fallback.
+    ///   2. 6-layer runtime JIT verification (`JITRuntimeProbe.{h,c}` + `JITVerification.swift`):
+    ///      verifies entitlements, root attach/detach, kernel `SYS_csops` (`CS_DEBUGGED=1`,
+    ///      `CS_KILL=0`, `CS_HARD=0`, `P_TRACED=0`), Mach `vm_region_64` W^X (`cur_prot == R|X`),
+    ///      real ARM64 `MOVZ W0; RET` execution with randomized nonces, and live `RX->RW->patch->RX`
+    ///      repatching inside an isolated two-pipe probe child (`ALTSTORE_JIT_PROBE_CHILD=1`).
+    ///   3. Removes all Dopamine `"Allow JIT in Apps"` / `systemhook` user warnings, toasts, and
+    ///      `.warning` severity downgrades across JIT UI, embedded server, and diagnostics.
+    static let identifier = "2026-11-29-self-contained-verified-jit"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

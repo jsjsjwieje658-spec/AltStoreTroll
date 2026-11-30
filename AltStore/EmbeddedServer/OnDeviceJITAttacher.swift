@@ -2,23 +2,21 @@
 //  OnDeviceJITAttacher.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  Grants JIT cleanly across iOS 14 through iOS 26+ using strictly two verified mechanisms:
+//  Grants JIT cleanly across iOS 14 through iOS 26+ using:
 //
-//    1. TrollStore / TrollStoreLite root helper (`trollstorehelper enable-jit`, pairing-free)
-//       — discovers classic TrollStore.app, rootless `/var/jb/Applications/TrollStoreLite.app`,
-//       Dopamine-roothide `.jbroot-*/Applications/TrollStoreLite.app`, and `trollstorehelper_lite`.
-//       Verified via kernel `csops` (`ALTCSOpsRaw`).
-//    2. Embedded AltServer `debugserver` / `DebugProxy` via `IDevice`:
-//       * iOS 14 – 16.x    : Lockdown TCP (`com.apple.mobile.heartbeat` + retained `LockdownClient`)
-//                            -> Legacy DDI -> `com.apple.debugserver(.DVTSecureSocketProxy)`
-//                            -> POSIX TCP (+ OpenSSL TLS) -> GDB RSP `vAttach` -> `D`
-//       * iOS 17.0 – 17.3.x: Lockdown TCP -> CoreDeviceProxy -> TCP Adapter -> RSD -> Personalized DDI -> DebugProxy
-//       * iOS 17.4 – 26.3  : RPPairing Tunnel -> RSD -> Personalized DDI -> DebugProxy (+ optional TXM JIT26 loop)
-//       * iOS >= 26.4      : RPPairing Tunnel -> RSD -> Cryptex1 DDI -> DebugProxy (+ optional TXM JIT26 loop)
+//    1. Self-contained In-App JIT Engine (`TrollStoreJIT`, pairing-free, zero external apps):
+//       * In-app Root Helper (`--altstore-jit-helper`, persona 99, uid 0 / gid 0) ->
+//         `ptrace(PT_ATTACHEXC)` -> `SSTOP` sync -> `PT_DETACH` (`EBUSY` retry) ->
+//         multi-layer kernel verification (`SYS_csops`, `P_TRACED == 0`, target liveness).
+//       * In-app Direct ptrace (`--allow-nonroot` / direct `SYS_ptrace`) fallback.
+//       * In-app `PT_TRACE_ME` (`--altstore-self-traceme`) pairing-free Self-JIT fallback.
 //
-//  Self-JIT (when targetPID == getpid()): uses TrollStoreJIT when available, otherwise spawns
-//  a short-lived detached child copy of AltStore so the child talks to debugserver while
-//  AltStore's own threads pause briefly and resume with CS_DEBUGGED.
+//    2. Embedded AltServer `debugserver` / `DebugProxy` via `IDevice` (legacy fallback when
+//       unentitled or when iOS 26 TXM Breakpoint Mode is enabled):
+//       * iOS 14 – 16.x    : Lockdown TCP -> Legacy DDI -> `com.apple.debugserver`
+//       * iOS 17.0 – 17.3.x: Lockdown TCP -> CoreDeviceProxy -> RSD -> Personalized DDI -> DebugProxy
+//       * iOS 17.4 – 26.3  : RPPairing Tunnel -> RSD -> Personalized DDI -> DebugProxy
+//       * iOS >= 26.4      : RPPairing Tunnel -> RSD -> Cryptex1 DDI -> DebugProxy (+ TXM loop)
 //
 
 import Foundation
@@ -39,10 +37,10 @@ struct OnDeviceJITAttacher {
         var flagsBefore: UInt32?
         var flagsAfter: UInt32?
         var attachReply: String?
-        var selfHookMasked: Bool = JITController.shared.isSelfHookMasked
+        var targetVerification: JITTargetVerificationResult? = nil
 
         var evidence: [String: String] {
-            [
+            var dict: [String: String] = [
                 "jit.attach": "ok",
                 "jit.path": self.via,
                 "jit.pid": String(self.pid),
@@ -50,10 +48,14 @@ struct OnDeviceJITAttacher {
                 "jit.endpoint": self.endpoint ?? "none",
                 "jit.ddi": self.ddiStatus,
                 "jit.reply": self.attachReply ?? "none",
-                "jit.selfHookMasked": String(self.selfHookMasked),
                 "jit.csopsBefore": self.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable"
             ]
+            if let tv = self.targetVerification {
+                dict["jit.targetVerify.score"] = "\(tv.layersPassed)/\(tv.totalLayers)"
+                dict["jit.targetVerify.summary"] = tv.summary
+            }
+            return dict
         }
     }
 
@@ -176,14 +178,11 @@ struct OnDeviceJITAttacher {
 
     // MARK: - Public entry points
 
-    /// Enables JIT for a process via strictly two verified mechanisms:
-    ///   1. `TrollStoreJIT` (`trollstorehelper enable-jit`, pairing-free)
-    ///   2. Embedded AltServer `debugserver` / `DebugProxy` (`IDevice`)
-    /// Never short-circuits on pre-existing `CS_DEBUGGED` (on arm64 Dopamine-roothide, kernel
-    /// `cs_allow_invalid` sets raw `CS_DEBUGGED` at launch even when `systemhook` masks userland
-    /// `csops` inside the target app).
-    /// Self-JIT (`pid == getpid()`) uses `TrollStoreJIT` when available, or spawns a detached
-    /// helper subprocess so AltStore never deadlocks on `debugserver`.
+    /// Enables JIT for a process via self-contained TrollStore-style JIT (`TrollStoreJIT`)
+    /// first (zero pairing file, zero external apps), with multi-layer target verification
+    /// (`JITTargetAudit` + attach/detach + kernel `SYS_csops` + `P_TRACED==0` + liveness).
+    /// Falls back to embedded `debugserver` / `DebugProxy` only when `txmMode == true` or
+    /// when AltStore lacks self-contained JIT entitlements.
     static func enableJIT(processName: String?,
                           processID: Int32?,
                           bundleIdentifier: String? = nil,
@@ -194,7 +193,6 @@ struct OnDeviceJITAttacher {
         let version = ProcessInfo.processInfo.operatingSystemVersion
         let strategy = JITTransportStrategy.forOSVersion(major: version.majorVersion, minor: version.minorVersion)
 
-        // Resolve target PID locally first (works on iOS 16 unsandboxed or gives process name for RSD lookup).
         let localCandidates = self.runningProcesses()
         let matchedLocal = JITSupport.matchProcess(name: processName, pid: processID, candidates: localCandidates)
 
@@ -231,8 +229,7 @@ struct OnDeviceJITAttacher {
         var fastPathNotes: [String] = []
 
         if !txmMode {
-            // Mechanism 1: Pairing-free Root JIT (in-app `--altstore-jit-helper` persona 99 / uid 0,
-            // falling back to external `trollstorehelper enable-jit` when installed)
+            // Self-contained pairing-free JIT (`--altstore-jit-helper` persona 99 -> direct ptrace)
             let targetExecutableName = matchedLocal?.name ?? processName
             if TrollStoreJIT.isAvailable,
                (targetBundleID != nil || (candidatePID ?? 0) > 1 || (targetExecutableName?.isEmpty == false)) {
@@ -242,8 +239,8 @@ struct OnDeviceJITAttacher {
                                                            targetPID: candidatePID,
                                                            executableName: targetExecutableName)
                 let label = primaryID.isEmpty ? (targetExecutableName ?? "pid \(candidatePID ?? -1)") : primaryID
-                OperationJournalRecorder.shared.note("enableJIT", "mechanism1 rootJIT (\(label)): \(helperResult.summary)")
-                ServerActivityLog.shared.append(category: "jit", message: "rootJIT (\(label)): \(helperResult.summary)")
+                OperationJournalRecorder.shared.note("enableJIT", "self-contained JIT (\(label)): \(helperResult.summary)")
+                ServerActivityLog.shared.append(category: "jit", message: "self-contained JIT (\(label)): \(helperResult.summary)")
 
                 if !helperResult.succeeded,
                    let altBundleID = fallbackBundleID,
@@ -251,46 +248,69 @@ struct OnDeviceJITAttacher {
                     let retryResult = TrollStoreJIT.enableJIT(bundleIdentifier: altBundleID,
                                                               targetPID: candidatePID,
                                                               executableName: targetExecutableName)
-                    OperationJournalRecorder.shared.note("enableJIT", "mechanism1 rootJIT retry (\(altBundleID)): \(retryResult.summary)")
-                    ServerActivityLog.shared.append(category: "jit", message: "rootJIT retry (\(altBundleID)): \(retryResult.summary)")
+                    OperationJournalRecorder.shared.note("enableJIT", "self-contained JIT retry (\(altBundleID)): \(retryResult.summary)")
+                    ServerActivityLog.shared.append(category: "jit", message: "self-contained JIT retry (\(altBundleID)): \(retryResult.summary)")
                     if retryResult.succeeded {
                         helperResult = retryResult
                     }
                 }
 
                 if helperResult.succeeded {
-                    let verifyPID = candidatePID
+                    let verifyPID = helperResult.targetPID
+                        ?? candidatePID
                         ?? JITSupport.matchProcess(name: targetExecutableName,
                                                    pid: nil,
                                                    candidates: self.runningProcesses())?.pid
                     if let verifyPID, verifyPID > 0 {
-                        var afterFlags: UInt32?
+                        var rawAfter: UInt32?
+                        var libcAfter: UInt32?
                         for _ in 0..<4 {
-                            afterFlags = controller.codeSigningFlagsRaw(of: verifyPID) ?? controller.codeSigningFlags(of: verifyPID)
-                            if let afterFlags, JITSupport.isDebugged(csFlags: afterFlags) {
-                                let masked = controller.isSelfHookMasked
-                                if masked {
-                                    OperationJournalRecorder.shared.note(
-                                        "enableJIT",
-                                        "note: Dopamine systemhook is masking userland csops(getpid()); Allow JIT in Apps may be off"
-                                    )
-                                }
-                                let endpointLabel = helperResult.source == .inAppRootHelper
-                                    ? "in-app root helper (persona 99)"
-                                    : helperResult.helperPath
-                                return .success(Outcome(pid: verifyPID,
-                                                        processName: displayName,
-                                                        via: helperResult.source.rawValue,
-                                                        endpoint: endpointLabel,
-                                                        ddiStatus: "not-needed",
-                                                        flagsBefore: beforeFlags,
-                                                        flagsAfter: afterFlags,
-                                                        attachReply: "exit=0",
-                                                        selfHookMasked: masked))
+                            rawAfter = controller.codeSigningFlagsRaw(of: verifyPID)
+                            libcAfter = controller.codeSigningFlagsLibc(of: verifyPID)
+                            let effective = rawAfter ?? libcAfter
+                            if let effective, JITSupport.isDebugged(csFlags: effective) {
+                                break
                             }
                             usleep(60_000)
                         }
-                        fastPathNotes.append("\(helperResult.source.rawValue) exited 0 but csops stayed \(afterFlags.map { "0x" + String($0, radix: 16) } ?? "nil")")
+
+                        var tracedInt: Int32 = 0
+                        let tracedReadable = ALTProcessIsTraced(verifyPID, &tracedInt) == 0
+                        let alive = (kill(verifyPID, 0) == 0) || (errno != ESRCH)
+                        let auditVerdict = targetAudit?.amfiVerdict ?? JITTargetAudit.audit(pid: verifyPID).amfiVerdict
+
+                        let targetSnapshot = JITTargetVerificationSnapshot(
+                            bundleID: targetBundleID ?? displayName,
+                            pid: verifyPID,
+                            binaryEntitlementVerdict: auditVerdict,
+                            helperElevatedUID: helperResult.helperUID,
+                            attachSucceeded: (helperResult.attachErrno ?? 0) == 0,
+                            detachSucceeded: (helperResult.detachErrno ?? 0) == 0,
+                            postRawCSFlags: rawAfter,
+                            postLibcCSFlags: libcAfter,
+                            postTraced: tracedReadable ? (tracedInt != 0) : nil,
+                            processAlive: alive
+                        )
+                        let verification = JITTargetVerifier.evaluate(targetSnapshot)
+                        OperationJournalRecorder.shared.note("enableJIT", verification.summary)
+                        ServerActivityLog.shared.append(category: "jit", message: verification.summary)
+
+                        if verification.passed {
+                            let endpointLabel = helperResult.source == .inAppRootHelper
+                                ? "in-app root helper (persona 99, uid \(helperResult.helperUID ?? 0))"
+                                : "in-app direct ptrace"
+                            return .success(Outcome(pid: verifyPID,
+                                                    processName: displayName,
+                                                    via: helperResult.source.rawValue,
+                                                    endpoint: endpointLabel,
+                                                    ddiStatus: "not-needed",
+                                                    flagsBefore: beforeFlags,
+                                                    flagsAfter: rawAfter ?? libcAfter,
+                                                    attachReply: "verified \(verification.layersPassed)/\(verification.totalLayers)",
+                                                    targetVerification: verification))
+                        }
+
+                        fastPathNotes.append(verification.failureReason ?? verification.summary)
                     } else {
                         fastPathNotes.append("\(helperResult.source.rawValue) exited 0 but target PID not matched")
                     }
@@ -300,7 +320,16 @@ struct OnDeviceJITAttacher {
             }
         }
 
-        // Mechanism 2: Embedded AltServer `debugserver` / `DebugProxy`
+        // Only try legacy debugserver fallback if TXM mode is on, self-contained JIT wasn't available,
+        // or a pairing file is explicitly configured. Never ask TrollStore users for a pairing file!
+        let cap = controller.makeCapability(checkEndpoint: false)
+        if !txmMode && TrollStoreJIT.isAvailable && !cap.hasRequiredPairing {
+            let reason = fastPathNotes.isEmpty
+                ? "Target app could not be attached by self-contained JIT helper. Confirm \(displayName) is running and carries get-task-allow."
+                : fastPathNotes.joined(separator: "; ")
+            return .failure(.debugServerFailed(reason))
+        }
+
         let result = self.attachViaDebugServer(targetPID: candidatePID,
                                                processName: matchedLocal?.name ?? processName,
                                                bundleIdentifier: targetBundleID,
@@ -310,7 +339,7 @@ struct OnDeviceJITAttacher {
                                                txmMode: txmMode)
         if case .failure = result, !fastPathNotes.isEmpty {
             let summary = fastPathNotes.joined(separator: "; ")
-            OperationJournalRecorder.shared.note("enableJIT", "prior trollstoreHelper note: \(summary)")
+            OperationJournalRecorder.shared.note("enableJIT", "prior self-contained JIT note: \(summary)")
         }
         return result
     }
@@ -367,47 +396,75 @@ struct OnDeviceJITAttacher {
         let controller = JITController.shared
         let selfPID = getpid()
         let before = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlags
+        var selfNotes: [String] = []
 
-        if !txmMode {
-            // Mechanism 1: Pairing-free Root JIT (in-app root helper first, external `trollstorehelper` fallback)
-            if TrollStoreJIT.isAvailable {
-                let selfBundleID = Bundle.main.bundleIdentifier ?? ""
-                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID,
-                                                           targetPID: selfPID,
-                                                           executableName: "AltStore")
-                OperationJournalRecorder.shared.note("enableJIT", "self mechanism1 \(helperResult.source.rawValue): \(helperResult.summary)")
-                ServerActivityLog.shared.append(category: "jit", message: "self \(helperResult.source.rawValue): \(helperResult.summary)")
+        if !txmMode && (TrollStoreJIT.isAvailable || TrollStoreJIT.canUseSelfTraceMe) {
+            let selfBundleID = Bundle.main.bundleIdentifier ?? ""
+            let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID,
+                                                       targetPID: selfPID,
+                                                       executableName: "AltStore")
+            OperationJournalRecorder.shared.note("enableJIT", "self-contained JIT \(helperResult.source.rawValue): \(helperResult.summary)")
+            ServerActivityLog.shared.append(category: "jit", message: "self \(helperResult.source.rawValue): \(helperResult.summary)")
 
-                if helperResult.succeeded {
-                    usleep(100_000)
-                    let afterRawOrLibc = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlags
-                    if let afterRawOrLibc, JITSupport.isDebugged(csFlags: afterRawOrLibc) {
-                        let masked = controller.isSelfHookMasked
-                        if masked {
-                            OperationJournalRecorder.shared.note(
-                                "enableJIT",
-                                "self rootJIT ok in kernel, but Dopamine systemhook masks libc csops(getpid())"
-                            )
-                        }
-                        let endpointLabel = helperResult.source == .inAppRootHelper
-                            ? "in-app root helper (persona 99)"
-                            : helperResult.helperPath
-                        return .success(Outcome(pid: selfPID,
-                                                processName: "AltStore",
-                                                via: helperResult.source.rawValue,
-                                                endpoint: endpointLabel,
-                                                ddiStatus: "not-needed",
-                                                flagsBefore: before,
-                                                flagsAfter: afterRawOrLibc,
-                                                attachReply: "exit=0",
-                                                selfHookMasked: masked))
+            if helperResult.succeeded {
+                usleep(80_000)
+                let rawAfter = controller.codeSigningFlagsRaw(of: selfPID)
+                let libcAfter = controller.codeSigningFlagsLibc(of: selfPID)
+                let after = rawAfter ?? libcAfter
+                var tracedInt: Int32 = 0
+                let tracedOK = ALTProcessIsTraced(selfPID, &tracedInt) == 0 ? (tracedInt != 0) : nil
+
+                let verification = JITTargetVerifier.evaluate(
+                    JITTargetVerificationSnapshot(
+                        bundleID: selfBundleID.isEmpty ? "AltStore" : selfBundleID,
+                        pid: selfPID,
+                        binaryEntitlementVerdict: "allows",
+                        helperElevatedUID: helperResult.helperUID,
+                        attachSucceeded: true,
+                        detachSucceeded: (helperResult.detachErrno ?? 0) == 0,
+                        postRawCSFlags: rawAfter,
+                        postLibcCSFlags: libcAfter,
+                        postTraced: tracedOK,
+                        processAlive: true
+                    )
+                )
+                if verification.passed, let after, JITSupport.isDebugged(csFlags: after) {
+                    let endpointLabel: String
+                    switch helperResult.source {
+                    case .inAppRootHelper:
+                        endpointLabel = "in-app root helper (persona 99, uid \(helperResult.helperUID ?? 0))"
+                    case .inAppDirectPtrace:
+                        endpointLabel = "in-app direct ptrace"
+                    case .inAppSelfTraceMe:
+                        endpointLabel = "in-app PT_TRACE_ME"
+                    case .none:
+                        endpointLabel = "self-contained"
                     }
+                    return .success(Outcome(pid: selfPID,
+                                            processName: "AltStore",
+                                            via: helperResult.source.rawValue,
+                                            endpoint: endpointLabel,
+                                            ddiStatus: "not-needed",
+                                            flagsBefore: before,
+                                            flagsAfter: after,
+                                            attachReply: "verified \(verification.layersPassed)/\(verification.totalLayers)",
+                                            targetVerification: verification))
                 }
+                selfNotes.append(verification.failureReason ?? verification.summary)
+            } else {
+                selfNotes.append(helperResult.summary)
             }
         }
 
-        // Mechanism 2: Spawn headless copy of AltStore so the child owns the debugserver TCP socket
-        // while this parent process pauses momentarily on vAttach and wakes up with CS_DEBUGGED.
+        let cap = controller.makeCapability(checkEndpoint: false)
+        if !txmMode && cap.hasSelfContainedJIT && !cap.hasRequiredPairing {
+            let reason = selfNotes.isEmpty
+                ? "Self-contained Self-JIT could not verify CS_DEBUGGED on AltStore."
+                : selfNotes.joined(separator: "; ")
+            return .failure(.selfJITFailed(reason))
+        }
+
+        // Legacy debugserver fallback (only for sideloaded builds without TrollStore entitlements, or TXM mode).
         if let executablePath = Bundle.main.executablePath {
             let spawnOutcome = self.spawnDetachedSelfHelper(executablePath: executablePath, targetPID: selfPID)
             switch spawnOutcome {
@@ -425,12 +482,10 @@ struct OnDeviceJITAttacher {
                                             attachReply: "helper-exit=\(exitStatus)"))
                 }
                 let detail = childOutput.isEmpty
-                    ? "Self-JIT debugserver helper exited with status \(exitStatus). Ensure pairing and DDI are configured in Settings → Enable JIT."
+                    ? "Self-JIT debugserver helper exited with status \(exitStatus). Ensure pairing and DDI are configured if using legacy debugserver fallback."
                     : childOutput
                 return .failure(.selfJITFailed(detail))
             case .spawnFailed:
-                // Sandboxed sideload build could not posix_spawn: try pipelined single-buffer RSP packet
-                // write over debugserver so D is buffered in kernel TCP rx before parent suspends.
                 break
             }
         }
@@ -934,13 +989,6 @@ struct OnDeviceJITAttacher {
                         return .failure(.targetNotDebuggable(pid: pid, summary: auditSummary))
                     }
 
-                    if JITController.shared.isSelfHookMasked {
-                        OperationJournalRecorder.shared.note(
-                            "enableJIT",
-                            "note: debugserver succeeded, but Dopamine systemhook is masking userland csops(getpid())"
-                        )
-                    }
-
                     return .success(Outcome(pid: pid,
                                             processName: displayName,
                                             via: "lockdownDebugServer",
@@ -1195,13 +1243,14 @@ struct OnDeviceJITAttacher {
         }
     }
 
-    // MARK: - Mechanism Self-Test
+    // MARK: - Multi-Layer Runtime JIT Self-Test
 
     struct SelfTest {
         var strategy: JITTransportStrategy
-        var trollStoreHelperAvailable: Bool
-        var trollStoreHelperWorked: Bool
-        var trollStoreHelperSummary: String?
+        var selfContainedAvailable: Bool
+        var selfContainedWorked: Bool
+        var selfContainedSummary: String?
+        var verificationReport: JITVerificationReport?
         var hasPairing: Bool
         var endpoint: String?
         var discoveryReportSummary: String?
@@ -1211,7 +1260,6 @@ struct OnDeviceJITAttacher {
         var probePID: Int32
         var attachReply: String?
         var probeDebugged: Bool
-        var selfHookMasked: Bool
         var notes: [String]
 
         var debugserverSucceeded: Bool {
@@ -1222,47 +1270,53 @@ struct OnDeviceJITAttacher {
         }
 
         var succeeded: Bool {
-            self.trollStoreHelperWorked || self.debugserverSucceeded
+            self.selfContainedWorked || self.debugserverSucceeded
         }
 
         var verdict: String {
             var lines: [String] = []
-            if !self.trollStoreHelperAvailable {
-                lines.append("Root JIT (Mechanism 1): not present")
-            } else if self.trollStoreHelperWorked {
-                lines.append("Root JIT (Mechanism 1): works (\(self.trollStoreHelperSummary ?? "exit=0"))")
+            if let report = self.verificationReport {
+                lines.append(report.summaryLine)
+                for layer in report.layers {
+                    lines.append("[\(layer.status.badge)] \(layer.id.displayName): \(layer.detail)")
+                }
+            } else if !self.selfContainedAvailable {
+                lines.append("Self-Contained In-App JIT: entitlements missing (no persona-mgmt / no-sandbox)")
+            } else if self.selfContainedWorked {
+                lines.append("Self-Contained In-App JIT: works (\(self.selfContainedSummary ?? "verified"))")
             } else {
-                lines.append("Root JIT (Mechanism 1): present, failed (\(self.trollStoreHelperSummary ?? "did not verify"))")
+                lines.append("Self-Contained In-App JIT: failed (\(self.selfContainedSummary ?? "did not verify"))")
             }
 
-            if !self.hasPairing {
-                lines.append("debugserver: missing \(self.strategy == .remotePairing ? "RPPairing" : "Lockdown") pairing file.")
+            if self.hasPairing && self.endpoint != nil {
+                if self.developerModeOK == false {
+                    lines.append("Legacy debugserver fallback: Developer Mode is turned off.")
+                } else if !self.ddiMounted {
+                    lines.append("Legacy debugserver fallback: DDI mount failed (\(self.notes.last ?? "unknown error")).")
+                } else if self.spawnedProbe && self.probeDebugged {
+                    lines.append("Legacy debugserver fallback: works (\(self.strategy.localizedTitle), \(self.endpoint ?? "?"), CS_DEBUGGED verified).")
+                } else if let attachReply = self.attachReply {
+                    lines.append("Legacy debugserver fallback: verified (\(attachReply)).")
+                } else if !self.notes.isEmpty {
+                    lines.append("Legacy debugserver fallback: \(self.notes.last ?? "did not complete").")
+                }
+            } else if self.selfContainedWorked {
+                lines.append("Legacy debugserver fallback: skipped (not needed — self-contained pairing-free JIT verified).")
+            } else if !self.hasPairing {
+                lines.append("Legacy debugserver fallback: not configured (no \(self.strategy == .remotePairing ? "RPPairing" : "Lockdown") pairing file).")
             } else if self.endpoint == nil {
-                lines.append("debugserver: no reachable endpoint (\(self.discoveryReportSummary ?? self.strategy.localizedTitle)).")
-            } else if self.developerModeOK == false {
-                lines.append("debugserver: Developer Mode is turned off.")
-            } else if !self.ddiMounted {
-                lines.append("debugserver: DDI mount failed (\(self.notes.last ?? "unknown error")).")
-            } else if self.spawnedProbe && self.probeDebugged {
-                lines.append("debugserver: works (\(self.strategy.localizedTitle), \(self.endpoint ?? "?"), CS_DEBUGGED verified).")
-            } else if let attachReply = self.attachReply {
-                lines.append("debugserver: handshake verified (\(attachReply)).")
-            } else if !self.notes.isEmpty {
-                lines.append("debugserver: \(self.notes.last ?? "did not complete").")
+                lines.append("Legacy debugserver fallback: no reachable endpoint (\(self.discoveryReportSummary ?? self.strategy.localizedTitle)).")
             }
 
-            if self.selfHookMasked {
-                lines.append("Note: Dopamine systemhook is masking userland csops(getpid()); enable Dopamine → Settings → Allow JIT in Apps (and relaunch target apps) if target apps still report JIT off.")
-            }
             return lines.joined(separator: "\n")
         }
 
         var evidence: [String: String] {
-            [
+            var dict: [String: String] = [
                 "jit.selftest.strategy": self.strategy.rawValue,
-                "jit.selftest.trollStoreHelper": String(self.trollStoreHelperAvailable),
-                "jit.selftest.trollStoreHelperWorked": String(self.trollStoreHelperWorked),
-                "jit.selftest.trollStoreHelperSummary": self.trollStoreHelperSummary ?? "none",
+                "jit.selftest.selfContainedAvailable": String(self.selfContainedAvailable),
+                "jit.selftest.selfContainedWorked": String(self.selfContainedWorked),
+                "jit.selftest.selfContainedSummary": self.selfContainedSummary ?? "none",
                 "jit.selftest.hasPairing": String(self.hasPairing),
                 "jit.selftest.endpoint": self.endpoint ?? "none",
                 "jit.selftest.discovery": self.discoveryReportSummary ?? "none",
@@ -1271,49 +1325,220 @@ struct OnDeviceJITAttacher {
                 "jit.selftest.spawned": String(self.spawnedProbe),
                 "jit.selftest.probePid": String(self.probePID),
                 "jit.selftest.debugged": String(self.probeDebugged),
-                "jit.selftest.selfHookMasked": String(self.selfHookMasked),
                 "jit.selftest.reply": self.attachReply ?? "none"
             ]
+            if let report = self.verificationReport {
+                dict["jit.verify.score"] = "\(report.passedLayerCount)/\(report.totalLayerCount)"
+                dict["jit.verify.trulyWorks"] = String(report.jitTrulyWorks)
+                dict["jit.verify.fullyVerified"] = String(report.isFullyVerified)
+                for layer in report.layers {
+                    dict["jit.verify.layer.\(layer.id.rawValue)"] = "\(layer.status.badge): \(layer.detail)"
+                }
+                for strat in report.strategies {
+                    dict["jit.verify.strategy.\(strat.name)"] = "\(strat.outcome) cur=0x\(String(strat.curProt, radix: 16)) max=0x\(String(strat.maxProt, radix: 16)) sig=\(strat.signal) err=\(strat.errnoValue) ret=\(strat.ret1),\(strat.ret2),\(strat.ret3)"
+                }
+            }
+            return dict
         }
     }
 
-    private static func spawnSelfTestProbeChild() -> pid_t? {
-        guard let executablePath = Bundle.main.executablePath else { return nil }
-        var env = ProcessInfo.processInfo.environment
-        env[JITSupport.jitProbeMarker] = "1"
-        env[JITSupport.selfDebugProxyMarker] = nil
+    private final class InteractiveProbeChild {
+        let pid: pid_t
+        private var stdinWriteFD: Int32
+        private var stdoutReadFD: Int32
+        private var buffered = Data()
+        private var collectedLines: [String] = []
+        private var reaped = false
+        private(set) var exitStatus: Int32?
+        private(set) var terminationSignal: Int32?
 
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
-        var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
-        envp.append(nil)
-        defer {
-            argv.forEach { if let p = $0 { free(p) } }
-            envp.forEach { if let p = $0 { free(p) } }
+        private init(pid: pid_t, stdinWriteFD: Int32, stdoutReadFD: Int32) {
+            self.pid = pid
+            self.stdinWriteFD = stdinWriteFD
+            self.stdoutReadFD = stdoutReadFD
         }
 
-        var probePID: pid_t = 0
-        guard posix_spawn(&probePID, executablePath, nil, nil, argv, envp) == 0, probePID > 0 else {
-            return nil
+        deinit {
+            self.terminate()
         }
-        usleep(350_000)
-        var st: Int32 = 0
-        var waited = waitpid(probePID, &st, WNOHANG)
-        if waited < 0 && errno == EINTR {
-            waited = waitpid(probePID, &st, WNOHANG)
-        }
-        if waited != 0 {
-            kill(probePID, SIGKILL)
-            _ = waitpid(probePID, &st, 0)
-            return nil
-        }
-        return probePID
-    }
 
-    private static func terminateSelfTestProbeChild(_ pid: pid_t) {
-        guard pid > 0 else { return }
-        kill(pid, SIGKILL)
-        var st: Int32 = 0
-        _ = waitpid(pid, &st, 0)
+        static func spawn() -> InteractiveProbeChild? {
+            guard let executablePath = Bundle.main.executablePath else { return nil }
+
+            var parentToChild: [Int32] = [-1, -1]
+            var childToParent: [Int32] = [-1, -1]
+            guard pipe(&parentToChild) == 0 else { return nil }
+            guard pipe(&childToParent) == 0 else {
+                close(parentToChild[0]); close(parentToChild[1])
+                return nil
+            }
+
+            var actions: posix_spawn_file_actions_t?
+            posix_spawn_file_actions_init(&actions)
+            defer { posix_spawn_file_actions_destroy(&actions) }
+
+            posix_spawn_file_actions_adddup2(&actions, parentToChild[0], STDIN_FILENO)
+            posix_spawn_file_actions_adddup2(&actions, childToParent[1], STDOUT_FILENO)
+            posix_spawn_file_actions_addclose(&actions, parentToChild[0])
+            posix_spawn_file_actions_addclose(&actions, parentToChild[1])
+            posix_spawn_file_actions_addclose(&actions, childToParent[0])
+            posix_spawn_file_actions_addclose(&actions, childToParent[1])
+
+            var env = ProcessInfo.processInfo.environment
+            env[JITSupport.jitProbeMarker] = "1"
+            env.removeValue(forKey: JITSupport.selfDebugProxyMarker)
+
+            let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
+            var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
+            envp.append(nil)
+            defer {
+                argv.forEach { if let p = $0 { free(p) } }
+                envp.forEach { if let p = $0 { free(p) } }
+            }
+
+            var probePID: pid_t = 0
+            let rc = posix_spawn(&probePID, executablePath, &actions, nil, argv, envp)
+            close(parentToChild[0])
+            close(childToParent[1])
+
+            guard rc == 0, probePID > 0 else {
+                close(parentToChild[1])
+                close(childToParent[0])
+                return nil
+            }
+
+            return InteractiveProbeChild(pid: probePID,
+                                         stdinWriteFD: parentToChild[1],
+                                         stdoutReadFD: childToParent[0])
+        }
+
+        func readUntilLine(prefix: String, timeoutSeconds: TimeInterval) -> [String] {
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            while Date() < deadline {
+                if self.collectedLines.contains(where: { $0.hasPrefix(prefix) }) {
+                    return self.collectedLines
+                }
+                if !self.readAvailable(timeoutMs: 120) {
+                    break
+                }
+            }
+            return self.collectedLines
+        }
+
+        func sendVerifyAndDrain(nonce1: Int32, nonce2: Int32, nonce3: Int32, timeoutSeconds: TimeInterval = 12.0) -> [String] {
+            if self.stdinWriteFD >= 0 {
+                let cmd = "VERIFY \(nonce1) \(nonce2) \(nonce3)\n"
+                _ = cmd.withCString { ptr in
+                    write(self.stdinWriteFD, ptr, strlen(ptr))
+                }
+                close(self.stdinWriteFD)
+                self.stdinWriteFD = -1
+            }
+
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            while Date() < deadline {
+                if self.collectedLines.contains(where: { $0.hasPrefix("DONE|") }) {
+                    // Drain any trailing bytes briefly then break
+                    _ = self.readAvailable(timeoutMs: 50)
+                    break
+                }
+                if !self.readAvailable(timeoutMs: 150) {
+                    break
+                }
+            }
+
+            self.waitForExit(timeoutSeconds: 2.0)
+            return self.collectedLines
+        }
+
+        func waitForExit(timeoutSeconds: TimeInterval) {
+            guard !self.reaped else { return }
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            var status: Int32 = 0
+            while Date() < deadline {
+                let r = waitpid(self.pid, &status, WNOHANG)
+                if r == self.pid {
+                    self.recordWaitStatus(status)
+                    self.reaped = true
+                    return
+                }
+                if r < 0 && errno != EINTR {
+                    self.reaped = true
+                    return
+                }
+                usleep(20_000)
+            }
+        }
+
+        func terminate() {
+            if self.stdinWriteFD >= 0 {
+                let exitCmd = "EXIT\n"
+                _ = exitCmd.withCString { ptr in
+                    write(self.stdinWriteFD, ptr, strlen(ptr))
+                }
+                close(self.stdinWriteFD)
+                self.stdinWriteFD = -1
+            }
+            if self.stdoutReadFD >= 0 {
+                close(self.stdoutReadFD)
+                self.stdoutReadFD = -1
+            }
+            if !self.reaped && self.pid > 0 {
+                var status: Int32 = 0
+                if waitpid(self.pid, &status, WNOHANG) == self.pid {
+                    self.recordWaitStatus(status)
+                    self.reaped = true
+                } else {
+                    kill(self.pid, SIGKILL)
+                    _ = waitpid(self.pid, &status, 0)
+                    self.reaped = true
+                }
+            }
+        }
+
+        private func recordWaitStatus(_ status: Int32) {
+            let sig = status & 0x7f
+            if sig != 0 && sig != 0x7f {
+                self.terminationSignal = sig
+                self.exitStatus = nil
+            } else {
+                self.terminationSignal = nil
+                self.exitStatus = (status >> 8) & 0xff
+            }
+        }
+
+        private func readAvailable(timeoutMs: Int32) -> Bool {
+            guard self.stdoutReadFD >= 0 else { return false }
+            var pfd = pollfd(fd: self.stdoutReadFD, events: Int16(POLLIN), revents: 0)
+            let pr = poll(&pfd, 1, timeoutMs)
+            if pr < 0 {
+                return errno == EINTR
+            }
+            if pr == 0 {
+                return true
+            }
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            let n = read(self.stdoutReadFD, &chunk, chunk.count)
+            if n <= 0 {
+                if n < 0 && errno == EINTR {
+                    return true
+                }
+                if !self.buffered.isEmpty, let tail = String(data: self.buffered, encoding: .utf8) {
+                    self.collectedLines.append(tail)
+                    self.buffered.removeAll()
+                }
+                return false
+            }
+            self.buffered.append(contentsOf: chunk[0..<n])
+            while let nlIdx = self.buffered.firstIndex(of: 0x0A) {
+                let lineData = self.buffered.subdata(in: self.buffered.startIndex..<nlIdx)
+                self.buffered.removeSubrange(self.buffered.startIndex...nlIdx)
+                if let line = String(data: lineData, encoding: .utf8) {
+                    self.collectedLines.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            }
+            return true
+        }
     }
 
     static func runSelfTest() -> SelfTest {
@@ -1324,9 +1549,10 @@ struct OnDeviceJITAttacher {
         let strategy = JITTransportStrategy.forOSVersion(major: ver.majorVersion, minor: ver.minorVersion)
 
         var test = SelfTest(strategy: strategy,
-                            trollStoreHelperAvailable: TrollStoreJIT.isAvailable,
-                            trollStoreHelperWorked: false,
-                            trollStoreHelperSummary: nil,
+                            selfContainedAvailable: TrollStoreJIT.isAvailable,
+                            selfContainedWorked: false,
+                            selfContainedSummary: nil,
+                            verificationReport: nil,
                             hasPairing: false,
                             endpoint: nil,
                             discoveryReportSummary: nil,
@@ -1336,40 +1562,52 @@ struct OnDeviceJITAttacher {
                             probePID: 0,
                             attachReply: nil,
                             probeDebugged: false,
-                            selfHookMasked: JITController.shared.isSelfHookMasked,
                             notes: [])
 
-        if test.trollStoreHelperAvailable {
-            let desc = TrollStoreJIT.canUseInAppRootHelper
-                ? "in-app root JIT" + (TrollStoreJIT.helperPath.map { " + \($0)" } ?? "")
-                : (TrollStoreJIT.helperPath ?? "?")
-            test.notes.append("Mechanism 1 available via \(desc)")
+        if test.selfContainedAvailable {
+            test.notes.append("Self-contained JIT enabled (persona-mgmt/no-sandbox, zero external helper)")
 
-            // Spawn a fresh throwaway cold probe child so Mechanism 1 proves real ptrace attach +
-            // CS_DEBUGGED verification without colliding with Mechanism 2's cold probe child.
-            let m1ProbePID = Self.spawnSelfTestProbeChild() ?? 0
-            defer { Self.terminateSelfTestProbeChild(m1ProbePID) }
+            if let probe = InteractiveProbeChild.spawn() {
+                defer { probe.terminate() }
 
-            let selfBundleID = Bundle.main.bundleIdentifier ?? ""
-            if m1ProbePID > 0 {
-                let beforeRaw = JITController.shared.codeSigningFlagsRaw(of: m1ProbePID)
+                _ = probe.readUntilLine(prefix: "BASELINE|", timeoutSeconds: 3.0)
+                let selfBundleID = Bundle.main.bundleIdentifier ?? ""
                 let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID,
-                                                           targetPID: m1ProbePID,
+                                                           targetPID: probe.pid,
                                                            executableName: "AltStore")
-                let afterRaw = JITController.shared.codeSigningFlagsRaw(of: m1ProbePID)
-                let debuggedOK = afterRaw.map { JITSupport.isDebugged(csFlags: $0) } ?? false
-                test.trollStoreHelperWorked = helperResult.succeeded && debuggedOK
-                let beforeHex = beforeRaw.map { "0x" + String($0, radix: 16) } ?? "?"
-                let afterHex = afterRaw.map { "0x" + String($0, radix: 16) } ?? "?"
-                test.trollStoreHelperSummary = "\(helperResult.summary) [probe pid=\(m1ProbePID), csops \(beforeHex)->\(afterHex)]"
-                test.notes.append("Mechanism 1 cold probe: \(test.trollStoreHelperSummary ?? "?")")
-            } else if !selfBundleID.isEmpty {
-                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID)
-                test.trollStoreHelperWorked = helperResult.succeeded
-                test.trollStoreHelperSummary = helperResult.summary
-                test.notes.append("Mechanism 1 self-bundle test (\(selfBundleID)): \(helperResult.summary)")
+
+                let nonce1 = Int32.random(in: 200...9999)
+                var nonce2 = Int32.random(in: 10000...19999)
+                if nonce2 == nonce1 { nonce2 += 1 }
+                var nonce3 = Int32.random(in: 20000...30000)
+                if nonce3 == nonce1 || nonce3 == nonce2 { nonce3 += 1 }
+
+                let lines = probe.sendVerifyAndDrain(nonce1: nonce1, nonce2: nonce2, nonce3: nonce3)
+                let transcript = JITProbeTranscript.parse(lines: lines,
+                                                          exitStatus: probe.exitStatus,
+                                                          terminationSignal: probe.terminationSignal)
+                let evalInput = JITAttachVerificationInput(
+                    backendName: helperResult.source.rawValue,
+                    attachSucceeded: helperResult.succeeded,
+                    attachDetail: helperResult.summary,
+                    attachHelperUID: helperResult.helperUID,
+                    attachErrno: helperResult.attachErrno,
+                    detachErrno: helperResult.detachErrno,
+                    nonce1: nonce1,
+                    nonce2: nonce2,
+                    nonce3: nonce3,
+                    transcript: transcript
+                )
+                let report = JITVerificationEvaluator.evaluate(evalInput)
+                JITController.shared.updateVerificationReport(report)
+
+                test.verificationReport = report
+                test.selfContainedWorked = report.jitTrulyWorks
+                test.selfContainedSummary = report.summaryLine
+                test.notes.append(report.summaryLine)
             } else {
-                test.trollStoreHelperSummary = "missing bundle identifier"
+                test.selfContainedSummary = "Failed to spawn isolated multi-layer JIT probe child."
+                test.notes.append(test.selfContainedSummary ?? "probe spawn failed")
             }
         }
 
@@ -1397,13 +1635,15 @@ struct OnDeviceJITAttacher {
             return test
         }
 
-        // Spawn a fresh throwaway child so debugserver always attaches from cold state (no pre-existing attach).
-        let probePID = Self.spawnSelfTestProbeChild() ?? 0
-        if probePID > 0 {
+        // Optional secondary debugserver test when pairing + endpoint are present.
+        let dbgProbe = InteractiveProbeChild.spawn()
+        let probePID = dbgProbe?.pid ?? 0
+        if let dbgProbe, probePID > 0 {
+            _ = dbgProbe.readUntilLine(prefix: "BASELINE|", timeoutSeconds: 2.0)
             test.spawnedProbe = true
             test.probePID = probePID
         }
-        defer { Self.terminateSelfTestProbeChild(probePID) }
+        defer { dbgProbe?.terminate() }
 
         let result: Result<Outcome, Failure>
         if probePID > 0 {
@@ -1415,7 +1655,6 @@ struct OnDeviceJITAttacher {
                                                osMinor: ver.minorVersion,
                                                txmMode: false)
         } else {
-            // Sandboxed sideload build: verify tunnel + DDI + debugserver handshake via self-pipelined or service check
             result = self.enableJITForSelf(strategy: strategy,
                                            osMajor: ver.majorVersion,
                                            osMinor: ver.minorVersion,

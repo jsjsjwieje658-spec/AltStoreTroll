@@ -2,9 +2,9 @@
 //  JITController.swift
 //  AltStore
 //
-//  Owns `csops(CS_OPS_STATUS)` queries, `JITCapability` evaluation for UI/diagnostics,
-//  early child-process entrypoints for detached self-JIT (`debugserver`) and mechanism
-//  self-test probes, and the high-level self-JIT trigger.
+//  Owns kernel `SYS_csops` queries, `JITCapability` evaluation for UI/diagnostics,
+//  early child-process entrypoints for the isolated multi-layer JIT probe and optional
+//  detached self-JIT fallback, and the high-level self-JIT trigger.
 //
 
 import UIKit
@@ -18,6 +18,22 @@ final class JITController {
 
     private init() {}
 
+    /// Most recent 6-layer verification report from "Test JIT mechanism" (or self-JIT verification).
+    private let reportLock = NSLock()
+    private var _lastVerificationReport: JITVerificationReport?
+
+    var lastVerificationReport: JITVerificationReport? {
+        self.reportLock.lock()
+        defer { self.reportLock.unlock() }
+        return self._lastVerificationReport
+    }
+
+    func updateVerificationReport(_ report: JITVerificationReport?) {
+        self.reportLock.lock()
+        self._lastVerificationReport = report
+        self.reportLock.unlock()
+    }
+
     // MARK: - State
 
     private struct CSOps {
@@ -30,19 +46,18 @@ final class JITController {
         var raw: UInt32?
         var libc: UInt32?
 
-        var hookMasked: Bool {
+        var differsFromUserland: Bool {
             guard let raw, let libc else { return false }
             return raw != libc
         }
     }
 
-    /// Current `CS_OPS_STATUS` flags of this process, or nil when csops refused.
+    /// Current true kernel `CS_OPS_STATUS` flags of this process, or nil when csops refused.
     var codeSigningFlags: UInt32? {
         self.codeSigningFlags(of: getpid())
     }
 
-    /// Reads `CS_OPS_STATUS` directly via `syscall(SYS_csops, ...)` so Dopamine / roothide
-    /// `systemhook`'s userspace `csops` hook cannot mask `CS_DEBUGGED` for `pid != getpid()`.
+    /// Reads `CS_OPS_STATUS` directly via `syscall(SYS_csops, ...)`, returning true kernel flags.
     func codeSigningFlagsRaw(of pid: pid_t) -> UInt32? {
         var flags: UInt32 = 0
         let result = withUnsafeMutablePointer(to: &flags) { pointer in
@@ -51,7 +66,7 @@ final class JITController {
         return result == 0 ? flags : nil
     }
 
-    /// Reads `CS_OPS_STATUS` via libc `csops` (subject to userspace hooks).
+    /// Reads `CS_OPS_STATUS` via libc `csops`.
     func codeSigningFlagsLibc(of pid: pid_t) -> UInt32? {
         var flags: UInt32 = 0
         let result = withUnsafeMutablePointer(to: &flags) { pointer in
@@ -60,37 +75,26 @@ final class JITController {
         return result == 0 ? flags : nil
     }
 
-    /// `CS_OPS_STATUS` flags of a process:
-    /// - For `self` (`pid == getpid()`), prefers libc `csops` so `isDebugged` reflects what userland
-    ///   inside the app observes (catching when `systemhook` strips `CS_DEBUGGED` because `Allow JIT in Apps` is off).
-    /// - For another process (`pid != getpid()`), prefers unhooked `ALTCSOpsRaw` (`SYS_csops`) so
-    ///   AltStore's own `systemhook` hook (which always clears `CS_DEBUGGED` for foreign PIDs) cannot hide kernel state.
+    /// Always prefers unhooked kernel `ALTCSOpsRaw` (`SYS_csops`), falling back to libc `csops`
+    /// only if raw syscall is unavailable.
     func codeSigningFlags(of pid: pid_t) -> UInt32? {
-        if pid == getpid() {
-            return self.codeSigningFlagsLibc(of: pid) ?? self.codeSigningFlagsRaw(of: pid)
-        }
         return self.codeSigningFlagsRaw(of: pid) ?? self.codeSigningFlagsLibc(of: pid)
     }
 
     func codeSigningFlagsComparison(of pid: pid_t) -> CSOpsComparison {
         let raw = self.codeSigningFlagsRaw(of: pid)
         let libc = self.codeSigningFlagsLibc(of: pid)
-        let effective = pid == getpid() ? (libc ?? raw) : (raw ?? libc)
+        let effective = raw ?? libc
         return CSOpsComparison(effective: effective, raw: raw, libc: libc)
-    }
-
-    var isSelfHookMasked: Bool {
-        let selfDiag = self.codeSigningFlagsComparison(of: getpid())
-        guard let raw = selfDiag.raw, let libc = selfDiag.libc else { return false }
-        return JITSupport.isDebugged(csFlags: raw) && !JITSupport.isDebugged(csFlags: libc)
     }
 
     var isDebugged: Bool {
         guard let flags = self.codeSigningFlags else { return false }
-        return JITSupport.isDebugged(csFlags: flags)
+        let unsafeFlags = JITSupport.csHardFlag | JITSupport.csKillFlag | JITSupport.csKilledFlag
+        return JITSupport.isDebugged(csFlags: flags) && (flags & unsafeFlags) == 0
     }
 
-    /// Snapshot of pairing, endpoint, DDI, and code-signing readiness for Settings & Diagnosis.
+    /// Snapshot of self-contained JIT capabilities (and legacy fallback readiness) for Settings & Diagnosis.
     var capability: JITCapability {
         self.makeCapability(checkEndpoint: true)
     }
@@ -100,8 +104,9 @@ final class JITController {
         let environment = LocalAppInstaller.trollStoreEnvironment
         let entitlements = EntitlementReader.entitlements
 
-        let hasGetTaskAllow = (entitlements["get-task-allow"] as? Bool) == true
-        let isSandboxed = (entitlements["com.apple.private.security.no-sandbox"] as? Bool) != true
+        let hasGetTaskAllow = (entitlements[ReadinessEntitlements.getTaskAllow] as? Bool) == true
+        let hasTaskForPIDAllow = (entitlements[ReadinessEntitlements.taskForPIDAllow] as? Bool) == true
+        let isSandboxed = (entitlements[ReadinessEntitlements.noSandbox] as? Bool) != true
             && (entitlements["com.apple.private.security.no-container"] as? Bool) != true
 
         let strategy = JITTransportStrategy.forOSVersion(major: ver.majorVersion, minor: ver.minorVersion)
@@ -119,14 +124,15 @@ final class JITController {
             isDebugged: self.isDebugged,
             isTrollStoreInstalled: environment.isInstalledByTrollStore || environment.trollStoreAppInstalled,
             hasInAppRootJIT: TrollStoreJIT.canUseInAppRootHelper,
-            hasTrollStoreHelper: TrollStoreJIT.hasExternalHelper
+            hasTaskForPIDAllow: hasTaskForPIDAllow
         )
     }
 
-    // MARK: - Self-JIT via 2-mechanism ladder (In-app Root JIT / TrollStore -> embedded debugserver)
+    // MARK: - Self-JIT via Self-Contained Engine (with Legacy Fallback only if unentitled)
 
-    /// Enables JIT on AltStore itself using In-app Root JIT / TrollStore Helper (Mechanism 1) or
-    /// detached debugserver (Mechanism 2). Returns nil on success, or an actionable error message on failure.
+    /// Enables JIT on AltStore itself using the self-contained TrollStore-style JIT engine
+    /// (`persona 99` root helper -> direct ptrace -> `PT_TRACE_ME`, falling back to `debugserver`
+    /// only when AltStore lacks TrollStore entitlements). Returns nil on success, or an error string.
     func enableJITThroughEmbeddedServer(recordDiagnosis: Bool = true) -> String? {
         JITAttachReportStore.shared.record(failure: nil)
         let result = OnDeviceJITAttacher.enableJIT(processName: "AltStore",
@@ -137,8 +143,7 @@ final class JITController {
         case .success(let outcome):
             JITAttachReportStore.shared.recordSuccess(
                 summary: "JIT enabled for AltStore via \(outcome.via)",
-                evidence: outcome.evidence,
-                selfHookMasked: outcome.selfHookMasked
+                evidence: outcome.evidence
             )
             OperationJournalRecorder.shared.note(
                 "enableJIT",
@@ -146,33 +151,23 @@ final class JITController {
             )
             ServerActivityLog.shared.append(
                 category: "jit",
-                message: "JIT on for AltStore (pid \(outcome.pid)) via \(outcome.via)"
+                message: "JIT verified for AltStore (pid \(outcome.pid)) via \(outcome.via)"
                     + (outcome.endpoint.map { " [\($0)]" } ?? "")
             )
-            if outcome.selfHookMasked {
-                ServerActivityLog.shared.append(
-                    category: "jit",
-                    message: "WARNING: Dopamine systemhook masks userland csops(getpid()); turn on Dopamine → Settings → Allow JIT in Apps if apps report JIT off."
-                )
-            }
             if recordDiagnosis {
                 let extra = outcome.evidence
                     .sorted(by: { $0.key < $1.key })
                     .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
-                let remediation = outcome.selfHookMasked
-                    ? ["Open Dopamine → Settings and enable \"Allow JIT in Apps\" (then relaunch target apps), or disable tweak injection for target apps."]
-                    : []
-                let detail = "JIT enabled on AltStore (pid \(outcome.pid)) via \(outcome.via)"
-                    + (outcome.selfHookMasked ? " — warning: Dopamine systemhook masks userland csops(getpid())." : ".")
+                let detail = "JIT enabled & kernel-verified on AltStore (pid \(outcome.pid)) via \(outcome.via)."
                 DiagnosisRecorder.shared.recordActionSuccess(
                     operation: "enableJIT",
-                    title: outcome.selfHookMasked ? "Enabled JIT for AltStore (systemhook warning)" : "Enabled JIT for AltStore",
+                    title: "Enabled JIT for AltStore",
                     detail: detail,
                     appName: "AltStore",
                     bundleIdentifier: Bundle.main.bundleIdentifier,
                     stage: .jit,
-                    severity: outcome.selfHookMasked ? .warning : .info,
-                    remediation: remediation,
+                    severity: .info,
+                    remediation: [],
                     extraEvidence: extra
                 )
             }
@@ -202,8 +197,16 @@ final class JITController {
 
     // MARK: - Early Child Process Entrypoints (called from AltStore/main.swift before UIKit)
 
-    /// Runs inside the headless child copy of AltStore spawned when enabling JIT for AltStore itself.
-    /// Connects to `debugserver` / `DebugProxy`, attaches + detaches from the parent PID, and exits.
+    /// Runs inside the isolated cold probe child (`ALTSTORE_JIT_PROBE_CHILD=1`) for Settings → Enable JIT → "Test JIT mechanism".
+    /// Emits baseline state over stdout, waits for `VERIFY <n1> <n2> <n3>` on stdin after attach,
+    /// executes real ARM64 W^X + live repatch payloads, and exits cleanly.
+    static func performJITProbeIfNeeded() -> Bool {
+        guard ProcessInfo.processInfo.environment[JITSupport.jitProbeMarker] == "1" else { return false }
+        let code = ALTJITProbeInteractiveChildMain()
+        _exit(code)
+    }
+
+    /// Runs inside the optional legacy headless child copy of AltStore when Self-JIT falls back to `debugserver`.
     static func performSelfJITHelperIfNeeded() -> Bool {
         guard let config = JITSupport.parseSelfJITChildEnvironment(ProcessInfo.processInfo.environment,
                                                                    fallbackPID: getppid()) else {
@@ -212,19 +215,6 @@ final class JITController {
 
         let exitCode = OnDeviceJITAttacher.runDetachedSelfHelperAttach(targetPID: config.targetPID)
         _exit(exitCode)
-    }
-
-    /// Target half of Settings → Enable JIT → "Test JIT mechanism".
-    static func performJITProbeIfNeeded() -> Bool {
-        guard ProcessInfo.processInfo.environment[JITSupport.jitProbeMarker] == "1" else { return false }
-
-        for _ in 0..<30 {
-            if getppid() <= 1 {
-                _exit(0)
-            }
-            sleep(1)
-        }
-        _exit(0)
     }
 
     // MARK: - Reporting
@@ -236,23 +226,30 @@ final class JITController {
         let rawFlags = selfDiag.raw.map { "0x" + String($0, radix: 16) } ?? "unavailable"
         let libcFlags = selfDiag.libc.map { "0x" + String($0, radix: 16) } ?? "unavailable"
 
-        return [
+        var dict: [String: String] = [
             "jit.csops": flags,
             "jit.csopsRaw": rawFlags,
             "jit.csopsLibc": libcFlags,
-            "jit.selfHookMasked": String(self.isSelfHookMasked),
             "jit.debugged": String(capability.isDebugged),
+            "jit.inAppRootJIT": String(capability.hasInAppRootJIT),
+            "jit.selfTraceMeReady": String(capability.hasSelfTraceMeReady),
+            "jit.selfContained": String(capability.hasSelfContainedJIT),
+            "jit.preferredBackend": capability.preferredBackend.rawValue,
             "jit.transport": capability.transportStrategy.rawValue,
             "jit.ddi": capability.ddiStrategy.identifier,
-            "jit.ddiCached": String(capability.hasLocalDDI),
-            "jit.inAppRootJIT": String(capability.hasInAppRootJIT),
-            "jit.trollStoreHelper": String(capability.hasTrollStoreHelper),
-            "jit.trollStoreHelperPath": TrollStoreJIT.helperPath ?? "none",
             "jit.lockdownPairing": String(capability.hasLockdownPairing),
             "jit.rpPairing": String(capability.hasRPPairing),
             "jit.debugserverReady": String(capability.hasDebugserverReady),
-            "jit.txmMode": String(JITPairingStore.shared.txmModeEnabled),
-            "jit.preferredBackend": capability.preferredBackend.rawValue
+            "jit.txmMode": String(JITPairingStore.shared.txmModeEnabled)
         ]
+
+        if let report = self.lastVerificationReport {
+            dict["jit.verify.score"] = "\(report.passedLayerCount)/\(report.totalLayerCount)"
+            dict["jit.verify.trulyWorks"] = String(report.jitTrulyWorks)
+            dict["jit.verify.fullyVerified"] = String(report.isFullyVerified)
+            dict["jit.verify.summary"] = report.summaryLine
+        }
+
+        return dict
     }
 }

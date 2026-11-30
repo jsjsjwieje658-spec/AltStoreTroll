@@ -4,19 +4,21 @@
 //
 //  Platform-independent JIT decision logic, status wording, and process matching.
 //
-//  The embedded AltServer grants JIT using Apple's own `debugserver` / `DebugProxy`
-//  (via `IDevice`), the exact same mechanism desktop AltServer and AltJIT use:
+//  Primary mechanism (self-contained, TrollStore-style, pairing-free, no external helper app):
+//    1. In-app Root JIT (`--altstore-jit-helper`): spawns `Bundle.main.executablePath` with
+//       `posix_spawnattr_set_persona_np(99)` + `uid 0 / gid 0`, runs `ptrace(PT_ATTACHEXC)` ->
+//       wait for SSTOP -> `PT_DETACH`, leaving kernel `CS_DEBUGGED` active on the target.
+//    2. In-app Direct `ptrace` (when privileged / non-sandboxed without persona).
+//    3. In-app `PT_TRACE_ME` (`--altstore-self-traceme`) for Self-JIT without needing persona.
 //
-//    * iOS 14 – 16.x    : `lockdownd` over TCP → Legacy DDI → `com.apple.debugserver(.DVTSecureSocketProxy)`
-//    * iOS 17.0 – 17.3.x: `CoreDeviceProxy` → RSD → Personalized DDI → `DebugProxy`
-//    * iOS 17.4 – 26.3  : `RPPairing` tunnel → RSD → Personalized DDI → `DebugProxy`
-//    * iOS >= 26.4      : `RPPairing` tunnel → RSD → Cryptex1 DDI → `DebugProxy` (+ optional TXM JIT26 loop)
+//  Legacy fallback (only when AltStore is sideloaded without TrollStore entitlements, or
+//  when iOS 26 TXM Breakpoint Mode is explicitly requested):
+//    * iOS 14 – 16.x    : `lockdownd` over TCP -> Legacy DDI -> `com.apple.debugserver`
+//    * iOS 17.0 – 17.3.x: `CoreDeviceProxy` -> RSD -> Personalized DDI -> `DebugProxy`
+//    * iOS 17.4 – 26.3  : `RPPairing` tunnel -> RSD -> Personalized DDI -> `DebugProxy`
+//    * iOS >= 26.4      : `RPPairing` tunnel -> RSD -> Cryptex1 DDI -> `DebugProxy` (+ TXM loop)
 //
-//  Because Apple's platform `debugserver` holds `com.apple.private.cs.debugger`, the kernel
-//  accepts `ptrace(PT_ATTACHEXC)` + detach (`D`) and sets `CS_DEBUGGED` on any target carrying
-//  `get-task-allow` without any jailbreak or `trollstorehelper` JIT hack.
-//
-//  Everything in this file and `JITProtocolSupport.swift` depends only on `Foundation` so
+//  Everything in this file and `JITVerification.swift` depends only on `Foundation` so
 //  `swift test` validates the decision logic on Linux as well as iOS.
 //
 
@@ -85,26 +87,28 @@ public enum JITDDIStrategy: Equatable, Codable, Sendable {
 }
 
 public enum JITBackend: String, Codable, CaseIterable, Sendable {
-    /// Mechanism 1a: pairing-free fast path via AltStore's own root helper child (persona 99, uid 0).
+    /// Self-contained Mechanism 1a: AltStore's own root helper child (persona 99, uid 0), pairing-free.
     case inAppRootJIT
-    /// Mechanism 1b: pairing-free fast path via external TrollStore / TrollStoreLite root helper (`trollstorehelper enable-jit`).
-    case trollStoreHelper
-    /// Mechanism 2a: Embedded AltServer connects to iOS 17.4+ `remoted` via `RPPairing` + Local VPN/loopback.
+    /// Self-contained Mechanism 1b: Direct in-app `ptrace(PT_ATTACHEXC)` helper, pairing-free.
+    case inAppDirectPtrace
+    /// Self-contained Mechanism 1c: Spawned self-child `ptrace(PT_TRACE_ME)` for AltStore Self-JIT.
+    case inAppSelfTraceMe
+    /// Legacy Fallback 2a: Embedded AltServer connects to iOS 17.4+ `remoted` via `RPPairing`.
     case remotePairingTunnel
-    /// Mechanism 2b: Embedded AltServer connects to iOS 17.0–17.3.x `CoreDeviceProxy` via Lockdown TCP -> RSD.
+    /// Legacy Fallback 2b: Embedded AltServer connects to iOS 17.0–17.3.x `CoreDeviceProxy`.
     case coreDeviceProxy
-    /// Mechanism 2c: Embedded AltServer connects to iOS 14–16 `lockdownd` over TCP -> `com.apple.debugserver`.
+    /// Legacy Fallback 2c: Embedded AltServer connects to iOS 14–16 `lockdownd`.
     case lockdownDebugServer
-    /// Self-JIT via a spawned helper child connecting through the embedded AltServer debugserver path
-    /// so `AltStore` itself never deadlocks waiting on its own frozen threads.
+    /// Legacy Self-JIT via a spawned helper child connecting through `debugserver`.
     case selfDetachedHelper
-    /// Missing root JIT / TrollStore helper, pairing file, or reachable endpoint on this device.
+    /// Missing self-contained JIT entitlements and missing legacy pairing/endpoint.
     case unavailable
 
     public var localizedTitle: String {
         switch self {
-        case .inAppRootJIT: return "In-app Root JIT (pairing-free)"
-        case .trollStoreHelper: return "TrollStore Helper (pairing-free)"
+        case .inAppRootJIT: return "In-app Root JIT (self-contained, pairing-free)"
+        case .inAppDirectPtrace: return "In-app Direct ptrace (self-contained, pairing-free)"
+        case .inAppSelfTraceMe: return "In-app PT_TRACE_ME Self-JIT (self-contained)"
         case .remotePairingTunnel: return "RemotePairing debugserver"
         case .coreDeviceProxy: return "CoreDeviceProxy debugserver"
         case .lockdownDebugServer: return "Lockdown debugserver"
@@ -123,11 +127,13 @@ public struct JITCapability: Equatable, Sendable {
     public var hasLocalDDI: Bool
     public var hasGetTaskAllow: Bool
     public var isSandboxed: Bool
-    /// `csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once debugserver or root ptrace attached & detached.
+    /// `SYS_csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once kernel marks process debugged.
     public var isDebugged: Bool
     public var isTrollStoreInstalled: Bool
+    /// Self-contained in-app root JIT capability (`persona-mgmt` + `no-sandbox` + `platform-application`).
     public var hasInAppRootJIT: Bool
-    public var hasTrollStoreHelper: Bool
+    /// Process holds `task_for_pid-allow` / `no-sandbox` enabling direct/self `ptrace` fallback.
+    public var hasTaskForPIDAllow: Bool
 
     public init(osMajorVersion: Int = 16,
                 osMinorVersion: Int = 0,
@@ -140,7 +146,7 @@ public struct JITCapability: Equatable, Sendable {
                 isDebugged: Bool = false,
                 isTrollStoreInstalled: Bool = false,
                 hasInAppRootJIT: Bool = false,
-                hasTrollStoreHelper: Bool = false) {
+                hasTaskForPIDAllow: Bool = false) {
         self.osMajorVersion = osMajorVersion
         self.osMinorVersion = osMinorVersion
         self.hasLockdownPairing = hasLockdownPairing
@@ -152,7 +158,7 @@ public struct JITCapability: Equatable, Sendable {
         self.isDebugged = isDebugged
         self.isTrollStoreInstalled = isTrollStoreInstalled
         self.hasInAppRootJIT = hasInAppRootJIT
-        self.hasTrollStoreHelper = hasTrollStoreHelper
+        self.hasTaskForPIDAllow = hasTaskForPIDAllow
     }
 
     public var transportStrategy: JITTransportStrategy {
@@ -176,8 +182,17 @@ public struct JITCapability: Equatable, Sendable {
         self.hasRequiredPairing && self.hasReachableEndpoint
     }
 
+    /// True when AltStore can enable JIT entirely on its own without external apps or pairing files.
     public var hasRootJITReady: Bool {
-        self.hasInAppRootJIT || self.hasTrollStoreHelper
+        self.hasInAppRootJIT
+    }
+
+    public var hasSelfTraceMeReady: Bool {
+        !self.isSandboxed && self.hasGetTaskAllow
+    }
+
+    public var hasSelfContainedJIT: Bool {
+        self.hasInAppRootJIT || self.hasSelfTraceMeReady
     }
 
     public var availableBackends: [JITBackend] {
@@ -185,8 +200,11 @@ public struct JITCapability: Equatable, Sendable {
         if self.hasInAppRootJIT {
             backends.append(.inAppRootJIT)
         }
-        if self.hasTrollStoreHelper {
-            backends.append(.trollStoreHelper)
+        if !self.isSandboxed && (self.hasInAppRootJIT || self.hasTaskForPIDAllow) {
+            backends.append(.inAppDirectPtrace)
+        }
+        if self.hasSelfTraceMeReady && (!self.hasDebugserverReady || self.hasInAppRootJIT) {
+            backends.append(.inAppSelfTraceMe)
         }
 
         if self.hasRequiredPairing && self.hasReachableEndpoint {
@@ -220,16 +238,38 @@ public enum JITSupport {
 
     // MARK: csops flags
 
-    /// `#define CS_DEBUGGED 0x10000000` (kern/cs_blobs.h). Set by the kernel once `debugserver`
-    /// attaches and kept after detach (`D`).
-    public static let csDebuggedFlag: UInt32 = 0x1000_0000
+    /// `#define CS_VALID 0x00000001` (kern/cs_blobs.h).
+    public static let csValidFlag: UInt32 = 0x0000_0001
     /// `#define CS_HARD 0x00000100`
     public static let csHardFlag: UInt32 = 0x0000_0100
+    /// `#define CS_KILL 0x00000200`
+    public static let csKillFlag: UInt32 = 0x0000_0200
+    /// `#define CS_KILLED 0x01000000`
+    public static let csKilledFlag: UInt32 = 0x0100_0000
+    /// `#define CS_DEBUGGED 0x10000000` (kern/cs_blobs.h). Set by kernel once debugger/root ptrace attaches.
+    public static let csDebuggedFlag: UInt32 = 0x1000_0000
     /// `CS_OPS_STATUS` (sys/codesign.h).
     public static let csOpsStatus: UInt32 = 0
 
     public static func isDebugged(csFlags: UInt32) -> Bool {
         (csFlags & self.csDebuggedFlag) == self.csDebuggedFlag
+    }
+
+    /// Matches bundle identifiers accounting for Apple Team-ID suffixes appended during re-signing
+    /// (e.g., `com.foo.App` <-> `com.foo.App.5D6S67DU8Z`), without false substring matches.
+    public static func bundleIdentifiersMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let b = rhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b {
+            return true
+        }
+        let shorter = a.count < b.count ? a : b
+        let longer = a.count < b.count ? b : a
+        guard longer.hasPrefix(shorter + ".") else { return false }
+        let suffix = String(longer.dropFirst(shorter.count + 1))
+        // Apple Team ID suffix is 10 alphanumeric characters (sometimes 10-char team ID without dots).
+        return suffix.count == 10 && suffix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }
 
     /// Resolves the `CFBundleIdentifier` of an app or extension bundle containing `executableURL`
@@ -272,22 +312,21 @@ public enum JITSupport {
         return nil
     }
 
-    // MARK: Self-JIT detached helper markers
+    // MARK: Self-contained child helper markers
 
     /// CLI argument for AltStore's own TrollStore-style root JIT helper (`posix_spawn` persona 99 / uid 0).
     public static let inAppRootJITArgument = "--altstore-jit-helper"
-    /// Exact Dopamine-roothide UI toggle name controlling `gFullyDebugged` / `markAppsAsDebugged`.
-    public static let dopamineAllowJITSettingName = "Allow JIT in Apps"
+    /// CLI argument for AltStore's pairing-free Self-JIT child calling `ptrace(PT_TRACE_ME)`.
+    public static let inAppSelfTraceMeArgument = "--altstore-self-traceme"
 
-    /// Environment variable marking the short-lived child process spawned when AltStore enables
-    /// JIT on its own PID via `debugserver`, preventing single-process self-attach deadlock.
+    /// Environment variable marking the optional legacy child process when Self-JIT falls back to `debugserver`.
     public static let selfDebugProxyMarker = "ALTSTORE_SELF_JIT_DEBUGPROXY_CHILD"
     public static let selfTargetPIDEnv = "ALTSTORE_SELF_JIT_TARGET_PID"
     public static let selfPairingDirEnv = "ALTSTORE_SELF_JIT_PAIRING_DIR"
     public static let selfEndpointHostEnv = "ALTSTORE_SELF_JIT_ENDPOINT_HOST"
     public static let selfEndpointPortEnv = "ALTSTORE_SELF_JIT_ENDPOINT_PORT"
 
-    /// Environment variable marking the target child process used by "Test JIT mechanism".
+    /// Environment variable marking the isolated cold child process used by multi-layer JIT verification.
     public static let jitProbeMarker = "ALTSTORE_JIT_PROBE_CHILD"
 
     public struct SelfJITLaunchConfig: Equatable, Sendable {
@@ -308,7 +347,7 @@ public enum JITSupport {
     }
 
     /// Builds child environment variables for the detached self-JIT helper, ensuring probe markers
-    /// are stripped so the child never drops into the infinite probe sleep loop.
+    /// are stripped so the child never enters the probe pipe loop.
     public static func makeSelfJITChildEnvironment(base: [String: String],
                                                    config: SelfJITLaunchConfig) -> [String: String] {
         var env = base
@@ -386,16 +425,18 @@ public enum JITSupport {
 
     public static func statusLine(capability: JITCapability) -> String {
         if capability.isDebugged {
-            return "JIT is enabled in this process (CS_DEBUGGED)."
+            return "JIT is enabled in this process (CS_DEBUGGED verified)."
         }
-        if capability.hasRootJITReady {
-            let extra = capability.hasDebugserverReady ? "" : " (pairing-free)"
-            return "Ready — \(capability.preferredBackend.localizedTitle)\(extra)."
+        switch capability.preferredBackend {
+        case .inAppRootJIT:
+            return "Ready — Self-contained In-App Root JIT (pairing-free, no external app needed)."
+        case .inAppDirectPtrace:
+            return "Ready — Self-contained In-App Direct ptrace JIT (pairing-free)."
+        case .inAppSelfTraceMe:
+            return "Ready — Self-contained PT_TRACE_ME JIT (pairing-free)."
+        case .remotePairingTunnel, .coreDeviceProxy, .lockdownDebugServer, .selfDetachedHelper, .unavailable:
+            return self.debugserverStatusLine(capability: capability)
         }
-        if capability.isJITAvailable {
-            return "Ready — the embedded AltServer can grant JIT via \(capability.preferredBackend.localizedTitle)."
-        }
-        return self.debugserverStatusLine(capability: capability)
     }
 
     public static func debugserverStatusLine(capability: JITCapability) -> String {
@@ -412,9 +453,9 @@ public enum JITSupport {
         if !capability.hasRequiredPairing {
             switch capability.transportStrategy {
             case .remotePairing:
-                return "Pairing file needed — pair this device (RPPairing) or import a file below."
+                return "Pairing file needed for legacy debugserver fallback (RPPairing)."
             case .lockdownTCP, .coreDeviceProxy:
-                return "Pairing file needed — import a USB-generated .mobiledevicepairing file below."
+                return "Pairing file needed for legacy debugserver fallback (.mobiledevicepairing)."
             }
         }
         if !capability.hasReachableEndpoint {
@@ -461,17 +502,26 @@ public enum JITSupport {
         return nil
     }
 
-    public static func attachRequirements(forOSMajor major: Int = 16, minor: Int = 0) -> [String] {
-        let strategy = JITTransportStrategy.forOSVersion(major: major, minor: minor)
+    public static func attachRequirements(forOSMajor major: Int = 16,
+                                          minor: Int = 0,
+                                          hasSelfContainedJIT: Bool = true) -> [String] {
         var lines: [String] = []
+        if hasSelfContainedJIT {
+            lines.append("Self-contained Root JIT runs completely inside AltStore with no external helper app and no pairing file or VPN needed.")
+            lines.append("AltStore spawns its built-in root helper (persona 99, uid 0), attaches with ptrace(PT_ATTACHEXC), waits for stop, detaches cleanly, and verifies CS_DEBUGGED + ARM64 W^X execution.")
+            lines.append("The target app must be running and signed with get-task-allow (TrollStore installs and developer-signed apps include it).")
+            lines.append("JIT lasts until the app exits. On iOS 26+ TXM devices, enable TXM Breakpoint Mode only if an app specifically expects brk #0xf00d handling.")
+            return lines
+        }
 
+        let strategy = JITTransportStrategy.forOSVersion(major: major, minor: minor)
         switch strategy {
         case .remotePairing:
-            lines.append("iOS 17.4+ requires an RPPairing file and a local loopback VPN (LocalDevVPN or StosVPN) so AltStore can reach remoted.")
+            lines.append("iOS 17.4+ debugserver fallback requires an RPPairing file and a local loopback VPN (LocalDevVPN or StosVPN) so AltStore can reach remoted.")
         case .coreDeviceProxy:
-            lines.append("iOS 17.0–17.3.x debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching CoreDeviceProxy over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). In-app Root JIT / TrollStore helper needs no pairing.")
+            lines.append("iOS 17.0–17.3.x CoreDeviceProxy debugserver fallback uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi.")
         case .lockdownTCP:
-            lines.append("iOS 14–16 debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching lockdownd over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). In-app Root JIT / TrollStore helper needs no pairing.")
+            lines.append("iOS 14–16 debugserver fallback uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi.")
         }
 
         lines.append("Developer Mode must be enabled on iOS 16+: Settings → Privacy & Security → Developer Mode → On.")
@@ -486,7 +536,7 @@ public enum JITSupport {
         + "need TXM Breakpoint Mode enabled so debugserver stays attached with heartbeat keepalive and prepares JIT memory pages."
 }
 
-/// Carries the real debugserver/pairing/DDI attach outcome or failure out-of-band alongside `ALTServerError`.
+/// Carries the real JIT attach outcome or failure out-of-band alongside `ALTServerError`.
 public final class JITAttachReportStore: @unchecked Sendable {
 
     public static let shared = JITAttachReportStore()
@@ -495,7 +545,6 @@ public final class JITAttachReportStore: @unchecked Sendable {
     private var _lastFailure: String?
     private var _lastSuccessSummary: String?
     private var _lastSuccessEvidence: [String: String] = [:]
-    private var _lastSuccessSelfHookMasked: Bool = false
 
     public init() {}
 
@@ -517,31 +566,22 @@ public final class JITAttachReportStore: @unchecked Sendable {
         return self._lastSuccessEvidence
     }
 
-    public var lastSuccessSelfHookMasked: Bool {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        return self._lastSuccessSelfHookMasked
-    }
-
     public func record(failure: String?) {
         self.lock.lock()
         self._lastFailure = failure
         if failure != nil {
             self._lastSuccessSummary = nil
             self._lastSuccessEvidence = [:]
-            self._lastSuccessSelfHookMasked = false
         }
         self.lock.unlock()
     }
 
     public func recordSuccess(summary: String,
-                              evidence: [String: String],
-                              selfHookMasked: Bool) {
+                              evidence: [String: String]) {
         self.lock.lock()
         self._lastFailure = nil
         self._lastSuccessSummary = summary
         self._lastSuccessEvidence = evidence
-        self._lastSuccessSelfHookMasked = selfHookMasked
         self.lock.unlock()
     }
 }

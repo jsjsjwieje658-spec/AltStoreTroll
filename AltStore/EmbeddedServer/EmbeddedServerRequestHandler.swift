@@ -208,21 +208,14 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                                                      + ", csops " + beforeStr + " -> " + afterStr)
 
                 ServerActivityLog.shared.append(category: "jit",
-                                                message: "JIT on for " + outcome.processName
+                                                message: "JIT verified for " + outcome.processName
                                                     + " (pid " + String(outcome.pid) + ") via " + outcome.via
                                                     + (outcome.endpoint.map { " [" + $0 + "]" } ?? "")
                                                     + ", csops " + afterStr)
 
-                if outcome.selfHookMasked {
-                    let warningText = "WARNING: Dopamine systemhook masks userland csops(getpid()); enable Dopamine → Settings → Allow JIT in Apps (and relaunch \(outcome.processName)) if \(outcome.processName) still reports JIT off."
-                    OperationJournalRecorder.shared.note("enableJIT", warningText)
-                    ServerActivityLog.shared.append(category: "jit", message: warningText)
-                }
-
                 JITAttachReportStore.shared.recordSuccess(
-                    summary: "JIT enabled for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)",
-                    evidence: outcome.evidence,
-                    selfHookMasked: outcome.selfHookMasked
+                    summary: "JIT enabled & verified for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)",
+                    evidence: outcome.evidence
                 )
 
                 // External AltKit clients (not in-app `AppManager.enableJIT` loopback) don't run
@@ -234,20 +227,16 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                     if let name = processName {
                         extra.append(DiagnosisEvidence(key: "jit.requestedProcess", value: name))
                     }
-                    let remediation = outcome.selfHookMasked
-                        ? ["Open Dopamine → Settings and turn on \"Allow JIT in Apps\", then relaunch \(outcome.processName)."]
-                        : []
-                    let detail = "Enabled JIT for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via), csops \(beforeStr) -> \(afterStr)."
-                        + (outcome.selfHookMasked ? " Warning: Dopamine systemhook masks userland csops(getpid())." : "")
+                    let detail = "Enabled & verified JIT for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via), csops \(beforeStr) -> \(afterStr)."
                     DiagnosisRecorder.shared.recordActionSuccess(
                         operation: "enableJIT",
-                        title: outcome.selfHookMasked ? "Enabled JIT for \(outcome.processName) (systemhook warning)" : "Enabled JIT for \(outcome.processName)",
+                        title: "Enabled JIT for \(outcome.processName)",
                         detail: detail,
                         appName: outcome.processName,
                         bundleIdentifier: bundleIdentifier,
                         stage: .installation,
-                        severity: outcome.selfHookMasked ? .warning : .info,
-                        remediation: remediation,
+                        severity: .info,
+                        remediation: [],
                         extraEvidence: extra
                     )
                 }

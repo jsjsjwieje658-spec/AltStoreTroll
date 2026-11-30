@@ -138,7 +138,7 @@ final class DiagnosisRulesTests: XCTestCase {
         XCTAssertEqual(resolution.rootCause.severity, .error)
     }
 
-    func testJITRuleNamesAllowJITInAppsAndInAppRootJIT() {
+    func testJITRuleExplainsSelfContainedJITWithoutDopamineAdvice() {
         let input = FailureInput(domain: DiagnosisRules.altServerErrorDomain,
                                  code: 11,
                                  localizedDescription: "JIT attach failed",
@@ -147,7 +147,9 @@ final class DiagnosisRulesTests: XCTestCase {
         let resolution = DiagnosisRules.resolve(input)
         XCTAssertEqual(resolution.ruleID, "altserver.jitNotAvailableInProcess")
         XCTAssertTrue(resolution.rootCause.explanation.contains("--altstore-jit-helper"))
-        XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("Allow JIT in Apps") })
+        XCTAssertTrue(resolution.rootCause.explanation.contains("--altstore-self-traceme"))
+        XCTAssertFalse(resolution.rootCause.explanation.localizedCaseInsensitiveContains("Dopamine"))
+        XCTAssertFalse(resolution.rootCause.remediation.contains { $0.contains("Allow JIT in Apps") })
     }
 }
 

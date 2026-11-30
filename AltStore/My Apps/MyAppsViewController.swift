@@ -1646,27 +1646,12 @@ private extension MyAppsViewController
     
     func enableJIT(for installedApp: InstalledApp)
     {
-        var appName = ""
-        if let moc = installedApp.managedObjectContext {
-            moc.performAndWait { appName = installedApp.name }
-        } else {
-            appName = installedApp.name
-        }
-
         AppManager.shared.enableJIT(for: installedApp) { result in
             DispatchQueue.main.async {
                 switch result
                 {
                 case .success:
-                    let masked = JITAttachReportStore.shared.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
-                    if masked {
-                        let toastView = ToastView(
-                            text: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
-                            detailText: NSLocalizedString("Dopamine → Allow JIT in Apps is OFF; target apps checking csops(getpid()) may still report JIT off.", comment: "")
-                        )
-                        toastView.opensErrorLog = true
-                        toastView.show(in: self)
-                    }
+                    break
                 case .failure(let error):
                     let toastView = ToastView(error: error)
                     toastView.opensErrorLog = true

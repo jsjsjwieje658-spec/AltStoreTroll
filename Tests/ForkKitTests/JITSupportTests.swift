@@ -223,15 +223,20 @@ final class JITSupportTests: XCTestCase {
     }
 
     func testRequirementsCoverEveryOSFamily() {
-        let text16 = JITSupport.attachRequirements(forOSMajor: 16, minor: 7).joined(separator: " ")
+        let selfContainedText = JITSupport.attachRequirements(forOSMajor: 16, minor: 7, hasSelfContainedJIT: true).joined(separator: " ")
+        XCTAssertTrue(selfContainedText.contains("no external helper app"))
+        XCTAssertTrue(selfContainedText.contains("no pairing file"))
+        XCTAssertTrue(selfContainedText.contains("get-task-allow"))
+
+        let text16 = JITSupport.attachRequirements(forOSMajor: 16, minor: 7, hasSelfContainedJIT: false).joined(separator: " ")
         XCTAssertTrue(text16.contains("Developer Mode"))
         XCTAssertTrue(text16.contains("Lockdown pairing"))
         XCTAssertTrue(text16.contains("get-task-allow"))
 
-        let text17_1 = JITSupport.attachRequirements(forOSMajor: 17, minor: 1).joined(separator: " ")
+        let text17_1 = JITSupport.attachRequirements(forOSMajor: 17, minor: 1, hasSelfContainedJIT: false).joined(separator: " ")
         XCTAssertTrue(text17_1.contains("CoreDeviceProxy"))
 
-        let text26 = JITSupport.attachRequirements(forOSMajor: 26, minor: 4).joined(separator: " ")
+        let text26 = JITSupport.attachRequirements(forOSMajor: 26, minor: 4, hasSelfContainedJIT: false).joined(separator: " ")
         XCTAssertTrue(text26.contains("RPPairing"))
         XCTAssertTrue(text26.contains("LocalDevVPN"))
         XCTAssertTrue(text26.contains("brk #0xf00d"))
@@ -291,9 +296,12 @@ final class JITSupportTests: XCTestCase {
                                      stage: .installation)
             let resolution = DiagnosisRules.resolve(input)
             XCTAssertEqual(resolution.ruleID, "altserver.jitNotAvailableInProcess")
-            XCTAssertTrue(resolution.rootCause.explanation.contains("debugserver"))
-            XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("LocalDevVPN") })
+            XCTAssertTrue(resolution.rootCause.explanation.contains("--altstore-jit-helper"))
+            XCTAssertTrue(resolution.rootCause.explanation.contains("no external helper app"))
+            XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("Test JIT mechanism") })
             XCTAssertTrue(resolution.rootCause.remediation.contains { $0.localizedCaseInsensitiveContains("JIT-Less") })
+            XCTAssertFalse(resolution.rootCause.explanation.localizedCaseInsensitiveContains("Dopamine"))
+            XCTAssertFalse(resolution.rootCause.remediation.contains { $0.localizedCaseInsensitiveContains("Allow JIT in Apps") })
         }
 
         let notRunning = DiagnosisRules.resolve(
@@ -318,84 +326,92 @@ final class JITSupportTests: XCTestCase {
             if idx.isMultiple(of: 2) {
                 store.record(failure: "Failure \(idx)")
             } else {
-                store.recordSuccess(summary: "OK \(idx)", evidence: ["jit.path": "inAppRootHelper"], selfHookMasked: false)
+                store.recordSuccess(summary: "OK \(idx)", evidence: ["jit.path": "inAppRootHelper"])
             }
             _ = store.lastFailure
             _ = store.lastSuccessSummary
         }
 
-        store.recordSuccess(summary: "JIT ok", evidence: ["jit.path": "inAppRootHelper"], selfHookMasked: true)
+        store.recordSuccess(summary: "JIT ok", evidence: ["jit.path": "inAppRootHelper"])
         XCTAssertNil(store.lastFailure)
         XCTAssertEqual(store.lastSuccessSummary, "JIT ok")
         XCTAssertEqual(store.lastSuccessEvidence["jit.path"], "inAppRootHelper")
-        XCTAssertTrue(store.lastSuccessSelfHookMasked)
 
         store.record(failure: "No RPPairing file found")
         XCTAssertEqual(store.lastFailure, "No RPPairing file found")
         XCTAssertNil(store.lastSuccessSummary)
         XCTAssertTrue(store.lastSuccessEvidence.isEmpty)
-        XCTAssertFalse(store.lastSuccessSelfHookMasked)
 
         store.record(failure: nil)
         XCTAssertNil(store.lastFailure)
     }
 
-    // MARK: Two-Mechanism JIT Matrix (In-App Root JIT / TrollStore Helper + Embedded Debugserver)
+    // MARK: Self-Contained Pairing-Free JIT Matrix & Bundle Matching
 
-    func testTwoMechanismMatrixEnablesJITCorrectly() {
+    func testSelfContainedJITMatrixAndBundleIdentifierMatching() {
+        XCTAssertTrue(JITSupport.bundleIdentifiersMatch("com.ncs.gbox", "com.ncs.gbox"))
+        XCTAssertTrue(JITSupport.bundleIdentifiersMatch("com.ncs.gbox", "COM.NCS.GBOX.5D6S67DU8Z"))
+        XCTAssertTrue(JITSupport.bundleIdentifiersMatch("com.rileytestut.AltStore.9A8B7C6D5E", "com.rileytestut.AltStore"))
+        XCTAssertFalse(JITSupport.bundleIdentifiersMatch("com.ncs.gbox", "com.ncs.gbox2"))
+        XCTAssertFalse(JITSupport.bundleIdentifiersMatch("com.ncs.gbox", "com.ncs.gbox.ext"))
+
         let inAppRootCap = JITCapability(osMajorVersion: 16,
                                          osMinorVersion: 7,
                                          hasLockdownPairing: false,
                                          hasRPPairing: false,
                                          hasReachableEndpoint: false,
+                                         hasGetTaskAllow: true,
                                          isSandboxed: false,
                                          isTrollStoreInstalled: true,
                                          hasInAppRootJIT: true,
-                                         hasTrollStoreHelper: false)
+                                         hasTaskForPIDAllow: true)
         XCTAssertTrue(inAppRootCap.isJITAvailable)
         XCTAssertTrue(inAppRootCap.hasRootJITReady)
+        XCTAssertTrue(inAppRootCap.hasSelfContainedJIT)
         XCTAssertFalse(inAppRootCap.hasDebugserverReady)
         XCTAssertEqual(inAppRootCap.preferredBackend, .inAppRootJIT)
-        XCTAssertEqual(inAppRootCap.availableBackends, [.inAppRootJIT])
+        XCTAssertEqual(inAppRootCap.availableBackends, [.inAppRootJIT, .inAppDirectPtrace, .inAppSelfTraceMe])
         XCTAssertNil(JITSupport.unavailableReason(capability: inAppRootCap))
+        XCTAssertTrue(JITSupport.statusLine(capability: inAppRootCap).contains("no external app needed"))
         XCTAssertEqual(JITSupport.inAppRootJITArgument, "--altstore-jit-helper")
-        XCTAssertEqual(JITSupport.dopamineAllowJITSettingName, "Allow JIT in Apps")
+        XCTAssertEqual(JITSupport.inAppSelfTraceMeArgument, "--altstore-self-traceme")
 
-        let trollStoreCap = JITCapability(osMajorVersion: 16,
-                                          osMinorVersion: 7,
-                                          hasLockdownPairing: false,
-                                          hasRPPairing: false,
-                                          hasReachableEndpoint: false,
-                                          isSandboxed: false,
-                                          isTrollStoreInstalled: true,
-                                          hasInAppRootJIT: false,
-                                          hasTrollStoreHelper: true)
-        XCTAssertTrue(trollStoreCap.isJITAvailable)
-        XCTAssertFalse(trollStoreCap.hasDebugserverReady)
-        XCTAssertEqual(trollStoreCap.preferredBackend, .trollStoreHelper)
-        XCTAssertEqual(trollStoreCap.availableBackends, [.trollStoreHelper])
-        XCTAssertNil(JITSupport.unavailableReason(capability: trollStoreCap))
-        XCTAssertTrue(JITSupport.debugserverUnavailableReason(capability: trollStoreCap)?.contains("Lockdown pairing") == true)
-        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: trollStoreCap).contains(".mobiledevicepairing"))
+        let traceMeOnlyCap = JITCapability(osMajorVersion: 16,
+                                           osMinorVersion: 7,
+                                           hasLockdownPairing: false,
+                                           hasRPPairing: false,
+                                           hasReachableEndpoint: false,
+                                           hasGetTaskAllow: true,
+                                           isSandboxed: false,
+                                           isTrollStoreInstalled: true,
+                                           hasInAppRootJIT: false,
+                                           hasTaskForPIDAllow: false)
+        XCTAssertTrue(traceMeOnlyCap.isJITAvailable)
+        XCTAssertTrue(traceMeOnlyCap.hasSelfTraceMeReady)
+        XCTAssertEqual(traceMeOnlyCap.preferredBackend, .inAppSelfTraceMe)
+        XCTAssertEqual(traceMeOnlyCap.availableBackends, [.inAppSelfTraceMe])
+        XCTAssertNil(JITSupport.unavailableReason(capability: traceMeOnlyCap))
 
         let bothMechCap = JITCapability(osMajorVersion: 16,
                                         osMinorVersion: 7,
                                         hasLockdownPairing: true,
                                         hasRPPairing: false,
                                         hasReachableEndpoint: true,
+                                        hasGetTaskAllow: true,
                                         isSandboxed: false,
                                         isTrollStoreInstalled: true,
                                         hasInAppRootJIT: true,
-                                        hasTrollStoreHelper: true)
+                                        hasTaskForPIDAllow: true)
         XCTAssertTrue(bothMechCap.hasDebugserverReady)
         XCTAssertEqual(bothMechCap.preferredBackend, .inAppRootJIT)
         XCTAssertEqual(bothMechCap.availableBackends, [
             .inAppRootJIT,
-            .trollStoreHelper,
+            .inAppDirectPtrace,
+            .inAppSelfTraceMe,
             .lockdownDebugServer,
             .selfDetachedHelper,
         ])
         XCTAssertTrue(JITSupport.debugserverStatusLine(capability: bothMechCap).contains("Lockdown debugserver"))
-        XCTAssertFalse(JITBackend.allCases.contains { $0.rawValue == "jailbreakBridge" })
+        XCTAssertFalse(JITBackend.allCases.contains { $0.rawValue == "jailbreakBridge" || $0.rawValue == "trollStoreHelper" })
     }
 }

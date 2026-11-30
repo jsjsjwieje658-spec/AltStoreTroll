@@ -408,16 +408,15 @@ public enum DiagnosisRules {
                 stage: .environment
             ))
 
-        case 11: // unknownRequest — surfaced when debugserver JIT prerequisites or attach failed
+        case 11: // unknownRequest — surfaced when JIT prerequisites or attach failed
             return DiagnosisResolution(ruleID: "altserver.jitNotAvailableInProcess", rootCause: cause(
                 id: "altserver.jitNotAvailableInProcess",
                 title: "The embedded AltServer could not grant JIT",
-                explanation: "\"Enable JIT\" uses strictly two mechanisms: (1) In-app TrollStore-style root JIT (`--altstore-jit-helper` with persona 99 / uid 0, or external `trollstorehelper enable-jit`, pairing-free) when present, and (2) Apple's platform debugserver / DebugProxy through the embedded AltServer (Lockdown TCP on iOS 14–16, CoreDeviceProxy on iOS 17.0–17.3, or RemotePairing on iOS 17.4–26+). Check `jit.reason`, `jit.transport`, `jit.endpoint`, and `jit.target.amfi` to see whether pairing, VPN/Wi-Fi Sync (`EnableWifiConnections`), Developer Disk Image mounting, or the target app's get-task-allow entitlement failed.",
+                explanation: "\"Enable JIT\" uses AltStore's self-contained, pairing-free JIT engine first (`--altstore-jit-helper` with persona 99 / uid 0, direct `ptrace`, or `--altstore-self-traceme` for Self-JIT — requiring no external helper app or pairing file), falling back to Apple's platform `debugserver` / `DebugProxy` only when entitlements are missing or TXM Breakpoint Mode is enabled. Check `jit.reason`, `jit.verify.*`, and `jit.target.amfi` to inspect which verification layer failed.",
                 remediation: [
-                    "On iOS 14–17.3 without TrollStore root JIT: export a `.mobiledevicepairing` file once over USB with Wi-Fi Sync (`EnableWifiConnections`) turned on, import it in Settings → Enable JIT, and connect LocalDevVPN / StosVPN (10.7.0.1) or local Wi-Fi — stock iOS `lockdownd` blocks pairing and rejects `127.0.0.1` loopback.",
-                    "On iOS 17.4+: pair via Settings → Enable JIT → Pair This Device (RPPairing) and keep LocalDevVPN / StosVPN (10.7.0.1) connected.",
-                    "Confirm Developer Mode is enabled on iOS 16+: Settings → Privacy & Security → Developer Mode → On.",
-                    "Confirm the target app is running and carries get-task-allow (TrollStore installs and developer-signed apps include it). On Dopamine-roothide arm64, ensure Dopamine → Settings → Allow JIT in Apps is on (then relaunch the target app) or disable tweak injection for the target app so systemhook does not mask CS_DEBUGGED in userland csops.",
+                    "Confirm the target app is running and carries `get-task-allow` (TrollStore installs and developer-signed apps include it).",
+                    "Run Settings → Enable JIT → Test JIT mechanism to verify all 6 layers (entitlements, root attach/detach, kernel SYS_csops, Mach VM W^X, ARM64 code execution, and live repatch).",
+                    "If using a non-TrollStore sideloaded build without `persona-mgmt` / `no-sandbox`, expand Legacy Debugserver Fallback in Settings → Enable JIT and import a pairing file or pair over RemotePairing.",
                     "On iOS 26+ TXM devices, enable TXM Breakpoint Mode in Settings → Enable JIT if the app expects brk #0xf00d page preparation.",
                     "For LiveContainer specifically, JIT-Less mode is also available: Settings → Export Signing Certificate, import it in LiveContainer, then LiveContainer → Settings → JIT-Less Mode Diagnose → Test."
                 ],

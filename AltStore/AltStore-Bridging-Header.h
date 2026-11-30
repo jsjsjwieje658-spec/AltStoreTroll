@@ -257,16 +257,23 @@ static inline void ALTSecTaskRelease(ALTSecTaskRef _Nonnull task)
     CFRelease((CFTypeRef)task);
 }
 
-// Raw kernel csops(2) bypass: Dopamine / Dopamine-roothide systemhook patches libc
-// csops / csops_audittoken on arm64 to mask CS_DEBUGGED / CS_PLATFORM_BINARY for
-// pid != getpid(), while calling syscall(SYS_csops, ...) internally. Calling the
-// kernel directly via SYS_csops reads the true kernel cs_flags.
+// Raw kernel csops(2) & ptrace(2) helpers:
+//   - SYS_csops (169) reads the true kernel cs_flags even when userspace hooks modify libc csops().
+//   - iPhoneOS SDK omits <sys/ptrace.h> and <libproc.h>, so constants match XNU
+//     (bsd/kern/syscalls.master SYS_ptrace=26, bsd/sys/ptrace.h, bsd/sys/proc.h P_TRACED=0x800).
+#import "JIT/JITRuntimeProbe.h"
+#import <errno.h>
 #import <stdint.h>
 #import <sys/syscall.h>
+#import <sys/sysctl.h>
 #import <unistd.h>
 
 #ifndef SYS_csops
 #define SYS_csops 169
+#endif
+
+#ifndef ALT_SYS_ptrace
+#define ALT_SYS_ptrace 26
 #endif
 
 static inline int ALTCSOpsRaw(pid_t pid, uint32_t ops, void * _Nullable useraddr, size_t usersize)
@@ -277,27 +284,61 @@ static inline int ALTCSOpsRaw(pid_t pid, uint32_t ops, void * _Nullable useraddr
 #pragma clang diagnostic pop
 }
 
-// In-app TrollStore-style root JIT helper support:
-// iPhoneOS SDK omits <sys/ptrace.h> and <libproc.h>, so constants are verified against
-// apple-oss-distributions/xnu (bsd/sys/ptrace.h) and symbols are resolved via dlsym.
-#import <errno.h>
-
+static const int32_t ALT_PT_TRACE_ME = 0;
 static const int32_t ALT_PT_DETACH = 11;
 static const int32_t ALT_PT_ATTACHEXC = 14;
+static const int32_t ALT_P_TRACED = 0x00000800;
+
+static inline int ALTDirectPtrace(int request, pid_t pid, void * _Nullable addr, int data, int * _Nullable outErrno)
+{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    errno = 0;
+    int rc = (int)syscall(ALT_SYS_ptrace, request, pid, addr, data);
+    if (outErrno != NULL) { *outErrno = errno; }
+    return rc;
+#pragma clang diagnostic pop
+}
 
 static inline int ALTPtrace(int request, pid_t pid, void * _Nullable addr, int data, int * _Nullable outErrno)
 {
     typedef int (*ALTPtraceFunction)(int, pid_t, void * _Nullable, int);
     ALTPtraceFunction fn = (ALTPtraceFunction)dlsym(RTLD_DEFAULT, "ptrace");
-    if (fn == NULL)
+    if (fn != NULL)
     {
-        if (outErrno != NULL) { *outErrno = ENOSYS; }
+        errno = 0;
+        int rc = fn(request, pid, addr, data);
+        int savedErrno = errno;
+        if (rc == 0)
+        {
+            if (outErrno != NULL) { *outErrno = 0; }
+            return 0;
+        }
+        // If libc ptrace failed with ENOSYS, fall back directly to syscall(SYS_ptrace).
+        if (savedErrno != ENOSYS)
+        {
+            if (outErrno != NULL) { *outErrno = savedErrno; }
+            return rc;
+        }
+    }
+    return ALTDirectPtrace(request, pid, addr, data, outErrno);
+}
+
+static inline int ALTProcessIsTraced(pid_t pid, int * _Nullable outTraced)
+{
+    struct kinfo_proc kinfo;
+    size_t size = sizeof(kinfo);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+    memset(&kinfo, 0, sizeof(kinfo));
+    if (sysctl(mib, 4, &kinfo, &size, NULL, 0) != 0 || size == 0)
+    {
         return -1;
     }
-    errno = 0;
-    int rc = fn(request, pid, addr, data);
-    if (outErrno != NULL) { *outErrno = errno; }
-    return rc;
+    if (outTraced != NULL)
+    {
+        *outTraced = (kinfo.kp_proc.p_flag & ALT_P_TRACED) ? 1 : 0;
+    }
+    return 0;
 }
 
 static inline int ALTProcPidPath(pid_t pid, char * _Nonnull buffer, uint32_t bufferSize, int * _Nullable outErrno)

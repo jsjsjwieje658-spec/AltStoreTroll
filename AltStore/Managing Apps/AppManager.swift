@@ -1182,23 +1182,19 @@ extension AppManager
             {
             case .success:
                 let store = JITAttachReportStore.shared
-                let masked = store.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
                 let extra = store.lastSuccessEvidence
                     .sorted(by: { $0.key < $1.key })
                     .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
                 let detail = store.lastSuccessSummary ?? "Enabled JIT for \(appName)."
-                let remediation = masked
-                    ? ["Dopamine systemhook masks userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps and relaunch \(appName) if it still reports JIT off."]
-                    : []
                 DiagnosisRecorder.shared.recordActionSuccess(
                     operation: "enableJIT",
-                    title: masked ? "Enabled JIT for \(appName) (systemhook warning)" : "Enabled JIT for \(appName)",
-                    detail: detail + (masked ? " Warning: Dopamine systemhook masks userland csops(getpid())." : ""),
+                    title: "Enabled JIT for \(appName)",
+                    detail: detail,
                     appName: appName,
                     bundleIdentifier: bundleID,
                     stage: .installation,
-                    severity: masked ? .warning : .info,
-                    remediation: remediation,
+                    severity: .info,
+                    remediation: [],
                     extraEvidence: extra
                 )
                 completionHandler(.success(()))

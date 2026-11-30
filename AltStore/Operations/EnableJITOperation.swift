@@ -195,11 +195,9 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                 else
                 {
                     OperationJournalRecorder.shared.note("enableJIT", "self-jit ok")
-                    ServerActivityLog.shared.append(category: "jit", message: "self-jit ok — CS_DEBUGGED set on AltStore")
+                    ServerActivityLog.shared.append(category: "jit", message: "self-jit ok — CS_DEBUGGED verified on AltStore")
 
-                    let body = JITController.shared.isSelfHookMasked
-                        ? NSLocalizedString("JIT is set in kernel, but Dopamine systemhook masks userland csops(getpid()). Enable Dopamine → Settings → Allow JIT in Apps if needed.", comment: "")
-                        : NSLocalizedString("JIT stays on until you quit the app.", comment: "")
+                    let body = NSLocalizedString("JIT stays on until you quit the app.", comment: "")
                     self.postResultNotification(success: true,
                                                 title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), name),
                                                 body: body)
@@ -266,10 +264,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
 
                                 case .success(.enableUnsignedCodeExecution):
                                     Logger.altjit.notice("Successfully enabled JIT!")
-                                    let masked = JITAttachReportStore.shared.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
-                                    let body = masked
-                                        ? String(format: NSLocalizedString("JIT enabled in kernel, but Dopamine systemhook masks userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps and relaunch %@ if it still reports JIT off.", comment: ""), appName)
-                                        : NSLocalizedString("JIT stays on until you quit the app.", comment: "")
+                                    let body = NSLocalizedString("JIT stays on until you quit the app.", comment: "")
                                     self.postResultNotification(success: true,
                                                                 title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
                                                                 body: body)
