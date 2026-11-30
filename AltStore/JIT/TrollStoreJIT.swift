@@ -85,8 +85,8 @@ enum TrollStoreJIT {
         if EntitlementReader.hasEntitlement(ReadinessEntitlements.personaMgmt) {
             return true
         }
-        let env = LocalAppInstaller.trollStoreEnvironment
-        return env.isInstalledByTrollStore && !env.isSandboxed
+        return LocalAppInstaller.trollStoreEnvironment.isInstalledByTrollStore
+            && EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox)
     }
 
     static var isAvailable: Bool {
@@ -257,18 +257,18 @@ enum TrollStoreJIT {
         var lastErrno: Int32 = EPERM
         for pid in targetPIDs {
             var beforeFlags: UInt32 = 0
-            let beforeOK = ALTCSOpsRaw(pid, UInt32(ALT_CS_OPS_STATUS), &beforeFlags, MemoryLayout<UInt32>.size) == 0
+            let beforeOK = ALTCSOpsRaw(pid, JITSupport.csOpsStatus, &beforeFlags, MemoryLayout<UInt32>.size) == 0
 
             var attachErrno: Int32 = 0
-            let attachRC = ALTPtrace(ALT_PT_ATTACHEXC, pid, nil, 0, &attachErrno)
+            let attachRC = ALTPtrace(Int32(ALT_PT_ATTACHEXC), pid, nil, 0, &attachErrno)
             if attachRC == 0 {
                 usleep(100_000)
 
                 var detachErrno: Int32 = 0
-                let detachRC = ALTPtrace(ALT_PT_DETACH, pid, nil, 0, &detachErrno)
+                let detachRC = ALTPtrace(Int32(ALT_PT_DETACH), pid, nil, 0, &detachErrno)
 
                 var afterFlags: UInt32 = 0
-                let afterOK = ALTCSOpsRaw(pid, UInt32(ALT_CS_OPS_STATUS), &afterFlags, MemoryLayout<UInt32>.size) == 0
+                let afterOK = ALTCSOpsRaw(pid, JITSupport.csOpsStatus, &afterFlags, MemoryLayout<UInt32>.size) == 0
                 let beforeStr = beforeOK ? "0x" + String(beforeFlags, radix: 16) : "err"
                 let afterStr = afterOK ? "0x" + String(afterFlags, radix: 16) : "err"
                 fputs("altstore-jit-helper: attached pid=\(pid) detachRC=\(detachRC) detachErrno=\(detachErrno) csops \(beforeStr)->\(afterStr)\n", stderr)

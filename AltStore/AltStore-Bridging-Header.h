@@ -282,10 +282,8 @@ static inline int ALTCSOpsRaw(pid_t pid, uint32_t ops, void * _Nullable useraddr
 // apple-oss-distributions/xnu (bsd/sys/ptrace.h) and symbols are resolved via dlsym.
 #import <errno.h>
 
-enum {
-    ALT_PT_DETACH = 11,
-    ALT_PT_ATTACHEXC = 14
-};
+static const int32_t ALT_PT_DETACH = 11;
+static const int32_t ALT_PT_ATTACHEXC = 14;
 
 static inline int ALTPtrace(int request, pid_t pid, void * _Nullable addr, int data, int * _Nullable outErrno)
 {
