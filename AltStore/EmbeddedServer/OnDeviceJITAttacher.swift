@@ -912,7 +912,7 @@ struct OnDeviceJITAttacher {
             do {
                 enum AttachStep {
                     case notRunning
-                    case errorReply(code: String, raw: String)
+                    case errorReply(code: Int, raw: String)
                     case attached(port: UInt16, attachReply: String, detachReply: String)
                 }
 
