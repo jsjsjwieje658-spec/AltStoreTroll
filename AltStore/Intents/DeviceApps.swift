@@ -76,6 +76,58 @@ enum DeviceApps
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// Returns only sideloaded / TrollStore apps (excluding App Store, Apple system apps, and AltStore itself).
+    static func sideloadedApps() -> [DeviceApp]
+    {
+        guard let workspaceClass = LocalAppInstaller.launchServicesWorkspaceClass() else { return [] }
+
+        let workspace = workspaceClass.default
+        guard let proxies = workspace.allInstalledApplications() as? [LSApplicationProxy] else { return [] }
+
+        let selfBundleID = Bundle.main.bundleIdentifier ?? ""
+        let selfBundleURL = Bundle.main.bundleURL.standardizedFileURL
+
+        var apps: [DeviceApp] = []
+        var seen = Set<String>()
+
+        for proxy in proxies
+        {
+            guard let bundleIdentifier = proxy.applicationIdentifier, !bundleIdentifier.isEmpty else { continue }
+            guard !bundleIdentifier.hasPrefix("com.apple.") else { continue }
+
+            // TrollStore can register apps as either "System" or "User" in LaunchServices.
+            if let type = proxy.applicationType, type != "User", type != "System" { continue }
+
+            guard !AltStoreBundleIdentifier.isAltStore(bundleIdentifier),
+                  selfBundleID.isEmpty || !JITSupport.bundleIdentifiersMatch(bundleIdentifier, selfBundleID) else {
+                continue
+            }
+
+            let bundleURL = proxy.bundleURL
+            if let bundleURL, bundleURL.standardizedFileURL == selfBundleURL {
+                continue
+            }
+
+            let origin: JITTargetInstallOrigin = bundleURL.map { JITTargetAudit.classifyOrigin(forBundleURL: $0) } ?? .unknown
+            guard origin.isSideloadedJITOrigin else { continue }
+            guard seen.insert(bundleIdentifier).inserted else { continue }
+
+            var execName = proxy.bundleExecutable
+            if (execName == nil || execName?.isEmpty == true), let bundleURL {
+                execName = JITSupport.executableName(inBundleAt: bundleURL)
+            }
+
+            apps.append(DeviceApp(bundleIdentifier: bundleIdentifier,
+                                  name: proxy.localizedName ?? bundleIdentifier,
+                                  version: proxy.shortVersionString,
+                                  bundleURL: bundleURL,
+                                  executableName: execName,
+                                  installOrigin: origin))
+        }
+
+        return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     /// Device inventory merged with AltStore's database.
     ///
     /// Returns plain values only: the returned `InstalledApp` rows are *not* handed back to the

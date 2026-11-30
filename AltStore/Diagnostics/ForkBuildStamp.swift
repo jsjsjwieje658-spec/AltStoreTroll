@@ -247,7 +247,20 @@ enum ForkBuildStamp {
     ///   2. `--verify-target` UID-0 live inspect mode + full TrollStore & AltStore app discovery in
     ///      Settings → Enable JIT (`JITViewController` + `DeviceApps`), plus rich per-layer logging under
     ///      `stage: .jit` in Server Alt, Operation Journal, and Diagnosis Reports.
-    static let identifier = "2026-11-30-deep-target-jit-verify"
+    /// `jit-ui-filter-and-csops-clarity`: Build 101:
+    ///   1. Excludes System / App Store apps and AltStore itself from Settings → Enable JIT:
+    ///      adds `JITTargetInstallOrigin.classify(...)`, `SC_Info`/`iTunesMetadata.plist` store
+    ///      detection, `MachOEntitlements.activeEntitlementKeys(fromPlistData:)` (rejecting
+    ///      `<key>get-task-allow</key><false/>` entries seen in Release App Store binaries),
+    ///      and `DeviceApps.sideloadedApps()`, plus explicit `AltStoreBundleIdentifier` and
+    ///      `proc.pid != getpid()` guards in `JITViewController`.
+    ///   2. Fixes Layer 4 false failures on backgrounded iOS apps (`task_suspend_count > 0` from
+    ///      RunningBoard when `stopped_threads == 0` and `P_TRACED == 0`).
+    ///   3. Labels cross-PID `libc` neutrally (`cross-pid libc=`) in `JITTargetVerifier`, emits
+    ///      a plain `userland libc csops(getpid())` explanation only when `getpid()`'s own raw
+    ///      `SYS_csops` has `CS_DEBUGGED=1` while `libc csops(getpid())` omits it, and streamlines
+    ///      `JITViewController` into compact tap-to-view 6/7-layer rows with collapsed `Advanced`.
+    static let identifier = "2026-11-30-jit-ui-filter-and-csops-clarity"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

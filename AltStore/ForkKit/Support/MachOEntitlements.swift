@@ -93,6 +93,26 @@ public enum MachOEntitlements {
         return try entitlements(in: data)
     }
 
+    /// Parses an entitlements XML/binary plist and returns keys whose boolean value is not `false`,
+    /// along with the total key count in the plist. Real App Store binaries often carry
+    /// `<key>get-task-allow</key><false/>`, so raw key presence alone must never grant JIT trust.
+    public static func activeEntitlementKeys(fromPlistData data: Data) -> (activeKeys: [String], totalKeyCount: Int) {
+        guard !data.isEmpty,
+              let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let plist = object as? [String: Any] else {
+            return ([], 0)
+        }
+
+        let active = plist.compactMap { key, value -> String? in
+            if let boolValue = value as? Bool, !boolValue {
+                return nil
+            }
+            return key
+        }.sorted()
+
+        return (active, plist.count)
+    }
+
     /// The architectures in the file, in file order. A thin binary reports one slice.
     public static func slices(in data: Data) throws -> [Slice] {
         try slices(in: [UInt8](data))

@@ -35,19 +35,19 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         var runningCSDebugged: Bool?
 
         var subtitle: String {
-            let runState: String
             if let pid = self.runningPID {
-                let jitTag = (self.runningCSDebugged == true) ? "CS_DEBUGGED=1" : "JIT off"
-                runState = "Running PID \(pid) · \(jitTag)"
-            } else {
-                runState = "Not running"
+                let jitTag = (self.runningCSDebugged == true) ? "Kernel JIT ON" : "JIT off"
+                return "[\(self.installOrigin.shortTag)] · Running (PID \(pid)) · \(jitTag)"
             }
-            return "[\(self.installOrigin.shortTag)] \(self.bundleIdentifier) · \(runState)"
+            return "[\(self.installOrigin.shortTag)] · \(self.bundleIdentifier) · Not running"
         }
     }
 
     private enum Row {
         case status(title: String, detail: String)
+        case selfTestReport(title: String, detail: String)
+        case targetReport(title: String, detail: String)
+        case userlandMaskNote(title: String, detail: String)
         case toggleLegacySection(expanded: Bool)
         case pairOnDevice
         case importPairing
@@ -132,103 +132,138 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         capability.hasReachableEndpoint = self.cachedEndpointReachable ?? false
         let selfDiag = controller.codeSigningFlagsComparison(of: getpid())
         let flags: String
-        if let raw = selfDiag.raw, let libc = selfDiag.libc, raw != libc {
-            flags = "kernel=0x\(String(raw, radix: 16)) (userland=0x\(String(libc, radix: 16)))"
+        if let raw = selfDiag.raw {
+            flags = "0x" + String(raw, radix: 16)
         } else {
             flags = controller.codeSigningFlags.map { "0x" + String($0, radix: 16) } ?? NSLocalizedString("unavailable", comment: "")
         }
 
-        let selfContainedSummary: String
+        let engineState: String
         if TrollStoreJIT.canUseInAppRootHelper {
-            selfContainedSummary = NSLocalizedString("Ready — built-in Root JIT (persona 99, pairing-free, no external app)", comment: "")
+            engineState = capability.isDebugged
+                ? "JIT active · Root JIT (persona 99, \(flags))"
+                : "Ready — Root JIT (persona 99, pairing-free, \(flags))"
         } else if TrollStoreJIT.canUseSelfTraceMe {
-            selfContainedSummary = NSLocalizedString("Ready — built-in PT_TRACE_ME Self-JIT (pairing-free)", comment: "")
+            engineState = capability.isDebugged
+                ? "JIT active · PT_TRACE_ME (\(flags))"
+                : "Ready — PT_TRACE_ME Self-JIT (\(flags))"
         } else {
-            selfContainedSummary = NSLocalizedString("Entitlements missing (requires TrollStore persona-mgmt / no-sandbox)", comment: "")
+            engineState = NSLocalizedString("Entitlements missing (requires TrollStore persona-mgmt / no-sandbox)", comment: "")
         }
 
         var sections: [Section] = []
 
-        // 1. THIS APP
+        // 1. ALTSTORE JIT
         var statusRows: [Row] = [
-            .status(title: NSLocalizedString("JIT in this process", comment: ""),
-                    detail: JITSupport.statusLine(capability: capability)),
-            .status(title: NSLocalizedString("Kernel csops flags", comment: ""), detail: flags),
-            .status(title: NSLocalizedString("Self-contained JIT engine", comment: ""), detail: selfContainedSummary)
+            .status(title: NSLocalizedString("JIT Engine", comment: ""), detail: engineState)
         ]
-
-        if let report = controller.lastVerificationReport {
-            statusRows.append(.status(
-                title: String(format: NSLocalizedString("Last self-test verification (%d/%d)", comment: ""),
-                              report.passedLayerCount,
-                              report.totalLayerCount),
-                detail: report.summaryLine
-            ))
-            for layer in report.layers {
-                statusRows.append(.status(
-                    title: "[\(layer.status.badge)] \(layer.id.displayName)",
-                    detail: layer.detail
-                ))
-            }
-        }
 
         if !capability.isDebugged && capability.isJITAvailable {
             statusRows.append(.enableSelf)
         }
 
         statusRows.append(.selfTest)
+
+        if let report = controller.lastVerificationReport {
+            statusRows.append(.selfTestReport(
+                title: String(format: NSLocalizedString("Last Self-Test (%d/%d)", comment: ""),
+                              report.passedLayerCount,
+                              report.totalLayerCount),
+                detail: "\(report.summaryLine) · Tap for 6-layer report"
+            ))
+        }
+
         statusRows.append(.verifyRunningApps)
+
+        if let maskNote = controller.selfUserlandMaskExplanation {
+            statusRows.append(.userlandMaskNote(
+                title: NSLocalizedString("Userland libc csops Masked", comment: ""),
+                detail: maskNote
+            ))
+        }
 
         if let reason = JITSupport.unavailableReason(capability: capability) {
             statusRows.append(.note(reason))
         }
 
         sections.append(Section(
-            title: NSLocalizedString("THIS APP", comment: ""),
-            footer: NSLocalizedString("Self-contained JIT runs entirely inside AltStore with no external helper app and no pairing file. The test spawns an isolated probe process and verifies 6 layers including live ARM64 code execution; Verify Running JIT Apps performs a 7-layer live audit across running AltStore & TrollStore apps.", comment: ""),
+            title: NSLocalizedString("ALTSTORE JIT", comment: ""),
+            footer: NSLocalizedString("Self-contained Root JIT runs inside AltStore with no external helper or pairing file. Verification runs a 6-layer ARM64 W^X test on AltStore and 7-layer live audits on sideloaded apps.", comment: ""),
             rows: statusRows
         ))
 
-        // 1B. LAST TARGET APP 7-LAYER VERIFICATION
+        // 1B. LAST TARGET VERIFICATION (compact single disclosure row; tap to open 7 layers)
         if let tv = JITAttachReportStore.shared.lastTargetVerification {
-            var targetRows: [Row] = [
-                .status(
-                    title: "\(tv.appName.isEmpty ? tv.bundleID : tv.appName) [\(tv.installOrigin.shortTag)] (\(tv.layersPassed)/\(tv.totalLayers))",
-                    detail: tv.summary
-                )
-            ]
-            for layer in tv.layers {
-                targetRows.append(.status(
-                    title: "[\(layer.statusBadge)] \(layer.title)",
-                    detail: layer.detail
-                ))
+            let jitDetail: String
+            if !tv.passed {
+                jitDetail = tv.failureReason ?? "Verification failed"
+            } else if tv.hasActiveJITPages {
+                jitDetail = "\(tv.activeJITRegionCount) JIT region(s) (\(tv.activeJITMemoryKB) KB) · W^X OK"
+            } else if tv.remoteWXProven {
+                jitDetail = "Remote vm_map W^X & repatch OK"
+            } else {
+                jitDetail = "Verified"
             }
             sections.append(Section(
-                title: NSLocalizedString("LAST TARGET JIT VERIFICATION", comment: ""),
-                footer: tv.installOrigin.securityNote,
-                rows: targetRows
-            ))
-        } else if let audit = OnDeviceJITAttacher.lastAudit {
-            sections.append(Section(
-                title: NSLocalizedString("LAST TARGET AUDIT", comment: ""),
-                footer: audit.installOrigin.securityNote,
+                title: NSLocalizedString("LAST VERIFICATION", comment: ""),
+                footer: nil,
                 rows: [
-                    .status(
-                        title: "\(audit.bundleIdentifier ?? audit.executablePath ?? "?") [\(audit.installOrigin.shortTag)]",
-                        detail: "AMFI \(audit.amfiVerdict) — \(audit.capabilitySummary)"
+                    .targetReport(
+                        title: "\(tv.appName.isEmpty ? tv.bundleID : tv.appName) [\(tv.installOrigin.shortTag)] — \(tv.layersPassed)/\(tv.totalLayers)",
+                        detail: "\(jitDetail) · Tap for 7-layer report"
                     )
                 ]
             ))
         }
 
-        // 2. ADVANCED: LEGACY DEBUGSERVER FALLBACK (auto-shown only if self-contained JIT unavailable,
-        // or pairing/TXM configured, or user explicitly expands it)
         let shouldExpandLegacy = self.showLegacyFallback
             || !capability.hasSelfContainedJIT
             || capability.hasLockdownPairing
             || capability.hasRPPairing
             || JITPairingStore.shared.txmModeEnabled
 
+        // 2. APPS (AltStore-installed + TrollStore-installed only; excludes App Store & AltStore itself)
+        self.installedApps = self.fetchInstalledApps()
+        let selfBundleID = Bundle.main.bundleIdentifier ?? ""
+        let selfBundleURL = Bundle.main.bundleURL.standardizedFileURL
+        let isSelfID: (String) -> Bool = { id in
+            AltStoreBundleIdentifier.isAltStore(id)
+                || (!selfBundleID.isEmpty && JITSupport.bundleIdentifiersMatch(id, selfBundleID))
+        }
+
+        if self.appTargets.isEmpty && !self.installedApps.isEmpty {
+            self.appTargets = self.installedApps
+                .filter { !isSelfID($0.bundleIdentifier) && ($0.resignedBundleIdentifier.isEmpty || !isSelfID($0.resignedBundleIdentifier)) }
+                .map { app in
+                    let effectiveID = app.resignedBundleIdentifier.isEmpty ? app.bundleIdentifier : app.resignedBundleIdentifier
+                    return JITAppTarget(
+                        name: app.name,
+                        bundleIdentifier: effectiveID,
+                        executableName: app.name,
+                        installOrigin: .altStoreOrDevSigned,
+                        installedApp: app,
+                        runningPID: nil,
+                        runningCSDebugged: nil
+                    )
+                }
+        }
+        if !self.appTargets.isEmpty {
+            let appRows = self.appTargets.indices.map { Row.enableForApp(index: $0) }
+            sections.append(Section(
+                title: NSLocalizedString("APPS (ALTSTORE & TROLLSTORE)", comment: ""),
+                footer: NSLocalizedString("Shows AltStore and TrollStore apps only. Tap any app to enable & verify JIT across 7 layers.", comment: ""),
+                rows: appRows
+            ))
+        } else {
+            sections.append(Section(
+                title: NSLocalizedString("APPS (ALTSTORE & TROLLSTORE)", comment: ""),
+                footer: nil,
+                rows: [.note(NSLocalizedString("No other AltStore or TrollStore apps found.", comment: ""))]
+            ))
+        }
+
+        // 3. ADVANCED: LEGACY DEBUGSERVER FALLBACK (auto-shown only if self-contained JIT unavailable,
+        // or pairing/TXM configured, or user explicitly expands it)
         if shouldExpandLegacy {
             let debugserverDetail: String
             if self.cachedEndpointReachable == nil && capability.hasRequiredPairing {
@@ -302,42 +337,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             ))
         }
 
-        // 3. OTHER APPS (AltStore-installed + TrollStore-installed)
-        self.installedApps = self.fetchInstalledApps()
-        if self.appTargets.isEmpty && !self.installedApps.isEmpty {
-            let selfBundleID = Bundle.main.bundleIdentifier ?? ""
-            self.appTargets = self.installedApps
-                .filter { !JITSupport.bundleIdentifiersMatch($0.bundleIdentifier, selfBundleID) }
-                .map { app in
-                    return JITAppTarget(
-                        name: app.name,
-                        bundleIdentifier: app.resignedBundleIdentifier.isEmpty ? app.bundleIdentifier : app.resignedBundleIdentifier,
-                        executableName: app.name,
-                        installOrigin: .altStoreOrDevSigned,
-                        installedApp: app,
-                        runningPID: nil,
-                        runningCSDebugged: nil
-                    )
-                }
-        }
-        if !self.appTargets.isEmpty {
-            let appRows = self.appTargets.indices.map { Row.enableForApp(index: $0) }
-            sections.append(Section(
-                title: NSLocalizedString("APPS (ALTSTORE & TROLLSTORE)", comment: ""),
-                footer: NSLocalizedString("Lists both AltStore-installed and TrollStore-installed apps. Tap any app to enable & run 7-layer JIT verification (including remote vm_map W^X proof & live JIT page scan).", comment: ""),
-                rows: appRows
-            ))
-        }
-
-        // 4. REQUIREMENTS
-        let reqLines = JITSupport.attachRequirements(forOSMajor: capability.osMajorVersion,
-                                                     minor: capability.osMinorVersion,
-                                                     hasSelfContainedJIT: capability.hasSelfContainedJIT)
-        sections.append(Section(
-            title: NSLocalizedString("HOW IT WORKS", comment: ""),
-            footer: nil,
-            rows: reqLines.map { Row.note("• " + $0) }
-        ))
+        _ = selfBundleURL
 
         self.sections = sections
         self.tableView.reloadData()
@@ -356,6 +356,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         let generation = self.targetsProbeGeneration
         let coreDataApps = self.fetchInstalledApps()
         let selfBundleID = Bundle.main.bundleIdentifier ?? "io.altstore.AltStore"
+        let selfBundleURL = Bundle.main.bundleURL.standardizedFileURL
+        let selfPID = getpid()
 
         let managedMeta: [(name: String, bundleID: String, resignedID: String, app: InstalledApp)] = coreDataApps.map { app in
             var n = ""
@@ -376,15 +378,20 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let deviceApps = DeviceApps.installed()
-            let processes = OnDeviceJITAttacher.runningProcesses()
+            let sideloadedApps = DeviceApps.sideloadedApps()
+            let processes = OnDeviceJITAttacher.runningProcesses().filter { $0.pid != selfPID && $0.pid > 1 }
             let controller = JITController.shared
 
+            func isSelfBundle(_ id: String) -> Bool {
+                AltStoreBundleIdentifier.isAltStore(id)
+                    || JITSupport.bundleIdentifiersMatch(id, selfBundleID)
+            }
+
             var runningByBundle: [String: (pid: Int32, debugged: Bool)] = [:]
-            for proc in processes where proc.pid != getpid() && proc.pid > 1 {
+            for proc in processes {
                 guard let path = JITTargetAudit.executablePath(for: proc.pid) else { continue }
                 let exeURL = URL(fileURLWithPath: path)
-                if let bid = JITSupport.bundleIdentifier(forExecutableURL: exeURL) {
+                if let bid = JITSupport.bundleIdentifier(forExecutableURL: exeURL), !isSelfBundle(bid) {
                     let flags = controller.codeSigningFlags(of: proc.pid)
                     let dbg = flags.map { JITSupport.isDebugged(csFlags: $0) } ?? false
                     runningByBundle[bid] = (proc.pid, dbg)
@@ -396,7 +403,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                 if let matchedKey = runningByBundle.keys.first(where: { JITSupport.bundleIdentifiersMatch($0, bundleID) }) {
                     return runningByBundle[matchedKey]
                 }
-                if let p = JITSupport.matchProcess(name: executableName, pid: nil, candidates: processes) {
+                if let p = JITSupport.matchProcess(name: executableName, pid: nil, candidates: processes), p.pid != selfPID {
                     let flags = controller.codeSigningFlags(of: p.pid)
                     return (p.pid, flags.map { JITSupport.isDebugged(csFlags: $0) } ?? false)
                 }
@@ -406,8 +413,9 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             var merged: [JITAppTarget] = []
             var coveredBundleIDs: [String] = []
 
-            for dev in deviceApps {
-                guard !JITSupport.bundleIdentifiersMatch(dev.bundleIdentifier, selfBundleID) else { continue }
+            for dev in sideloadedApps {
+                guard !isSelfBundle(dev.bundleIdentifier) else { continue }
+                if let url = dev.bundleURL, url.standardizedFileURL == selfBundleURL { continue }
                 let managedMatch = managedMeta.first {
                     JITSupport.bundleIdentifiersMatch($0.bundleID, dev.bundleIdentifier)
                     || (!($0.resignedID.isEmpty) && JITSupport.bundleIdentifiersMatch($0.resignedID, dev.bundleIdentifier))
@@ -433,7 +441,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             }
 
             for item in managedMeta {
-                guard !JITSupport.bundleIdentifiersMatch(item.bundleID, selfBundleID) else { continue }
+                guard !isSelfBundle(item.bundleID),
+                      (item.resignedID.isEmpty || !isSelfBundle(item.resignedID)) else { continue }
                 if coveredBundleIDs.contains(where: {
                     JITSupport.bundleIdentifiersMatch($0, item.bundleID)
                     || (!item.resignedID.isEmpty && JITSupport.bundleIdentifiersMatch($0, item.resignedID))
@@ -442,8 +451,12 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                 }
                 let lookupID = item.resignedID.isEmpty ? item.bundleID : item.resignedID
                 let resolvedURL = JITAppLauncher.bundleURL(for: lookupID) ?? JITAppLauncher.bundleURL(for: item.bundleID)
+                if let resolvedURL, resolvedURL.standardizedFileURL == selfBundleURL {
+                    continue
+                }
                 let exeName = resolvedURL.flatMap { JITSupport.executableName(inBundleAt: $0) } ?? item.name
                 let origin = resolvedURL.map { JITTargetAudit.classifyOrigin(forBundleURL: $0) } ?? .altStoreOrDevSigned
+                guard origin.isSideloadedJITOrigin else { continue }
                 let runInfo = findRunning(bundleID: lookupID, executableName: exeName)
                 merged.append(JITAppTarget(
                     name: item.name,
@@ -597,7 +610,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                                 remediation: [],
                                 extraEvidence: extra
                             )
-                            self.showAlert(message: tv?.detailedReport ?? summary)
+                            var displayMessage = tv?.detailedReport ?? summary
+                            if let maskNote = JITController.shared.selfUserlandMaskExplanation {
+                                displayMessage += "\n\nNote: \(maskNote)"
+                            }
+                            self.showAlert(message: displayMessage)
 
                         case .failure(let failure):
                             let msg = failure.errorDescription ?? "Failed to enable JIT."
@@ -685,6 +702,10 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                     evidenceMap[String(parts[0])] = String(parts[1])
                 }
             }
+            if tv.passed, let maskNote = JITController.shared.selfUserlandMaskExplanation {
+                evidenceMap["jit.selfUserlandCSOpsMasked"] = "true"
+                evidenceMap["jit.userlandCSOpsNote"] = maskNote
+            }
             if tv.passed {
                 JITAttachReportStore.shared.recordSuccess(summary: tv.summary, evidence: evidenceMap, verification: tv)
             } else {
@@ -706,7 +727,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.dismissPresentedAlert(spinner) {
-                    self.showAlert(message: tv.detailedReport)
+                    var msg = tv.detailedReport
+                    if tv.passed, let maskNote = JITController.shared.selfUserlandMaskExplanation {
+                        msg += "\n\nNote: \(maskNote)"
+                    }
+                    self.showAlert(message: msg)
                     self.rebuild(probeEndpoint: true)
                 }
             }
@@ -714,16 +739,20 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
     }
 
     private func runVerifyAllRunningApps() {
+        let selfPID = getpid()
+        let selfBundleID = Bundle.main.bundleIdentifier ?? "io.altstore.AltStore"
         let runningTargets = self.appTargets.compactMap { t -> (JITAppTarget, Int32)? in
-            guard let pid = t.runningPID else { return nil }
+            guard let pid = t.runningPID, pid != selfPID else { return nil }
+            guard !AltStoreBundleIdentifier.isAltStore(t.bundleIdentifier),
+                  !JITSupport.bundleIdentifiersMatch(t.bundleIdentifier, selfBundleID) else { return nil }
             return (t, pid)
         }
 
         let progress = UIAlertController(
             title: NSLocalizedString("Verify Running JIT Apps", comment: ""),
             message: runningTargets.isEmpty
-                ? NSLocalizedString("Scanning running third-party apps…", comment: "")
-                : String(format: NSLocalizedString("Auditing %d running app(s) (task_for_pid, vm_map W^X, live JIT regions)…", comment: ""), runningTargets.count),
+                ? NSLocalizedString("Scanning running sideloaded apps…", comment: "")
+                : String(format: NSLocalizedString("Auditing %d running app(s) across 7 layers…", comment: ""), runningTargets.count),
             preferredStyle: .alert
         )
         self.present(progress, animated: true)
@@ -731,14 +760,14 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         DispatchQueue.global(qos: .userInitiated).async {
             var targetsToInspect = runningTargets
             if targetsToInspect.isEmpty {
-                let processes = OnDeviceJITAttacher.runningProcesses()
-                for dev in DeviceApps.installed() {
-                    if let bid = Bundle.main.bundleIdentifier,
-                       JITSupport.bundleIdentifiersMatch(dev.bundleIdentifier, bid) {
+                let processes = OnDeviceJITAttacher.runningProcesses().filter { $0.pid != selfPID && $0.pid > 1 }
+                for dev in DeviceApps.sideloadedApps() {
+                    if AltStoreBundleIdentifier.isAltStore(dev.bundleIdentifier)
+                        || JITSupport.bundleIdentifiersMatch(dev.bundleIdentifier, selfBundleID) {
                         continue
                     }
                     let exeName = dev.executableName ?? dev.name
-                    if let p = JITSupport.matchProcess(name: exeName, pid: nil, candidates: processes) {
+                    if let p = JITSupport.matchProcess(name: exeName, pid: nil, candidates: processes), p.pid != selfPID {
                         let t = JITAppTarget(
                             name: dev.name,
                             bundleIdentifier: dev.bundleIdentifier,
@@ -757,7 +786,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.dismissPresentedAlert(progress) {
-                        self.showAlert(message: NSLocalizedString("No third-party AltStore or TrollStore apps are currently running. Open an app first, then run Verify Running JIT Apps.", comment: ""))
+                        self.showAlert(message: NSLocalizedString("No other running AltStore or TrollStore apps found. Open a sideloaded app first, then verify again.", comment: ""))
                     }
                 }
                 return
@@ -787,7 +816,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                     : "JIT OFF/BLOCKED (\(tv.failureReason ?? "check layers"))"
                 return "• \(tv.appName) [\(tv.installOrigin.shortTag)] PID \(tv.pid) — \(tv.layersPassed)/\(tv.totalLayers): \(jitState)"
             }
-            let fullReport = summaryLines.joined(separator: "\n\n")
+            var fullReport = summaryLines.joined(separator: "\n\n")
+            if reports.contains(where: { $0.passed }),
+               let maskNote = JITController.shared.selfUserlandMaskExplanation {
+                fullReport += "\n\nNote: \(maskNote)"
+            }
             var extra: [DiagnosisEvidence] = []
             for tv in reports {
                 extra.append(DiagnosisEvidence(
@@ -1163,6 +1196,15 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             content.secondaryText = detail
             content.secondaryTextProperties.numberOfLines = 0
 
+        case .selfTestReport(let title, let detail),
+             .targetReport(let title, let detail),
+             .userlandMaskNote(let title, let detail):
+            content.text = title
+            content.secondaryText = detail
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+
         case .toggleLegacySection(let expanded):
             content.text = expanded
                 ? NSLocalizedString("Hide Legacy Debugserver Options", comment: "")
@@ -1293,6 +1335,21 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             if self.appTargets.indices.contains(index) {
                 self.handleTap(on: self.appTargets[index])
             }
+        case .selfTestReport:
+            if let report = JITController.shared.lastVerificationReport {
+                let lines = report.layers.map { "[\($0.status.badge)] \($0.id.displayName)\n\($0.detail)" }
+                self.showAlert(message: "\(report.summaryLine)\n\n" + lines.joined(separator: "\n\n"))
+            }
+        case .targetReport:
+            if let tv = JITAttachReportStore.shared.lastTargetVerification {
+                var msg = tv.detailedReport
+                if let maskNote = JITController.shared.selfUserlandMaskExplanation {
+                    msg += "\n\nNote: \(maskNote)"
+                }
+                self.showAlert(message: msg)
+            }
+        case .userlandMaskNote(_, let detail):
+            self.showAlert(message: detail)
         case .status, .txmToggle, .note:
             break
         }

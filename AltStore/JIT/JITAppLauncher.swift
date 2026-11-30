@@ -259,7 +259,7 @@ struct JITAppLauncher {
 
         // Core Data `InstalledApp.bundleIdentifier` stores the pre-resign ID (e.g. `com.foo.app`),
         // whereas LaunchServices registers the Team-ID-suffixed ID (`com.foo.app.TEAMID`).
-        if let installedMatch = DeviceApps.installed().first(where: {
+        if let installedMatch = DeviceApps.sideloadedApps().first(where: {
             $0.bundleIdentifier != bundleIdentifier && JITSupport.bundleIdentifiersMatch($0.bundleIdentifier, bundleIdentifier)
         }) {
             var retryException: NSString?

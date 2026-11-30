@@ -66,6 +66,11 @@ struct OnDeviceJITAttacher {
                     }
                 }
             }
+            if self.pid != getpid(),
+               let maskNote = JITController.shared.selfUserlandMaskExplanation {
+                dict["jit.selfUserlandCSOpsMasked"] = "true"
+                dict["jit.userlandCSOpsNote"] = maskNote
+            }
             return dict
         }
     }

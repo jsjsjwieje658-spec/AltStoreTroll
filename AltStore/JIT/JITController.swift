@@ -88,6 +88,33 @@ final class JITController {
         return CSOpsComparison(effective: effective, raw: raw, libc: libc)
     }
 
+    /// True only when AltStore's own `getpid()` has `CS_DEBUGGED=1` in kernel `SYS_csops`,
+    /// while userland `libc csops(getpid())` omits `CS_DEBUGGED` (e.g. a systemhook `csops` hook).
+    var isSelfUserlandCSOpsMasked: Bool {
+        let comp = self.codeSigningFlagsComparison(of: getpid())
+        guard let raw = comp.raw, let libc = comp.libc else { return false }
+        return JITSupport.isDebugged(csFlags: raw) && !JITSupport.isDebugged(csFlags: libc)
+    }
+
+    /// Plain technical explanation returned only when `isSelfUserlandCSOpsMasked` is true.
+    var selfUserlandMaskExplanation: String? {
+        let comp = self.codeSigningFlagsComparison(of: getpid())
+        guard let raw = comp.raw,
+              let libc = comp.libc,
+              JITSupport.isDebugged(csFlags: raw),
+              !JITSupport.isDebugged(csFlags: libc) else {
+            return nil
+        }
+        return String(
+            format: NSLocalizedString(
+                "Kernel CS_DEBUGGED=1 and W^X JIT are active (raw=0x%x), but userland libc csops(getpid()) strips CS_DEBUGGED (libc=0x%x). Apps that read libc csops(getpid()) directly (such as PojavLauncher's 'Checking for JIT' screen) may still report JIT off unless userland csops masking is bypassed for that app or its 'Skip waiting for JIT' toggle is enabled.",
+                comment: ""
+            ),
+            raw,
+            libc
+        )
+    }
+
     var isDebugged: Bool {
         guard let flags = self.codeSigningFlags else { return false }
         let unsafeFlags = JITSupport.csHardFlag | JITSupport.csKillFlag | JITSupport.csKilledFlag
@@ -234,6 +261,7 @@ final class JITController {
             "jit.csops": flags,
             "jit.csopsRaw": rawFlags,
             "jit.csopsLibc": libcFlags,
+            "jit.selfUserlandCSOpsMasked": String(self.isSelfUserlandCSOpsMasked),
             "jit.debugged": String(capability.isDebugged),
             "jit.inAppRootJIT": String(capability.hasInAppRootJIT),
             "jit.selfTraceMeReady": String(capability.hasSelfTraceMeReady),

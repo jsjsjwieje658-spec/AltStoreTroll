@@ -50,8 +50,10 @@ enum JITTargetAudit {
         var bundleIdentifier: String?
         var bundleURL: URL?
         var installOrigin: JITTargetInstallOrigin
-        /// Keys present in the target's embedded entitlements, sorted.
+        /// Active (non-false) entitlement keys present in the target's embedded entitlements, sorted.
         var entitlements: [String] = []
+        /// Total keys declared in the embedded entitlements plist (including `<false/>` entries).
+        var totalEntitlementCount: Int = 0
 
         var hasGetTaskAllow: Bool
         var hasRunInvalidAllow: Bool
@@ -69,6 +71,7 @@ enum JITTargetAudit {
              bundleURL: URL? = nil,
              installOrigin: JITTargetInstallOrigin = .unknown,
              entitlements: [String] = [],
+             totalEntitlementCount: Int? = nil,
              hasProvisioningProfile: Bool = false) {
             self.pid = pid
             self.executablePath = executablePath
@@ -76,6 +79,7 @@ enum JITTargetAudit {
             self.bundleURL = bundleURL
             self.installOrigin = installOrigin
             self.entitlements = entitlements
+            self.totalEntitlementCount = totalEntitlementCount ?? entitlements.count
             self.hasGetTaskAllow = entitlements.contains("get-task-allow")
             self.hasRunInvalidAllow = entitlements.contains("run-invalid-allow")
             self.hasRunUnsignedCode = entitlements.contains("run-unsigned-code")
@@ -105,7 +109,9 @@ enum JITTargetAudit {
             if self.hasPlatformApplication { flags.append("platform-app") }
             if self.hasNoSandbox { flags.append("no-sandbox") }
             if flags.isEmpty {
-                return self.entitlements.isEmpty ? "entitlements=unreadable" : "entitlements=\(self.entitlements.count)(no-jit-keys)"
+                return self.totalEntitlementCount == 0
+                    ? "entitlements=unreadable"
+                    : "entitlements=\(self.totalEntitlementCount)(no-jit-keys)"
             }
             return flags.joined(separator: ",")
         }
@@ -115,7 +121,7 @@ enum JITTargetAudit {
                 "jit.target.pid": String(self.pid),
                 "jit.target.origin": self.installOrigin.rawValue,
                 "jit.target.executable": self.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "unknown",
-                "jit.target.entitlements": self.entitlements.isEmpty ? "unreadable" : String(self.entitlements.count),
+                "jit.target.entitlements": self.totalEntitlementCount == 0 ? "unreadable" : String(self.totalEntitlementCount),
                 "jit.target.capabilities": self.capabilitySummary,
                 "jit.target.provisioningProfile": String(self.hasProvisioningProfile),
                 "jit.target.getTaskAllow": String(self.hasGetTaskAllow),
@@ -163,6 +169,7 @@ enum JITTargetAudit {
 
         let path = self.executablePath(for: pid)
         var entitlements: [String] = []
+        var totalEntitlementCount = 0
         var bundleIdentifier: String?
         var bundleURL: URL?
         var hasProvision = false
@@ -186,11 +193,10 @@ enum JITTargetAudit {
                 payload = nil
             }
 
-            if let data = payload, !data.isEmpty,
-               let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
-               let plist = object as? [String: Any]
-            {
-                entitlements = plist.keys.sorted()
+            if let data = payload, !data.isEmpty {
+                let parsed = MachOEntitlements.activeEntitlementKeys(fromPlistData: data)
+                entitlements = parsed.activeKeys
+                totalEntitlementCount = parsed.totalKeyCount
             }
 
             bundleIdentifier = JITSupport.bundleIdentifier(forExecutableURL: url)
@@ -209,45 +215,77 @@ enum JITTargetAudit {
                       bundleURL: bundleURL,
                       installOrigin: origin,
                       entitlements: entitlements,
+                      totalEntitlementCount: totalEntitlementCount,
                       hasProvisioningProfile: hasProvision)
+    }
+
+    static func hasStoreMetadata(bundleURL: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: bundleURL.appendingPathComponent("SC_Info").path) {
+            return true
+        }
+        let containerMetadata = bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("iTunesMetadata.plist").path
+        return fm.fileExists(atPath: containerMetadata)
     }
 
     static func classifyOrigin(executablePath: String?,
                                bundleURL: URL?,
                                hasProvisioningProfile: Bool,
                                entitlements: [String]) -> JITTargetInstallOrigin {
-        if let bundleURL,
-           TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL, fileExists: { FileManager.default.fileExists(atPath: $0) }) {
-            return .trollStore
-        }
-        if hasProvisioningProfile {
-            return .altStoreOrDevSigned
-        }
-        if let executablePath {
-            if executablePath.hasPrefix("/Applications/") ||
-               executablePath.hasPrefix("/System/Library/") ||
-               executablePath.hasPrefix("/usr/") {
-                return .systemOrAppStore
-            }
-        }
-        if entitlements.contains("platform-application") || entitlements.contains("com.apple.private.security.no-sandbox") {
-            return .trollStore
-        }
-        return .unknown
+        let hasMarker = bundleURL.map {
+            TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: $0, fileExists: { FileManager.default.fileExists(atPath: $0) })
+        } ?? false
+        let hasStore = bundleURL.map { self.hasStoreMetadata(bundleURL: $0) } ?? false
+
+        return JITTargetInstallOrigin.classify(
+            executablePath: executablePath,
+            bundlePath: bundleURL?.path,
+            hasTrollStoreMarker: hasMarker,
+            hasProvisioningProfile: hasProvisioningProfile,
+            hasStoreReceiptOrDRM: hasStore,
+            entitlements: entitlements
+        )
     }
 
     static func classifyOrigin(forBundleURL bundleURL: URL) -> JITTargetInstallOrigin {
-        if TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL, fileExists: { FileManager.default.fileExists(atPath: $0) }) {
-            return .trollStore
+        let fm = FileManager.default
+        let hasMarker = TrollStoreEnvironment.isMarkedByTrollStore(
+            bundleURL: bundleURL,
+            fileExists: { fm.fileExists(atPath: $0) }
+        )
+        let hasProvision = fm.fileExists(atPath: bundleURL.appendingPathComponent("embedded.mobileprovision").path)
+        let hasStore = self.hasStoreMetadata(bundleURL: bundleURL)
+
+        let quick = JITTargetInstallOrigin.classify(
+            executablePath: nil,
+            bundlePath: bundleURL.path,
+            hasTrollStoreMarker: hasMarker,
+            hasProvisioningProfile: hasProvision,
+            hasStoreReceiptOrDRM: hasStore,
+            entitlements: []
+        )
+        if quick != .unknown {
+            return quick
         }
-        let provPath = bundleURL.appendingPathComponent("embedded.mobileprovision").path
-        if FileManager.default.fileExists(atPath: provPath) {
-            return .altStoreOrDevSigned
+
+        // Fall back to reading Mach-O entitlements for dev-signed or TrollStore bundles without markers.
+        var entitlements: [String] = []
+        if let exeName = JITSupport.executableName(inBundleAt: bundleURL) {
+            let exeURL = bundleURL.appendingPathComponent(exeName)
+            if let data = try? MachOEntitlements.entitlements(inExecutableAt: exeURL), !data.isEmpty {
+                entitlements = MachOEntitlements.activeEntitlementKeys(fromPlistData: data).activeKeys
+            }
         }
-        if bundleURL.path.hasPrefix("/Applications/") || bundleURL.path.hasPrefix("/System/Library/") {
-            return .systemOrAppStore
-        }
-        return .unknown
+
+        return JITTargetInstallOrigin.classify(
+            executablePath: nil,
+            bundlePath: bundleURL.path,
+            hasTrollStoreMarker: hasMarker,
+            hasProvisioningProfile: hasProvision,
+            hasStoreReceiptOrDRM: hasStore,
+            entitlements: entitlements
+        )
     }
 
     private static func appBundleURL(forExecutableURL url: URL) -> URL? {

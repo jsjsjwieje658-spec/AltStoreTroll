@@ -739,6 +739,10 @@ public enum JITTargetInstallOrigin: String, Codable, Sendable {
         }
     }
 
+    public var isSideloadedJITOrigin: Bool {
+        self == .trollStore || self == .altStoreOrDevSigned
+    }
+
     public var securityNote: String {
         switch self {
         case .trollStore:
@@ -750,6 +754,46 @@ public enum JITTargetInstallOrigin: String, Codable, Sendable {
         case .unknown:
             return "Install origin could not be classified."
         }
+    }
+
+    /// Classifies an installed app's origin using filesystem markers, Store DRM/metadata, and Mach-O entitlements.
+    public static func classify(executablePath: String?,
+                                bundlePath: String?,
+                                hasTrollStoreMarker: Bool,
+                                hasProvisioningProfile: Bool,
+                                hasStoreReceiptOrDRM: Bool,
+                                entitlements: [String]) -> JITTargetInstallOrigin {
+        if hasTrollStoreMarker {
+            return .trollStore
+        }
+        if hasProvisioningProfile {
+            return .altStoreOrDevSigned
+        }
+        if let executablePath,
+           executablePath.hasPrefix("/Applications/")
+            || executablePath.hasPrefix("/System/Library/")
+            || executablePath.hasPrefix("/usr/") {
+            return .systemOrAppStore
+        }
+        if let bundlePath,
+           bundlePath.hasPrefix("/Applications/")
+            || bundlePath.hasPrefix("/System/Library/") {
+            return .systemOrAppStore
+        }
+        if hasStoreReceiptOrDRM {
+            return .systemOrAppStore
+        }
+        if entitlements.contains("platform-application")
+            || entitlements.contains("com.apple.private.security.no-sandbox") {
+            return .trollStore
+        }
+        if entitlements.contains("get-task-allow")
+            || entitlements.contains("run-invalid-allow")
+            || entitlements.contains("run-unsigned-code")
+            || entitlements.contains("dynamic-codesigning") {
+            return .altStoreOrDevSigned
+        }
+        return .unknown
     }
 }
 
@@ -1279,10 +1323,10 @@ public enum JITTargetVerifier {
         let csOK = hasDebugged && !hasKill && !hasHard && !hasKilled && notTraced
         let decodedRaw = rawFlags.map { JITCSFlagsDecoder.format($0) } ?? "unreadable"
         let libcHex = libcFlags.map { String(format: "0x%x", $0) } ?? "none"
-        let userlandHookNote = (rawFlags != nil && libcFlags != nil && rawFlags != libcFlags)
-            ? ", userland libc=\(libcHex) [masked]"
+        let crossPIDNote = (rawFlags != nil && libcFlags != nil && rawFlags != libcFlags)
+            ? ", cross-pid libc=\(libcHex)"
             : ", libc=\(libcHex)"
-        let l3Detail = "raw=\(decodedRaw)\(userlandHookNote), P_TRACED=\(tracedFlag.map { $0 ? "1" : "0" } ?? "unknown")"
+        let l3Detail = "raw=\(decodedRaw)\(crossPIDNote), P_TRACED=\(tracedFlag.map { $0 ? "1" : "0" } ?? "unknown")"
         layers.append(JITTargetLayerResult(
             id: .kernelCSFlags,
             title: JITTargetLayerID.kernelCSFlags.displayName,
@@ -1306,16 +1350,20 @@ public enum JITTargetVerifier {
         let l4Detail: String
         let l4Badge: String
         if let p = probe {
-            let ok = p.taskPortValid && p.pidForTaskMatches && p.taskSuspendCount == 0 && p.threadCount > 0 && p.stoppedThreads == 0
+            // Normal iOS RunningBoard background suspension increments task_suspend_count while
+            // leaving P_TRACED=0 and stopped_threads=0; only stopped threads or active trace fail.
+            let isBackgroundSuspendedOnly = p.taskSuspendCount > 0 && p.stoppedThreads == 0 && !p.traced && (s.postTraced ?? false) == false
+            let ok = p.taskPortValid && p.pidForTaskMatches && p.threadCount > 0 && p.stoppedThreads == 0 && (!p.traced) && (p.taskSuspendCount == 0 || isBackgroundSuspendedOnly)
             taskOK = ok
             l4Badge = ok ? "PASS" : "FAIL"
             let ramMB = String(format: "%.1f", Double(p.residentKB) / 1024.0)
-            l4Detail = "task_for_pid kr=\(p.taskForPIDKernelReturn), pid_match=\(p.pidForTaskMatches), suspend=\(p.taskSuspendCount), threads=\(p.threadCount) (active=\(p.runningThreads), stopped=\(p.stoppedThreads)), rss=\(ramMB)MB"
+            let suspendNote = isBackgroundSuspendedOnly ? " (iOS bg-suspended)" : ""
+            l4Detail = "task_for_pid kr=\(p.taskForPIDKernelReturn), pid_match=\(p.pidForTaskMatches), suspend=\(p.taskSuspendCount)\(suspendNote), threads=\(p.threadCount) (active=\(p.runningThreads), stopped=\(p.stoppedThreads)), rss=\(ramMB)MB"
             if !ok && firstFailure == nil {
                 if !p.taskPortValid {
                     firstFailure = "task_for_pid(\(s.pid)) failed with kern_return=\(p.taskForPIDKernelReturn) — cannot inspect target vm_map."
-                } else if p.stoppedThreads > 0 || p.taskSuspendCount > 0 {
-                    firstFailure = "Target PID \(s.pid) has suspended/stopped threads (suspend=\(p.taskSuspendCount), stopped=\(p.stoppedThreads)/\(p.threadCount))."
+                } else if p.stoppedThreads > 0 || p.traced {
+                    firstFailure = "Target PID \(s.pid) has stopped/traced threads (suspend=\(p.taskSuspendCount), stopped=\(p.stoppedThreads)/\(p.threadCount), traced=\(p.traced))."
                 } else {
                     firstFailure = "Target PID \(s.pid) task port/thread check failed (\(l4Detail))."
                 }

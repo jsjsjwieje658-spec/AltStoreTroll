@@ -323,4 +323,160 @@ final class JITVerificationTests: XCTestCase {
         XCTAssertEqual(trollLive.layers.first(where: { $0.id == .attachAndDetach })?.statusBadge, "LIVE")
         XCTAssertTrue(trollLive.summary.contains("[TrollStore]"))
     }
+
+    func testBackgroundSuspendedAppPassesLayer4WhileStoppedThreadsStillFail() {
+        let baseLine = "TARGET_PROBE|pid=5248|vuid=0|veuid=0|alive=1|cs_raw=1|raw=0x32003005|cs_libc=1|libc=0x22003005|cs_dbg=1|cs_valid=1|cs_adhoc=0|cs_gta=1|cs_hard=0|cs_kill=0|cs_killed=0|cs_enf=1|cs_lv=1|cs_entval=0|cs_plat=0|cs_signed=1|ent_ok=1|ent_len=2128|traced_ok=1|traced=0|tfp_kr=0|task_ok=1|pft_kr=0|pft_ok=1|susp=1|res_kb=12288|virt_kb=512000|threads=6|running=6|stopped=0|alloc_kr=0|rwrx_kr=0|rwxrx_kr=-1|repatch_kr=0|rem_cur=0x5|rem_max=0x7|rem_wx=1|rem_repatch=1|rem_bytes=1|vm_reg=250|vm_exec=25|vm_rwx=0|vm_jit=0|vm_jit_kb=0|vm_js=0|post_alive=1|post_traced_ok=1|post_traced=0|post_cs_ok=1|post_cs=0x32003005|id=com.nyasami.esign|team=SXZRE8S42M|cdhash=0123456789abcdef0123456789abcdef01234567"
+
+        // iOS RunningBoard background suspend (susp=1, stopped=0, traced=0) must PASS Layer 4.
+        let bgProbe = JITTargetProbeLine.parse(baseLine)!
+        let bgResult = JITTargetVerifier.evaluate(
+            JITTargetVerificationSnapshot(
+                appName: "ESign",
+                bundleID: "com.nyasami.esign",
+                pid: 5248,
+                installOrigin: .altStoreOrDevSigned,
+                verifyOnly: true,
+                binaryEntitlementVerdict: "allows",
+                helperElevatedUID: 0,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                postRawCSFlags: bgProbe.csRawFlags,
+                postLibcCSFlags: bgProbe.csLibcFlags,
+                postTraced: false,
+                processAlive: true,
+                probe: bgProbe,
+                requireDeepProbe: true
+            )
+        )
+        XCTAssertTrue(bgResult.passed)
+        XCTAssertEqual(bgResult.layersPassed, 7)
+        let l4Detail = bgResult.layers.first(where: { $0.id == .taskAndThreads })?.detail ?? ""
+        XCTAssertTrue(l4Detail.contains("iOS bg-suspended"))
+
+        // Cross-PID libc difference is labeled neutrally without "[masked]".
+        let l3Detail = bgResult.layers.first(where: { $0.id == .kernelCSFlags })?.detail ?? ""
+        XCTAssertTrue(l3Detail.contains("cross-pid libc=0x22003005"))
+        XCTAssertFalse(l3Detail.contains("[masked]"))
+
+        // Stopped thread or P_TRACED=1 must still fail Layer 4.
+        let stoppedLine = baseLine.replacingOccurrences(of: "stopped=0", with: "stopped=1")
+        let stoppedProbe = JITTargetProbeLine.parse(stoppedLine)!
+        let stoppedResult = JITTargetVerifier.evaluate(
+            JITTargetVerificationSnapshot(
+                appName: "ESign",
+                bundleID: "com.nyasami.esign",
+                pid: 5248,
+                installOrigin: .altStoreOrDevSigned,
+                verifyOnly: true,
+                binaryEntitlementVerdict: "allows",
+                helperElevatedUID: 0,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                postRawCSFlags: stoppedProbe.csRawFlags,
+                postLibcCSFlags: stoppedProbe.csLibcFlags,
+                postTraced: false,
+                processAlive: true,
+                probe: stoppedProbe,
+                requireDeepProbe: true
+            )
+        )
+        XCTAssertFalse(stoppedResult.passed)
+        XCTAssertEqual(stoppedResult.layers.first(where: { $0.id == .taskAndThreads })?.statusBadge, "FAIL")
+    }
+
+    func testInstallOriginClassificationAndActiveEntitlementParsing() {
+        let troll = JITTargetInstallOrigin.classify(
+            executablePath: "/var/containers/Bundle/Application/UUID/TrollApp.app/TrollApp",
+            bundlePath: "/var/containers/Bundle/Application/UUID/TrollApp.app",
+            hasTrollStoreMarker: true,
+            hasProvisioningProfile: false,
+            hasStoreReceiptOrDRM: true,
+            entitlements: []
+        )
+        XCTAssertEqual(troll, .trollStore)
+        XCTAssertTrue(troll.isSideloadedJITOrigin)
+
+        let alt = JITTargetInstallOrigin.classify(
+            executablePath: "/var/containers/Bundle/Application/UUID/PojavLauncher.app/PojavLauncher",
+            bundlePath: "/var/containers/Bundle/Application/UUID/PojavLauncher.app",
+            hasTrollStoreMarker: false,
+            hasProvisioningProfile: true,
+            hasStoreReceiptOrDRM: false,
+            entitlements: ["get-task-allow"]
+        )
+        XCTAssertEqual(alt, .altStoreOrDevSigned)
+        XCTAssertTrue(alt.isSideloadedJITOrigin)
+
+        let appStore = JITTargetInstallOrigin.classify(
+            executablePath: "/var/containers/Bundle/Application/UUID/Discord.app/Discord",
+            bundlePath: "/var/containers/Bundle/Application/UUID/Discord.app",
+            hasTrollStoreMarker: false,
+            hasProvisioningProfile: false,
+            hasStoreReceiptOrDRM: true,
+            entitlements: ["application-identifier"]
+        )
+        XCTAssertEqual(appStore, .systemOrAppStore)
+        XCTAssertFalse(appStore.isSideloadedJITOrigin)
+
+        let systemApp = JITTargetInstallOrigin.classify(
+            executablePath: "/Applications/Safari.app/Safari",
+            bundlePath: "/Applications/Safari.app",
+            hasTrollStoreMarker: false,
+            hasProvisioningProfile: false,
+            hasStoreReceiptOrDRM: false,
+            entitlements: ["platform-application"]
+        )
+        XCTAssertEqual(systemApp, .systemOrAppStore)
+        XCTAssertFalse(systemApp.isSideloadedJITOrigin)
+
+        let noMarkerEntitlementFallback = JITTargetInstallOrigin.classify(
+            executablePath: "/var/containers/Bundle/Application/UUID/Custom.app/Custom",
+            bundlePath: "/var/containers/Bundle/Application/UUID/Custom.app",
+            hasTrollStoreMarker: false,
+            hasProvisioningProfile: false,
+            hasStoreReceiptOrDRM: false,
+            entitlements: ["platform-application", "com.apple.private.security.no-sandbox"]
+        )
+        XCTAssertEqual(noMarkerEntitlementFallback, .trollStore)
+
+        // Release App Store binary carrying `<key>get-task-allow</key><false/>` must NOT count as JIT-capable.
+        let falseEntitlementPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>application-identifier</key>
+            <string>JCX4YNL2GB.com.heygo.bem</string>
+            <key>get-task-allow</key>
+            <false/>
+        </dict>
+        </plist>
+        """.data(using: .utf8)!
+        let parsedFalse = MachOEntitlements.activeEntitlementKeys(fromPlistData: falseEntitlementPlist)
+        XCTAssertEqual(parsedFalse.totalKeyCount, 2)
+        XCTAssertFalse(parsedFalse.activeKeys.contains("get-task-allow"))
+        XCTAssertTrue(parsedFalse.activeKeys.contains("application-identifier"))
+
+        // True `<key>get-task-allow</key><true/>` must be preserved.
+        let trueEntitlementPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>application-identifier</key>
+            <string>5D6S67DU8Z.com.ncs.gbox.5D6S67DU8Z</string>
+            <key>get-task-allow</key>
+            <true/>
+        </dict>
+        </plist>
+        """.data(using: .utf8)!
+        let parsedTrue = MachOEntitlements.activeEntitlementKeys(fromPlistData: trueEntitlementPlist)
+        XCTAssertEqual(parsedTrue.totalKeyCount, 2)
+        XCTAssertTrue(parsedTrue.activeKeys.contains("get-task-allow"))
+
+        // AltStoreBundleIdentifier filters both fork and upstream IDs.
+        XCTAssertTrue(AltStoreBundleIdentifier.isAltStore("io.altstore.AltStore"))
+        XCTAssertTrue(AltStoreBundleIdentifier.isAltStore("com.rileytestut.AltStore"))
+        XCTAssertFalse(AltStoreBundleIdentifier.isAltStore("com.ncs.gbox.5D6S67DU8Z"))
+    }
 }
