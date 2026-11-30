@@ -724,10 +724,398 @@ public enum JITVerificationEvaluator {
     }
 }
 
+public enum JITTargetInstallOrigin: String, Codable, Sendable {
+    case trollStore = "TrollStore"
+    case altStoreOrDevSigned = "AltStore / Dev-Signed"
+    case systemOrAppStore = "System / App Store"
+    case unknown = "Unknown"
+
+    public var shortTag: String {
+        switch self {
+        case .trollStore: return "TrollStore"
+        case .altStoreOrDevSigned: return "AltStore"
+        case .systemOrAppStore: return "System/Store"
+        case .unknown: return "Unknown"
+        }
+    }
+
+    public var securityNote: String {
+        switch self {
+        case .trollStore:
+            return "Installed via TrollStore (CoreTrust fakesign/marker; may carry broader entitlements)."
+        case .altStoreOrDevSigned:
+            return "Dev-signed with embedded.mobileprovision via AltStore (must pass AMFI & remote vm_map W^X)."
+        case .systemOrAppStore:
+            return "System or App Store binary."
+        case .unknown:
+            return "Install origin could not be classified."
+        }
+    }
+}
+
+public enum JITCSFlagsDecoder {
+    public static func decode(_ flags: UInt32) -> [String] {
+        var names: [String] = []
+        if (flags & 0x2000_0000) != 0 { names.append("CS_SIGNED") }
+        if (flags & 0x1000_0000) != 0 { names.append("CS_DEBUGGED") }
+        if (flags & 0x0400_0000) != 0 { names.append("CS_PLATFORM_BINARY") }
+        if (flags & 0x0200_0000) != 0 { names.append("CS_DYLD_PLATFORM") }
+        if (flags & 0x0100_0000) != 0 { names.append("CS_KILLED") }
+        if (flags & 0x0000_4000) != 0 { names.append("CS_ENTITLEMENTS_VALIDATED") }
+        if (flags & 0x0000_2000) != 0 { names.append("CS_REQUIRE_LV") }
+        if (flags & 0x0000_1000) != 0 { names.append("CS_ENFORCEMENT") }
+        if (flags & 0x0000_0200) != 0 { names.append("CS_KILL") }
+        if (flags & 0x0000_0100) != 0 { names.append("CS_HARD") }
+        if (flags & 0x0000_0004) != 0 { names.append("CS_GET_TASK_ALLOW") }
+        if (flags & 0x0000_0002) != 0 { names.append("CS_ADHOC") }
+        if (flags & 0x0000_0001) != 0 { names.append("CS_VALID") }
+        return names
+    }
+
+    public static func format(_ flags: UInt32) -> String {
+        let hex = "0x" + String(flags, radix: 16)
+        let tokens = decode(flags)
+        if tokens.isEmpty {
+            return hex
+        }
+        return "\(hex) [\(tokens.joined(separator: " | "))]"
+    }
+}
+
+public struct JITTargetProbeLine: Equatable, Codable, Sendable {
+    public let targetPID: Int32
+    public let verifierUID: UInt32
+    public let verifierEUID: UInt32
+    public let processAlive: Bool
+
+    public let csRawReadable: Bool
+    public let csRawFlags: UInt32
+    public let csLibcReadable: Bool
+    public let csLibcFlags: UInt32
+
+    public let csDebugged: Bool
+    public let csValid: Bool
+    public let csAdhoc: Bool
+    public let csGetTaskAllow: Bool
+    public let csHard: Bool
+    public let csKill: Bool
+    public let csKilled: Bool
+    public let csEnforcement: Bool
+    public let csRequireLV: Bool
+    public let csEntitlementsValidated: Bool
+    public let csPlatformBinary: Bool
+    public let csSigned: Bool
+
+    public let entBlobReadable: Bool
+    public let entBlobLength: UInt32
+    public let tracedReadable: Bool
+    public let traced: Bool
+
+    public let taskForPIDKernelReturn: Int32
+    public let taskPortValid: Bool
+    public let pidForTaskKernelReturn: Int32
+    public let pidForTaskMatches: Bool
+    public let taskSuspendCount: Int32
+    public let residentKB: UInt64
+    public let virtualKB: UInt64
+    public let threadCount: UInt32
+    public let runningThreads: UInt32
+    public let stoppedThreads: UInt32
+
+    public let remoteAllocKR: Int32
+    public let remoteRWRXKR: Int32
+    public let remoteRWXRXKR: Int32
+    public let remoteRepatchKR: Int32
+    public let remoteCurProt: UInt32
+    public let remoteMaxProt: UInt32
+    public let remoteWXVerified: Bool
+    public let remoteRepatchVerified: Bool
+    public let remoteBytesVerified: Bool
+
+    public let vmTotalRegions: UInt32
+    public let vmExecRegions: UInt32
+    public let vmRWXRegions: UInt32
+    public let vmJITCapableRegions: UInt32
+    public let vmJITCapableKB: UInt64
+    public let vmJSJITRegions: UInt32
+
+    public let postAlive: Bool
+    public let postTracedReadable: Bool
+    public let postTraced: Bool
+    public let postCSReadable: Bool
+    public let postCSFlags: UInt32
+
+    public let csIdentity: String
+    public let csTeamID: String
+    public let cdhash: String
+
+    public init(targetPID: Int32,
+                verifierUID: UInt32,
+                verifierEUID: UInt32,
+                processAlive: Bool,
+                csRawReadable: Bool,
+                csRawFlags: UInt32,
+                csLibcReadable: Bool,
+                csLibcFlags: UInt32,
+                csDebugged: Bool,
+                csValid: Bool,
+                csAdhoc: Bool,
+                csGetTaskAllow: Bool,
+                csHard: Bool,
+                csKill: Bool,
+                csKilled: Bool,
+                csEnforcement: Bool,
+                csRequireLV: Bool,
+                csEntitlementsValidated: Bool,
+                csPlatformBinary: Bool,
+                csSigned: Bool,
+                entBlobReadable: Bool,
+                entBlobLength: UInt32,
+                tracedReadable: Bool,
+                traced: Bool,
+                taskForPIDKernelReturn: Int32,
+                taskPortValid: Bool,
+                pidForTaskKernelReturn: Int32,
+                pidForTaskMatches: Bool,
+                taskSuspendCount: Int32,
+                residentKB: UInt64,
+                virtualKB: UInt64,
+                threadCount: UInt32,
+                runningThreads: UInt32,
+                stoppedThreads: UInt32,
+                remoteAllocKR: Int32,
+                remoteRWRXKR: Int32,
+                remoteRWXRXKR: Int32,
+                remoteRepatchKR: Int32,
+                remoteCurProt: UInt32,
+                remoteMaxProt: UInt32,
+                remoteWXVerified: Bool,
+                remoteRepatchVerified: Bool,
+                remoteBytesVerified: Bool,
+                vmTotalRegions: UInt32,
+                vmExecRegions: UInt32,
+                vmRWXRegions: UInt32,
+                vmJITCapableRegions: UInt32,
+                vmJITCapableKB: UInt64,
+                vmJSJITRegions: UInt32,
+                postAlive: Bool,
+                postTracedReadable: Bool,
+                postTraced: Bool,
+                postCSReadable: Bool,
+                postCSFlags: UInt32,
+                csIdentity: String,
+                csTeamID: String,
+                cdhash: String) {
+        self.targetPID = targetPID
+        self.verifierUID = verifierUID
+        self.verifierEUID = verifierEUID
+        self.processAlive = processAlive
+        self.csRawReadable = csRawReadable
+        self.csRawFlags = csRawFlags
+        self.csLibcReadable = csLibcReadable
+        self.csLibcFlags = csLibcFlags
+        self.csDebugged = csDebugged
+        self.csValid = csValid
+        self.csAdhoc = csAdhoc
+        self.csGetTaskAllow = csGetTaskAllow
+        self.csHard = csHard
+        self.csKill = csKill
+        self.csKilled = csKilled
+        self.csEnforcement = csEnforcement
+        self.csRequireLV = csRequireLV
+        self.csEntitlementsValidated = csEntitlementsValidated
+        self.csPlatformBinary = csPlatformBinary
+        self.csSigned = csSigned
+        self.entBlobReadable = entBlobReadable
+        self.entBlobLength = entBlobLength
+        self.tracedReadable = tracedReadable
+        self.traced = traced
+        self.taskForPIDKernelReturn = taskForPIDKernelReturn
+        self.taskPortValid = taskPortValid
+        self.pidForTaskKernelReturn = pidForTaskKernelReturn
+        self.pidForTaskMatches = pidForTaskMatches
+        self.taskSuspendCount = taskSuspendCount
+        self.residentKB = residentKB
+        self.virtualKB = virtualKB
+        self.threadCount = threadCount
+        self.runningThreads = runningThreads
+        self.stoppedThreads = stoppedThreads
+        self.remoteAllocKR = remoteAllocKR
+        self.remoteRWRXKR = remoteRWRXKR
+        self.remoteRWXRXKR = remoteRWXRXKR
+        self.remoteRepatchKR = remoteRepatchKR
+        self.remoteCurProt = remoteCurProt
+        self.remoteMaxProt = remoteMaxProt
+        self.remoteWXVerified = remoteWXVerified
+        self.remoteRepatchVerified = remoteRepatchVerified
+        self.remoteBytesVerified = remoteBytesVerified
+        self.vmTotalRegions = vmTotalRegions
+        self.vmExecRegions = vmExecRegions
+        self.vmRWXRegions = vmRWXRegions
+        self.vmJITCapableRegions = vmJITCapableRegions
+        self.vmJITCapableKB = vmJITCapableKB
+        self.vmJSJITRegions = vmJSJITRegions
+        self.postAlive = postAlive
+        self.postTracedReadable = postTracedReadable
+        self.postTraced = postTraced
+        self.postCSReadable = postCSReadable
+        self.postCSFlags = postCSFlags
+        self.csIdentity = csIdentity
+        self.csTeamID = csTeamID
+        self.cdhash = cdhash
+    }
+
+    public static func parse(_ line: String) -> JITTargetProbeLine? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("TARGET_PROBE|") else { return nil }
+        var kv: [String: String] = [:]
+        for part in trimmed.split(separator: "|", omittingEmptySubsequences: false).dropFirst() {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            if pair.count == 2 {
+                kv[String(pair[0])] = String(pair[1])
+            }
+        }
+        func int32Val(_ k: String, default def: Int32 = 0) -> Int32 {
+            Int32(kv[k] ?? "") ?? def
+        }
+        func uint32Val(_ k: String, default def: UInt32 = 0) -> UInt32 {
+            guard let raw = kv[k] else { return def }
+            if raw.hasPrefix("0x") || raw.hasPrefix("0X") {
+                return UInt32(raw.dropFirst(2), radix: 16) ?? def
+            }
+            return UInt32(raw) ?? def
+        }
+        func uint64Val(_ k: String, default def: UInt64 = 0) -> UInt64 {
+            UInt64(kv[k] ?? "") ?? def
+        }
+        func boolVal(_ k: String) -> Bool {
+            kv[k] == "1" || kv[k] == "true"
+        }
+        func strVal(_ k: String) -> String {
+            let v = kv[k] ?? "-"
+            return v == "-" ? "" : v
+        }
+
+        return JITTargetProbeLine(
+            targetPID: int32Val("pid"),
+            verifierUID: uint32Val("vuid"),
+            verifierEUID: uint32Val("veuid"),
+            processAlive: boolVal("alive"),
+            csRawReadable: boolVal("cs_raw"),
+            csRawFlags: uint32Val("raw"),
+            csLibcReadable: boolVal("cs_libc"),
+            csLibcFlags: uint32Val("libc"),
+            csDebugged: boolVal("cs_dbg"),
+            csValid: boolVal("cs_valid"),
+            csAdhoc: boolVal("cs_adhoc"),
+            csGetTaskAllow: boolVal("cs_gta"),
+            csHard: boolVal("cs_hard"),
+            csKill: boolVal("cs_kill"),
+            csKilled: boolVal("cs_killed"),
+            csEnforcement: boolVal("cs_enf"),
+            csRequireLV: boolVal("cs_lv"),
+            csEntitlementsValidated: boolVal("cs_entval"),
+            csPlatformBinary: boolVal("cs_plat"),
+            csSigned: boolVal("cs_signed"),
+            entBlobReadable: boolVal("ent_ok"),
+            entBlobLength: uint32Val("ent_len"),
+            tracedReadable: boolVal("traced_ok"),
+            traced: boolVal("traced"),
+            taskForPIDKernelReturn: int32Val("tfp_kr", default: -1),
+            taskPortValid: boolVal("task_ok"),
+            pidForTaskKernelReturn: int32Val("pft_kr", default: -1),
+            pidForTaskMatches: boolVal("pft_ok"),
+            taskSuspendCount: int32Val("susp"),
+            residentKB: uint64Val("res_kb"),
+            virtualKB: uint64Val("virt_kb"),
+            threadCount: uint32Val("threads"),
+            runningThreads: uint32Val("running"),
+            stoppedThreads: uint32Val("stopped"),
+            remoteAllocKR: int32Val("alloc_kr", default: -1),
+            remoteRWRXKR: int32Val("rwrx_kr", default: -1),
+            remoteRWXRXKR: int32Val("rwxrx_kr", default: -1),
+            remoteRepatchKR: int32Val("repatch_kr", default: -1),
+            remoteCurProt: uint32Val("rem_cur"),
+            remoteMaxProt: uint32Val("rem_max"),
+            remoteWXVerified: boolVal("rem_wx"),
+            remoteRepatchVerified: boolVal("rem_repatch"),
+            remoteBytesVerified: boolVal("rem_bytes"),
+            vmTotalRegions: uint32Val("vm_reg"),
+            vmExecRegions: uint32Val("vm_exec"),
+            vmRWXRegions: uint32Val("vm_rwx"),
+            vmJITCapableRegions: uint32Val("vm_jit"),
+            vmJITCapableKB: uint64Val("vm_jit_kb"),
+            vmJSJITRegions: uint32Val("vm_js"),
+            postAlive: boolVal("post_alive"),
+            postTracedReadable: boolVal("post_traced_ok"),
+            postTraced: boolVal("post_traced"),
+            postCSReadable: boolVal("post_cs_ok"),
+            postCSFlags: uint32Val("post_cs"),
+            csIdentity: strVal("id"),
+            csTeamID: strVal("team"),
+            cdhash: strVal("cdhash")
+        )
+    }
+}
+
+public enum JITTargetLayerID: String, CaseIterable, Codable, Sendable {
+    case originAndEntitlements
+    case attachAndDetach
+    case kernelCSFlags
+    case taskAndThreads
+    case remoteVMWX
+    case liveJITMemory
+    case sustainedLiveness
+
+    public var displayName: String {
+        switch self {
+        case .originAndEntitlements:
+            return "Layer 1 · Install Origin & Entitlements"
+        case .attachAndDetach:
+            return "Layer 2 · Root Attach & Detach"
+        case .kernelCSFlags:
+            return "Layer 3 · Kernel SYS_csops & P_TRACED"
+        case .taskAndThreads:
+            return "Layer 4 · Mach Task Port & Threads"
+        case .remoteVMWX:
+            return "Layer 5 · Target vm_map W^X & Repatch"
+        case .liveJITMemory:
+            return "Layer 6 · Live Target JIT Memory"
+        case .sustainedLiveness:
+            return "Layer 7 · Sustained Target Liveness"
+        }
+    }
+}
+
+public struct JITTargetLayerResult: Equatable, Codable, Sendable {
+    public let id: JITTargetLayerID
+    public let title: String
+    public let passed: Bool
+    public let statusBadge: String
+    public let detail: String
+
+    public init(id: JITTargetLayerID,
+                title: String,
+                passed: Bool,
+                statusBadge: String,
+                detail: String) {
+        self.id = id
+        self.title = title
+        self.passed = passed
+        self.statusBadge = statusBadge
+        self.detail = detail
+    }
+}
+
 public struct JITTargetVerificationSnapshot: Equatable, Sendable {
+    public let appName: String
     public let bundleID: String
     public let pid: Int32
+    public let installOrigin: JITTargetInstallOrigin
+    public let verifyOnly: Bool
     public let binaryEntitlementVerdict: String
+    public let entitlementSummary: String
+    public let backendMethod: String
     public let helperElevatedUID: UInt32?
     public let attachSucceeded: Bool
     public let detachSucceeded: Bool
@@ -735,20 +1123,34 @@ public struct JITTargetVerificationSnapshot: Equatable, Sendable {
     public let postLibcCSFlags: UInt32?
     public let postTraced: Bool?
     public let processAlive: Bool
+    public let probe: JITTargetProbeLine?
+    public let requireDeepProbe: Bool
 
-    public init(bundleID: String,
+    public init(appName: String = "",
+                bundleID: String,
                 pid: Int32,
+                installOrigin: JITTargetInstallOrigin = .unknown,
+                verifyOnly: Bool = false,
                 binaryEntitlementVerdict: String,
+                entitlementSummary: String = "",
+                backendMethod: String = "inAppRootHelper",
                 helperElevatedUID: UInt32?,
                 attachSucceeded: Bool,
                 detachSucceeded: Bool,
                 postRawCSFlags: UInt32?,
                 postLibcCSFlags: UInt32?,
                 postTraced: Bool?,
-                processAlive: Bool) {
+                processAlive: Bool,
+                probe: JITTargetProbeLine? = nil,
+                requireDeepProbe: Bool = false) {
+        self.appName = appName
         self.bundleID = bundleID
         self.pid = pid
+        self.installOrigin = installOrigin
+        self.verifyOnly = verifyOnly
         self.binaryEntitlementVerdict = binaryEntitlementVerdict
+        self.entitlementSummary = entitlementSummary
+        self.backendMethod = backendMethod
         self.helperElevatedUID = helperElevatedUID
         self.attachSucceeded = attachSucceeded
         self.detachSucceeded = detachSucceeded
@@ -756,27 +1158,59 @@ public struct JITTargetVerificationSnapshot: Equatable, Sendable {
         self.postLibcCSFlags = postLibcCSFlags
         self.postTraced = postTraced
         self.processAlive = processAlive
+        self.probe = probe
+        self.requireDeepProbe = requireDeepProbe
     }
 }
 
-public struct JITTargetVerificationResult: Equatable, Sendable {
+public struct JITTargetVerificationResult: Equatable, Codable, Sendable {
+    public let appName: String
+    public let bundleID: String
+    public let pid: Int32
+    public let installOrigin: JITTargetInstallOrigin
     public let passed: Bool
     public let layersPassed: Int
     public let totalLayers: Int
+    public let layers: [JITTargetLayerResult]
+    public let hasActiveJITPages: Bool
+    public let activeJITRegionCount: UInt32
+    public let activeJITMemoryKB: UInt64
+    public let remoteWXProven: Bool
     public let summary: String
+    public let detailedReport: String
     public let failureReason: String?
     public let evidence: [String]
 
-    public init(passed: Bool,
+    public init(appName: String = "",
+                bundleID: String = "",
+                pid: Int32 = 0,
+                installOrigin: JITTargetInstallOrigin = .unknown,
+                passed: Bool,
                 layersPassed: Int,
                 totalLayers: Int,
+                layers: [JITTargetLayerResult] = [],
+                hasActiveJITPages: Bool = false,
+                activeJITRegionCount: UInt32 = 0,
+                activeJITMemoryKB: UInt64 = 0,
+                remoteWXProven: Bool = false,
                 summary: String,
+                detailedReport: String = "",
                 failureReason: String?,
                 evidence: [String]) {
+        self.appName = appName
+        self.bundleID = bundleID
+        self.pid = pid
+        self.installOrigin = installOrigin
         self.passed = passed
         self.layersPassed = layersPassed
         self.totalLayers = totalLayers
+        self.layers = layers
+        self.hasActiveJITPages = hasActiveJITPages
+        self.activeJITRegionCount = activeJITRegionCount
+        self.activeJITMemoryKB = activeJITMemoryKB
+        self.remoteWXProven = remoteWXProven
         self.summary = summary
+        self.detailedReport = detailedReport
         self.failureReason = failureReason
         self.evidence = evidence
     }
@@ -785,66 +1219,264 @@ public struct JITTargetVerificationResult: Equatable, Sendable {
 public enum JITTargetVerifier {
     public static func evaluate(_ s: JITTargetVerificationSnapshot) -> JITTargetVerificationResult {
         var evidence: [String] = []
-        var passedCount = 0
+        var layers: [JITTargetLayerResult] = []
         var firstFailure: String?
+        let label = s.appName.isEmpty ? s.bundleID : "\(s.appName) (\(s.bundleID))"
 
-        // Target Layer 1: Mach-O entitlements
-        let entAllows = (s.binaryEntitlementVerdict == "allows" || s.binaryEntitlementVerdict == "unknown")
-        if entAllows {
-            passedCount += 1
-        } else if firstFailure == nil {
-            firstFailure = "\(s.bundleID) Mach-O binary lacks get-task-allow / run-unsigned-code (AMFI verdict: \(s.binaryEntitlementVerdict))."
-        }
-        evidence.append("jit.target.layer1.entitlements=\(entAllows ? "PASS" : "FAIL")(\(s.binaryEntitlementVerdict))")
-
-        // Target Layer 2: Attach & clean detach
-        let attachDetachOK = s.attachSucceeded && s.detachSucceeded
-        if attachDetachOK {
-            passedCount += 1
-        } else if firstFailure == nil {
-            firstFailure = "ptrace attach/detach failed (attach=\(s.attachSucceeded), detach=\(s.detachSucceeded))."
-        }
-        evidence.append("jit.target.layer2.attachDetach=\(attachDetachOK ? "PASS" : "FAIL")(uid=\(s.helperElevatedUID.map(String.init) ?? "unknown"))")
-
-        // Target Layer 3: Kernel CS_DEBUGGED & safe csops
-        let effectiveFlags = s.postRawCSFlags ?? s.postLibcCSFlags
+        let probe = s.probe
+        let effectiveFlags = probe?.csRawFlags ?? s.postRawCSFlags ?? probe?.csLibcFlags ?? s.postLibcCSFlags
         let hasDebugged = effectiveFlags.map { ($0 & JITSupport.csDebuggedFlag) != 0 } ?? false
+
+        // Layer 1: Install Origin & Code Signing Entitlements
+        let entAllows = (s.binaryEntitlementVerdict == "allows" || s.binaryEntitlementVerdict == "unknown")
+        let idDesc = probe.flatMap { $0.csIdentity.isEmpty ? nil : "id=\($0.csIdentity)" }
+        let teamDesc = probe.flatMap { $0.csTeamID.isEmpty ? nil : "team=\($0.csTeamID)" }
+        let blobDesc = probe.map { "entBlob=\($0.entBlobReadable ? "\($0.entBlobLength)B" : "unreadable")" }
+        let originMeta = [idDesc, teamDesc, blobDesc, s.entitlementSummary.isEmpty ? nil : s.entitlementSummary]
+            .compactMap { $0 }
+            .joined(separator: ", ")
+        let l1Detail = "origin=\(s.installOrigin.rawValue), MachO=\(s.binaryEntitlementVerdict)\(originMeta.isEmpty ? "" : ", \(originMeta)")"
+        layers.append(JITTargetLayerResult(
+            id: .originAndEntitlements,
+            title: JITTargetLayerID.originAndEntitlements.displayName,
+            passed: entAllows,
+            statusBadge: entAllows ? "PASS" : "FAIL",
+            detail: l1Detail
+        ))
+        if !entAllows && firstFailure == nil {
+            firstFailure = "\(label) [\(s.installOrigin.shortTag)] lacks get-task-allow / run-unsigned-code (verdict: \(s.binaryEntitlementVerdict))."
+        }
+        evidence.append("jit.target.origin=\(s.installOrigin.rawValue)")
+        evidence.append("jit.target.layer1.entitlements=\(entAllows ? "PASS" : "FAIL")(\(l1Detail))")
+
+        // Layer 2: Attach & Clean Detach (or Live Verify-Only Inspection)
+        let attachDetachOK = s.verifyOnly ? true : (s.attachSucceeded && s.detachSucceeded)
+        let helperUIDStr = (probe?.verifierEUID ?? s.helperElevatedUID).map(String.init) ?? "unknown"
+        let l2Badge = s.verifyOnly ? "LIVE" : (attachDetachOK ? "PASS" : "FAIL")
+        let l2Detail = s.verifyOnly
+            ? "live verify-only inspection without re-attach (verifier euid=\(helperUIDStr))"
+            : "method=\(s.backendMethod), verifier euid=\(helperUIDStr), attach=\(s.attachSucceeded), detach=\(s.detachSucceeded)"
+        layers.append(JITTargetLayerResult(
+            id: .attachAndDetach,
+            title: JITTargetLayerID.attachAndDetach.displayName,
+            passed: attachDetachOK,
+            statusBadge: l2Badge,
+            detail: l2Detail
+        ))
+        if !attachDetachOK && firstFailure == nil {
+            firstFailure = "ptrace attach/detach failed for \(label) (attach=\(s.attachSucceeded), detach=\(s.detachSucceeded))."
+        }
+        evidence.append("jit.target.layer2.attachDetach=\(l2Badge)(\(l2Detail))")
+
+        // Layer 3: Kernel SYS_csops & P_TRACED
+        let rawFlags = probe?.csRawFlags ?? s.postRawCSFlags
+        let libcFlags = probe?.csLibcFlags ?? s.postLibcCSFlags
         let hasKill = effectiveFlags.map { ($0 & JITSupport.csKillFlag) != 0 } ?? false
         let hasHard = effectiveFlags.map { ($0 & JITSupport.csHardFlag) != 0 } ?? false
         let hasKilled = effectiveFlags.map { ($0 & 0x0100_0000) != 0 } ?? false
-        let csOK = hasDebugged && !hasKill && !hasHard && !hasKilled
-        if csOK {
-            passedCount += 1
-        } else if firstFailure == nil {
-            let hex = effectiveFlags.map { String(format: "0x%x", $0) } ?? "unreadable"
-            firstFailure = "Kernel did not confirm active CS_DEBUGGED without CS_KILL/CS_HARD on PID \(s.pid) (csops=\(hex))."
+        let tracedFlag = probe?.traced ?? s.postTraced
+        let notTraced = (tracedFlag ?? false) == false
+        let csOK = hasDebugged && !hasKill && !hasHard && !hasKilled && notTraced
+        let decodedRaw = rawFlags.map { JITCSFlagsDecoder.format($0) } ?? "unreadable"
+        let libcHex = libcFlags.map { String(format: "0x%x", $0) } ?? "none"
+        let userlandHookNote = (rawFlags != nil && libcFlags != nil && rawFlags != libcFlags)
+            ? ", userland libc=\(libcHex) [masked]"
+            : ", libc=\(libcHex)"
+        let l3Detail = "raw=\(decodedRaw)\(userlandHookNote), P_TRACED=\(tracedFlag.map { $0 ? "1" : "0" } ?? "unknown")"
+        layers.append(JITTargetLayerResult(
+            id: .kernelCSFlags,
+            title: JITTargetLayerID.kernelCSFlags.displayName,
+            passed: csOK,
+            statusBadge: csOK ? "PASS" : "FAIL",
+            detail: l3Detail
+        ))
+        if !csOK && firstFailure == nil {
+            if !hasDebugged {
+                firstFailure = "Kernel did not set CS_DEBUGGED=1 on PID \(s.pid) (raw=\(decodedRaw))."
+            } else if hasKill || hasHard || hasKilled {
+                firstFailure = "Target PID \(s.pid) still has CS_KILL/CS_HARD/CS_KILLED set (\(decodedRaw))."
+            } else {
+                firstFailure = "Target PID \(s.pid) remained P_TRACED=1 after detach."
+            }
         }
-        let rawHex = s.postRawCSFlags.map { String(format: "0x%x", $0) } ?? "none"
-        let libcHex = s.postLibcCSFlags.map { String(format: "0x%x", $0) } ?? "none"
-        evidence.append("jit.target.layer3.csops=\(csOK ? "PASS" : "FAIL")(raw=\(rawHex),libc=\(libcHex))")
+        evidence.append("jit.target.layer3.csops=\(csOK ? "PASS" : "FAIL")(\(l3Detail))")
 
-        // Target Layer 4: Target alive & untraced (P_TRACED == 0)
-        let notTraced = (s.postTraced ?? false) == false
-        let aliveAndDetached = s.processAlive && notTraced
-        if aliveAndDetached {
-            passedCount += 1
-        } else if firstFailure == nil {
-            firstFailure = !s.processAlive
-                ? "Target PID \(s.pid) exited right after JIT attach."
-                : "Target PID \(s.pid) remained P_TRACED=1 after detach."
+        // Layer 4: Mach Task Port & Running Threads
+        let taskOK: Bool
+        let l4Detail: String
+        let l4Badge: String
+        if let p = probe {
+            let ok = p.taskPortValid && p.pidForTaskMatches && p.taskSuspendCount == 0 && p.threadCount > 0 && p.stoppedThreads == 0
+            taskOK = ok
+            l4Badge = ok ? "PASS" : "FAIL"
+            let ramMB = String(format: "%.1f", Double(p.residentKB) / 1024.0)
+            l4Detail = "task_for_pid kr=\(p.taskForPIDKernelReturn), pid_match=\(p.pidForTaskMatches), suspend=\(p.taskSuspendCount), threads=\(p.threadCount) (active=\(p.runningThreads), stopped=\(p.stoppedThreads)), rss=\(ramMB)MB"
+            if !ok && firstFailure == nil {
+                if !p.taskPortValid {
+                    firstFailure = "task_for_pid(\(s.pid)) failed with kern_return=\(p.taskForPIDKernelReturn) — cannot inspect target vm_map."
+                } else if p.stoppedThreads > 0 || p.taskSuspendCount > 0 {
+                    firstFailure = "Target PID \(s.pid) has suspended/stopped threads (suspend=\(p.taskSuspendCount), stopped=\(p.stoppedThreads)/\(p.threadCount))."
+                } else {
+                    firstFailure = "Target PID \(s.pid) task port/thread check failed (\(l4Detail))."
+                }
+            }
+        } else {
+            taskOK = !s.requireDeepProbe
+            l4Badge = s.requireDeepProbe ? "FAIL" : "SKIP"
+            l4Detail = "TARGET_PROBE did not run (task_for_pid not executed)"
+            if s.requireDeepProbe && firstFailure == nil {
+                firstFailure = "Deep target probe (task_for_pid) did not run for PID \(s.pid)."
+            }
         }
-        evidence.append("jit.target.layer4.aliveUntraced=\(aliveAndDetached ? "PASS" : "FAIL")(alive=\(s.processAlive),traced=\(s.postTraced.map(String.init) ?? "unknown"))")
+        layers.append(JITTargetLayerResult(
+            id: .taskAndThreads,
+            title: JITTargetLayerID.taskAndThreads.displayName,
+            passed: taskOK,
+            statusBadge: l4Badge,
+            detail: l4Detail
+        ))
+        evidence.append("jit.target.layer4.taskThreads=\(l4Badge)(\(l4Detail))")
 
-        let allPassed = (passedCount == 4)
+        // Layer 5: Remote Target vm_map W^X JIT Capability Proof
+        let remoteWXOK: Bool
+        let l5Detail: String
+        let l5Badge: String
+        if let p = probe {
+            let ok = p.remoteWXVerified && p.remoteRepatchVerified && p.remoteBytesVerified
+            remoteWXOK = ok
+            l5Badge = ok ? "PASS" : "FAIL"
+            l5Detail = String(
+                format: "alloc=%d rw->rx=%d rwx->rx=%d repatch=%d cur=0x%x max=0x%x wx=%d repatch_ok=%d bytes_ok=%d",
+                p.remoteAllocKR,
+                p.remoteRWRXKR,
+                p.remoteRWXRXKR,
+                p.remoteRepatchKR,
+                p.remoteCurProt,
+                p.remoteMaxProt,
+                p.remoteWXVerified ? 1 : 0,
+                p.remoteRepatchVerified ? 1 : 0,
+                p.remoteBytesVerified ? 1 : 0
+            )
+            if !ok && firstFailure == nil {
+                firstFailure = "Target PID \(s.pid) vm_map rejected JIT W^X page transition despite CS_DEBUGGED (\(l5Detail))."
+            }
+        } else {
+            remoteWXOK = !s.requireDeepProbe
+            l5Badge = s.requireDeepProbe ? "FAIL" : "SKIP"
+            l5Detail = "Remote target vm_map W^X probe not run"
+            if s.requireDeepProbe && firstFailure == nil {
+                firstFailure = "Remote target vm_map W^X verification unavailable for PID \(s.pid)."
+            }
+        }
+        layers.append(JITTargetLayerResult(
+            id: .remoteVMWX,
+            title: JITTargetLayerID.remoteVMWX.displayName,
+            passed: remoteWXOK,
+            statusBadge: l5Badge,
+            detail: l5Detail
+        ))
+        evidence.append("jit.target.layer5.remoteVMWX=\(l5Badge)(\(l5Detail))")
+
+        // Layer 6: Live Target vm_map Dynamic JIT Pages Scan
+        let hasActiveJITPages = (probe?.vmJITCapableRegions ?? 0) > 0 || (probe?.vmRWXRegions ?? 0) > 0
+        let activeJITCount = probe?.vmJITCapableRegions ?? 0
+        let activeJITKB = probe?.vmJITCapableKB ?? 0
+        let l6OK: Bool
+        let l6Badge: String
+        let l6Detail: String
+        if let p = probe, p.taskPortValid {
+            l6OK = true
+            if hasActiveJITPages {
+                l6Badge = "ACTIVE"
+                l6Detail = "Found \(p.vmJITCapableRegions) active anonymous JIT region(s) (\(p.vmJITCapableKB) KB), rwx=\(p.vmRWXRegions), jsc=\(p.vmJSJITRegions), exec=\(p.vmExecRegions)/\(p.vmTotalRegions) vm_regions"
+            } else {
+                l6Badge = "READY"
+                l6Detail = "0 active dynamic JIT buffers mapped yet (app may JIT on demand), exec=\(p.vmExecRegions)/\(p.vmTotalRegions) vm_regions"
+            }
+        } else if let p = probe {
+            l6OK = false
+            l6Badge = "FAIL"
+            l6Detail = "Cannot scan vm_map (task_for_pid kr=\(p.taskForPIDKernelReturn))"
+        } else {
+            l6OK = !s.requireDeepProbe
+            l6Badge = s.requireDeepProbe ? "FAIL" : "SKIP"
+            l6Detail = "Live vm_map scan skipped"
+        }
+        layers.append(JITTargetLayerResult(
+            id: .liveJITMemory,
+            title: JITTargetLayerID.liveJITMemory.displayName,
+            passed: l6OK,
+            statusBadge: l6Badge,
+            detail: l6Detail
+        ))
+        evidence.append("jit.target.layer6.liveJIT=\(l6Badge)(\(l6Detail))")
+
+        // Layer 7: Sustained Post-Probe Liveness
+        let postAlive = probe?.postAlive ?? s.processAlive
+        let postNotTraced = (probe?.postTraced ?? s.postTraced ?? false) == false
+        let postHasDebugged: Bool = {
+            if let p = probe, p.postCSReadable {
+                return (p.postCSFlags & JITSupport.csDebuggedFlag) != 0 && (p.postCSFlags & 0x0100_0000) == 0
+            }
+            return hasDebugged && !hasKilled
+        }()
+        let sustainedOK = postAlive && postNotTraced && postHasDebugged
+        let postCSHex = probe.map { $0.postCSReadable ? String(format: "0x%x", $0.postCSFlags) : "none" } ?? "none"
+        let l7Detail = "post_alive=\(postAlive), post_traced=\((probe?.postTraced ?? s.postTraced).map { $0 ? "1" : "0" } ?? "unknown"), post_csops=\(postCSHex)"
+        layers.append(JITTargetLayerResult(
+            id: .sustainedLiveness,
+            title: JITTargetLayerID.sustainedLiveness.displayName,
+            passed: sustainedOK,
+            statusBadge: sustainedOK ? "PASS" : "FAIL",
+            detail: l7Detail
+        ))
+        if !sustainedOK && firstFailure == nil {
+            firstFailure = !postAlive
+                ? "Target PID \(s.pid) exited or was killed by AMFI after JIT enable."
+                : "Target PID \(s.pid) lost CS_DEBUGGED or stayed P_TRACED=1 after probe."
+        }
+        evidence.append("jit.target.layer7.liveness=\(sustainedOK ? "PASS" : "FAIL")(\(l7Detail))")
+
+        if let p = probe, !p.cdhash.isEmpty {
+            evidence.append("jit.target.cdhash=\(p.cdhash)")
+        }
+
+        let passedCount = layers.filter { $0.passed }.count
+        let totalCount = layers.count
+        let allPassed = (passedCount == totalCount)
+        let remoteProven = (probe?.remoteWXVerified == true && probe?.remoteRepatchVerified == true)
+
+        let livePagesClause: String
+        if hasActiveJITPages {
+            livePagesClause = "\(activeJITCount) active JIT region(s) (\(activeJITKB) KB)"
+        } else if remoteProven {
+            livePagesClause = "remote vm_map W^X OK (0 active JIT pages yet)"
+        } else {
+            livePagesClause = "raw=\(rawFlags.map { String(format: "0x%x", $0) } ?? "none")"
+        }
+
         let summary = allPassed
-            ? "Verified \(s.bundleID) (PID \(s.pid)): 4/4 target checks passed (CS_DEBUGGED=1, P_TRACED=0, raw=\(rawHex))."
-            : "Target JIT check failed (\(passedCount)/4 checks passed) for \(s.bundleID) (PID \(s.pid)): \(firstFailure ?? "unknown")"
+            ? "Verified \(label) [\(s.installOrigin.shortTag)] PID \(s.pid): \(passedCount)/\(totalCount) checks passed (\(livePagesClause), P_TRACED=0)."
+            : "Target JIT check failed (\(passedCount)/\(totalCount) checks passed) for \(label) [\(s.installOrigin.shortTag)] PID \(s.pid): \(firstFailure ?? "unknown")"
+
+        let detailLines = layers.map { "[\($0.statusBadge)] \($0.title): \($0.detail)" }
+        let detailedReport = ([summary, s.installOrigin.securityNote] + detailLines).joined(separator: "\n")
 
         return JITTargetVerificationResult(
+            appName: s.appName,
+            bundleID: s.bundleID,
+            pid: s.pid,
+            installOrigin: s.installOrigin,
             passed: allPassed,
             layersPassed: passedCount,
-            totalLayers: 4,
+            totalLayers: totalCount,
+            layers: layers,
+            hasActiveJITPages: hasActiveJITPages,
+            activeJITRegionCount: activeJITCount,
+            activeJITMemoryKB: activeJITKB,
+            remoteWXProven: remoteProven,
             summary: summary,
+            detailedReport: detailedReport,
             failureReason: firstFailure,
             evidence: evidence
         )

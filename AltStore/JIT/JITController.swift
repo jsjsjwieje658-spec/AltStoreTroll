@@ -141,24 +141,28 @@ final class JITController {
                                                    txmMode: false)
         switch result {
         case .success(let outcome):
+            let tv = outcome.targetVerification
             JITAttachReportStore.shared.recordSuccess(
-                summary: "JIT enabled for AltStore via \(outcome.via)",
-                evidence: outcome.evidence
+                summary: tv?.summary ?? "JIT enabled for AltStore via \(outcome.via)",
+                evidence: outcome.evidence,
+                verification: tv
             )
             OperationJournalRecorder.shared.note(
                 "enableJIT",
-                "self-jit via \(outcome.via) flags=\(outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?")"
+                "self-jit via \(outcome.via) flags=\(outcome.flagsAfter.map { JITCSFlagsDecoder.format($0) } ?? "?")"
             )
             ServerActivityLog.shared.append(
                 category: "jit",
                 message: "JIT verified for AltStore (pid \(outcome.pid)) via \(outcome.via)"
                     + (outcome.endpoint.map { " [\($0)]" } ?? "")
+                    + (tv.map { " (\($0.layersPassed)/\($0.totalLayers) checks)" } ?? "")
             )
             if recordDiagnosis {
                 let extra = outcome.evidence
                     .sorted(by: { $0.key < $1.key })
                     .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
-                let detail = "JIT enabled & kernel-verified on AltStore (pid \(outcome.pid)) via \(outcome.via)."
+                let detail = tv?.detailedReport
+                    ?? "JIT enabled & kernel-verified on AltStore (pid \(outcome.pid)) via \(outcome.via)."
                 DiagnosisRecorder.shared.recordActionSuccess(
                     operation: "enableJIT",
                     title: "Enabled JIT for AltStore",

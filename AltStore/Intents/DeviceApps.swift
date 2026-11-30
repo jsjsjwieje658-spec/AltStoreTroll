@@ -29,6 +29,9 @@ struct DeviceApp
     var bundleIdentifier: String
     var name: String
     var version: String?
+    var bundleURL: URL? = nil
+    var executableName: String? = nil
+    var installOrigin: JITTargetInstallOrigin = .unknown
 }
 
 enum DeviceApps
@@ -55,9 +58,19 @@ enum DeviceApps
             if let type = proxy.applicationType, type != "User" { continue }
             guard seen.insert(bundleIdentifier).inserted else { continue }
 
+            let bundleURL = proxy.bundleURL
+            let origin: JITTargetInstallOrigin = bundleURL.map { JITTargetAudit.classifyOrigin(forBundleURL: $0) } ?? .unknown
+            var execName = proxy.bundleExecutable
+            if (execName == nil || execName?.isEmpty == true), let bundleURL {
+                execName = JITSupport.executableName(inBundleAt: bundleURL)
+            }
+
             apps.append(DeviceApp(bundleIdentifier: bundleIdentifier,
                                   name: proxy.localizedName ?? bundleIdentifier,
-                                  version: proxy.shortVersionString))
+                                  version: proxy.shortVersionString,
+                                  bundleURL: bundleURL,
+                                  executableName: execName,
+                                  installOrigin: origin))
         }
 
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

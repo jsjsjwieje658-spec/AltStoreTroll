@@ -53,8 +53,13 @@ enum TrollStoreJIT {
         var beforeRawFlags: UInt32?
         var afterRawFlags: UInt32?
         var postTraced: Bool?
+        var targetProbeLine: String? = nil
         var output: String
         var summary: String
+
+        var parsedTargetProbe: JITTargetProbeLine? {
+            self.targetProbeLine.flatMap { JITTargetProbeLine.parse($0) }
+        }
 
         var evidence: [String: String] {
             var dict: [String: String] = [
@@ -142,6 +147,8 @@ enum TrollStoreJIT {
     static func enableJIT(bundleIdentifier: String,
                           targetPID: Int32? = nil,
                           executableName: String? = nil) -> Result {
+        let nonce1 = UInt16.random(in: 1000...30000)
+        let nonce2 = UInt16.random(in: 1000...30000)
         guard let selfExecutable = Bundle.main.executablePath else {
             return Result(succeeded: false,
                           source: .none,
@@ -174,7 +181,10 @@ enum TrollStoreJIT {
                                                       bundleIdentifier: bundleIdentifier,
                                                       targetPID: targetPID,
                                                       executableName: executableName,
-                                                      allowNonRoot: false)
+                                                      allowNonRoot: false,
+                                                      verifyOnly: false,
+                                                      nonce1: nonce1,
+                                                      nonce2: nonce2)
             let rootAttempt = self.spawnHelper(at: selfExecutable,
                                                arguments: helperArgs,
                                                source: .inAppRootHelper,
@@ -193,7 +203,10 @@ enum TrollStoreJIT {
                                                       bundleIdentifier: bundleIdentifier,
                                                       targetPID: targetPID,
                                                       executableName: executableName,
-                                                      allowNonRoot: true)
+                                                      allowNonRoot: true,
+                                                      verifyOnly: false,
+                                                      nonce1: nonce1,
+                                                      nonce2: nonce2)
             let directSpawn = self.spawnHelper(at: selfExecutable,
                                                arguments: directArgs,
                                                source: .inAppDirectPtrace,
@@ -239,6 +252,7 @@ enum TrollStoreJIT {
                           beforeRawFlags: lastResult.beforeRawFlags,
                           afterRawFlags: lastResult.afterRawFlags,
                           postTraced: lastResult.postTraced,
+                          targetProbeLine: lastResult.targetProbeLine,
                           output: lastResult.output,
                           summary: failures.isEmpty ? lastResult.summary : failures.joined(separator: "; "))
         }
@@ -260,11 +274,61 @@ enum TrollStoreJIT {
                       summary: "Self-contained JIT entitlements unavailable (persona-mgmt=false, no-sandbox=false).")
     }
 
+    /// Runs non-invasive deep target verification (`task_for_pid` + remote `vm_map` W^X + live JIT memory scan + CS_FLAGS)
+    /// without calling `PT_ATTACHEXC` (so running target apps are inspected without pausing).
+    static func verifyTargetOnly(bundleIdentifier: String,
+                                 targetPID: Int32,
+                                 executableName: String? = nil) -> JITTargetProbeLine? {
+        let nonce1 = UInt16.random(in: 1000...30000)
+        let nonce2 = UInt16.random(in: 1000...30000)
+        if self.canUseInAppRootHelper, let selfExecutable = Bundle.main.executablePath {
+            let args = self.makeHelperArguments(executablePath: selfExecutable,
+                                                bundleIdentifier: bundleIdentifier,
+                                                targetPID: targetPID,
+                                                executableName: executableName,
+                                                allowNonRoot: false,
+                                                verifyOnly: true,
+                                                nonce1: nonce1,
+                                                nonce2: nonce2)
+            let res = self.spawnHelper(at: selfExecutable,
+                                       arguments: args,
+                                       source: .inAppRootHelper,
+                                       useRootPersona: true,
+                                       successDescription: "live target verification completed")
+            if let probe = res.parsedTargetProbe {
+                return probe
+            }
+        }
+        return self.inspectTargetInProcess(pid: targetPID, nonce1: nonce1, nonce2: nonce2)
+    }
+
+    static func inspectTargetInProcess(pid: Int32,
+                                       nonce1: UInt16 = UInt16.random(in: 1000...30000),
+                                       nonce2: UInt16 = UInt16.random(in: 1000...30000)) -> JITTargetProbeLine? {
+        guard pid > 0 else { return nil }
+        var result = ALTJITTargetInspectResult()
+        var identity = [CChar](repeating: 0, count: 128)
+        var teamID = [CChar](repeating: 0, count: 64)
+        var cdhash = [CChar](repeating: 0, count: 48)
+        let rc = ALTJITProbeInspectTargetPID(pid, nonce1, nonce2, &result,
+                                             &identity, identity.count,
+                                             &teamID, teamID.count,
+                                             &cdhash, cdhash.count)
+        guard rc == 0 else { return nil }
+        var line = [CChar](repeating: 0, count: 2048)
+        let fmtRC = ALTJITProbeFormatTargetReportLine(&result, &identity, &teamID, &cdhash, &line, line.count)
+        guard fmtRC == 0 else { return nil }
+        return JITTargetProbeLine.parse(String(cString: line))
+    }
+
     private static func makeHelperArguments(executablePath: String,
                                             bundleIdentifier: String,
                                             targetPID: Int32?,
                                             executableName: String?,
-                                            allowNonRoot: Bool) -> [String] {
+                                            allowNonRoot: Bool,
+                                            verifyOnly: Bool = false,
+                                            nonce1: UInt16 = 1234,
+                                            nonce2: UInt16 = 5678) -> [String] {
         var helperArgs = [
             URL(fileURLWithPath: executablePath).lastPathComponent,
             JITSupport.inAppRootJITArgument
@@ -272,6 +336,10 @@ enum TrollStoreJIT {
         if allowNonRoot {
             helperArgs.append("--allow-nonroot")
         }
+        if verifyOnly {
+            helperArgs.append(JITSupport.inAppVerifyTargetArgument)
+        }
+        helperArgs.append(contentsOf: ["--nonce1", String(nonce1), "--nonce2", String(nonce2)])
         if !bundleIdentifier.isEmpty {
             helperArgs.append(contentsOf: ["--bundle-id", bundleIdentifier])
         }
@@ -293,6 +361,9 @@ enum TrollStoreJIT {
         var bundleIdentifier: String?
         var executableName: String?
         var allowNonRoot = false
+        var verifyOnly = false
+        var nonce1: UInt16 = 1357
+        var nonce2: UInt16 = 2468
 
         var idx = 1
         while idx < arguments.count {
@@ -308,8 +379,17 @@ enum TrollStoreJIT {
                 let value = arguments[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
                 if !value.isEmpty { executableName = value }
                 idx += 2
+            } else if arg == "--nonce1", idx + 1 < arguments.count {
+                if let parsed = UInt16(arguments[idx + 1]) { nonce1 = parsed }
+                idx += 2
+            } else if arg == "--nonce2", idx + 1 < arguments.count {
+                if let parsed = UInt16(arguments[idx + 1]) { nonce2 = parsed }
+                idx += 2
             } else if arg == "--allow-nonroot" {
                 allowNonRoot = true
+                idx += 1
+            } else if arg == JITSupport.inAppVerifyTargetArgument {
+                verifyOnly = true
                 idx += 1
             } else {
                 idx += 1
@@ -320,7 +400,7 @@ enum TrollStoreJIT {
         let selfEUID = geteuid()
         let selfPID = getpid()
 
-        fputs("altstore-jit-helper: uid=\(selfUID) euid=\(selfEUID) requestedPID=\(requestedPID ?? -1) bundle=\(bundleIdentifier ?? "-") exe=\(executableName ?? "-") allowNonRoot=\(allowNonRoot)\n", stderr)
+        fputs("altstore-jit-helper: uid=\(selfUID) euid=\(selfEUID) requestedPID=\(requestedPID ?? -1) bundle=\(bundleIdentifier ?? "-") exe=\(executableName ?? "-") allowNonRoot=\(allowNonRoot) verifyOnly=\(verifyOnly)\n", stderr)
 
         if !allowNonRoot && selfEUID != 0 {
             fputs("altstore-jit-helper: root elevation (persona 99, euid 0) did not take effect (euid=\(selfEUID))\n", stderr)
@@ -339,6 +419,13 @@ enum TrollStoreJIT {
             return 3 // ESRCH
         }
 
+        if verifyOnly {
+            let pid = targetPIDs[0]
+            _ = ALTJITProbeEmitTargetReportLine(pid, nonce1, nonce2)
+            fflush(stderr)
+            return 0
+        }
+
         var lastErrno: Int32 = EPERM
         for pid in targetPIDs {
             let attachOutcome = self.attachDetachAndVerify(pid: pid)
@@ -348,6 +435,7 @@ enum TrollStoreJIT {
             fputs("JIT_ATTACH|uid=\(selfUID)|euid=\(selfEUID)|pid=\(pid)|attach=\(attachOutcome.attachErrno)|detach=\(attachOutcome.detachErrno)|before=\(beforeStr)|after=\(afterStr)|traced=\(tracedInt)|ok=\(attachOutcome.succeeded ? 1 : 0)\n", stderr)
 
             if attachOutcome.succeeded {
+                _ = ALTJITProbeEmitTargetReportLine(pid, nonce1, nonce2)
                 fflush(stderr)
                 return 0
             }
@@ -910,6 +998,7 @@ enum TrollStoreJIT {
                           beforeRawFlags: parsed.beforeFlags,
                           afterRawFlags: parsed.afterFlags,
                           postTraced: parsed.traced,
+                          targetProbeLine: parsed.targetProbeLine,
                           output: output,
                           summary: "waitpid errno \(err)")
         }
@@ -929,6 +1018,7 @@ enum TrollStoreJIT {
                           beforeRawFlags: parsed.beforeFlags,
                           afterRawFlags: parsed.afterFlags,
                           postTraced: parsed.traced,
+                          targetProbeLine: parsed.targetProbeLine,
                           output: output,
                           summary: "killed by signal \(signal)")
         }
@@ -950,6 +1040,7 @@ enum TrollStoreJIT {
                           beforeRawFlags: parsed.beforeFlags,
                           afterRawFlags: parsed.afterFlags,
                           postTraced: parsed.traced,
+                          targetProbeLine: parsed.targetProbeLine,
                           output: output,
                           summary: successDescription)
         }
@@ -968,6 +1059,7 @@ enum TrollStoreJIT {
                       beforeRawFlags: parsed.beforeFlags,
                       afterRawFlags: parsed.afterFlags,
                       postTraced: parsed.traced,
+                      targetProbeLine: parsed.targetProbeLine,
                       output: output,
                       summary: "exit \(exitCode)\(extra)")
     }
@@ -980,12 +1072,17 @@ enum TrollStoreJIT {
         var beforeFlags: UInt32?
         var afterFlags: UInt32?
         var traced: Bool?
+        var targetProbeLine: String?
     }
 
     private static func parseAttachLine(from output: String) -> ParsedAttachTelemetry {
         var res = ParsedAttachTelemetry()
         for line in output.split(separator: "\n") {
-            let s = String(line)
+            let s = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("TARGET_PROBE|") {
+                res.targetProbeLine = s
+                continue
+            }
             guard s.hasPrefix("JIT_ATTACH|") else { continue }
             var kv: [String: String] = [:]
             for part in s.split(separator: "|").dropFirst() {
@@ -1013,7 +1110,7 @@ enum TrollStoreJIT {
 
     private static func readOutput(at url: URL) -> String {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return "" }
-        return String(decoding: data.suffix(2048), as: UTF8.self)
+        return String(decoding: data.suffix(8192), as: UTF8.self)
             .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

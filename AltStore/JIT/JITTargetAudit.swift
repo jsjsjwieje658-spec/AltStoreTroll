@@ -48,6 +48,8 @@ enum JITTargetAudit {
         var pid: Int32
         var executablePath: String?
         var bundleIdentifier: String?
+        var bundleURL: URL?
+        var installOrigin: JITTargetInstallOrigin
         /// Keys present in the target's embedded entitlements, sorted.
         var entitlements: [String] = []
 
@@ -56,20 +58,33 @@ enum JITTargetAudit {
         var hasRunUnsignedCode: Bool
         var hasPlatformApplication: Bool
         var hasDebuggerEntitlement: Bool
+        var hasNoSandbox: Bool
+        var hasDynamicCodesigning: Bool
+        var hasAllowJIT: Bool
+        var hasProvisioningProfile: Bool
 
         init(pid: Int32,
              executablePath: String? = nil,
              bundleIdentifier: String? = nil,
-             entitlements: [String] = []) {
+             bundleURL: URL? = nil,
+             installOrigin: JITTargetInstallOrigin = .unknown,
+             entitlements: [String] = [],
+             hasProvisioningProfile: Bool = false) {
             self.pid = pid
             self.executablePath = executablePath
             self.bundleIdentifier = bundleIdentifier
+            self.bundleURL = bundleURL
+            self.installOrigin = installOrigin
             self.entitlements = entitlements
             self.hasGetTaskAllow = entitlements.contains("get-task-allow")
             self.hasRunInvalidAllow = entitlements.contains("run-invalid-allow")
             self.hasRunUnsignedCode = entitlements.contains("run-unsigned-code")
             self.hasPlatformApplication = entitlements.contains("platform-application")
             self.hasDebuggerEntitlement = entitlements.contains("com.apple.private.cs.debugger")
+            self.hasNoSandbox = entitlements.contains("com.apple.private.security.no-sandbox")
+            self.hasDynamicCodesigning = entitlements.contains("dynamic-codesigning")
+            self.hasAllowJIT = entitlements.contains("com.apple.security.cs.allow-jit")
+            self.hasProvisioningProfile = hasProvisioningProfile
         }
 
         /// The three keys AMFI looks for, as one word, for the diagnosis report.
@@ -80,11 +95,29 @@ enum JITTargetAudit {
             return "refuses"
         }
 
+        var capabilitySummary: String {
+            var flags: [String] = []
+            if self.hasGetTaskAllow { flags.append("get-task-allow") }
+            if self.hasRunInvalidAllow { flags.append("run-invalid-allow") }
+            if self.hasRunUnsignedCode { flags.append("run-unsigned-code") }
+            if self.hasDynamicCodesigning { flags.append("dynamic-codesigning") }
+            if self.hasAllowJIT { flags.append("allow-jit") }
+            if self.hasPlatformApplication { flags.append("platform-app") }
+            if self.hasNoSandbox { flags.append("no-sandbox") }
+            if flags.isEmpty {
+                return self.entitlements.isEmpty ? "entitlements=unreadable" : "entitlements=\(self.entitlements.count)(no-jit-keys)"
+            }
+            return flags.joined(separator: ",")
+        }
+
         var evidence: [String: String] {
             var evidence: [String: String] = [
                 "jit.target.pid": String(self.pid),
+                "jit.target.origin": self.installOrigin.rawValue,
                 "jit.target.executable": self.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "unknown",
                 "jit.target.entitlements": self.entitlements.isEmpty ? "unreadable" : String(self.entitlements.count),
+                "jit.target.capabilities": self.capabilitySummary,
+                "jit.target.provisioningProfile": String(self.hasProvisioningProfile),
                 "jit.target.getTaskAllow": String(self.hasGetTaskAllow),
                 "jit.target.runInvalidAllow": String(self.hasRunInvalidAllow),
                 "jit.target.runUnsignedCode": String(self.hasRunUnsignedCode),
@@ -113,14 +146,11 @@ enum JITTargetAudit {
             }
 
             if self.amfiVerdict == "allows" {
-                return "The app is signed with the entitlement JIT needs, so iOS should have marked it "
-                    + "debugged. If it did not, the refusal is on the system side — see the self-test."
+                return "[\(self.installOrigin.rawValue)] Signed with \(self.capabilitySummary); AMFI permits debuggable state."
             }
 
-            return "The app's signature has none of get-task-allow, run-invalid-allow or run-unsigned-code. "
-                + "iOS only marks a process debuggable when the *process itself* carries one of them, so no "
-                + "attach from any app can turn JIT on for this build of it. Install it through TrollStore "
-                + "with those entitlements (or use the JIT-less mode of the app)."
+            return "[\(self.installOrigin.rawValue)] Signature has none of get-task-allow, run-invalid-allow or run-unsigned-code. "
+                + "iOS only marks a process debuggable when the target carries one of them."
         }
     }
 
@@ -134,12 +164,18 @@ enum JITTargetAudit {
         let path = self.executablePath(for: pid)
         var entitlements: [String] = []
         var bundleIdentifier: String?
+        var bundleURL: URL?
+        var hasProvision = false
 
         if let path {
             let url = URL(fileURLWithPath: path)
+            bundleURL = self.appBundleURL(forExecutableURL: url)
+            if let bundleURL {
+                hasProvision = FileManager.default.fileExists(
+                    atPath: bundleURL.appendingPathComponent("embedded.mobileprovision").path
+                )
+            }
 
-            // `entitlements(inExecutableAt:)` throws and returns `Data?`, so both levels are unwrapped
-            // before parsing: an app with no signature block is "no entitlements", not an error.
             var payload: Data?
             do
             {
@@ -160,10 +196,70 @@ enum JITTargetAudit {
             bundleIdentifier = JITSupport.bundleIdentifier(forExecutableURL: url)
         }
 
+        let origin = self.classifyOrigin(
+            executablePath: path,
+            bundleURL: bundleURL,
+            hasProvisioningProfile: hasProvision,
+            entitlements: entitlements
+        )
+
         return Report(pid: pid,
                       executablePath: path,
                       bundleIdentifier: bundleIdentifier,
-                      entitlements: entitlements)
+                      bundleURL: bundleURL,
+                      installOrigin: origin,
+                      entitlements: entitlements,
+                      hasProvisioningProfile: hasProvision)
+    }
+
+    static func classifyOrigin(executablePath: String?,
+                               bundleURL: URL?,
+                               hasProvisioningProfile: Bool,
+                               entitlements: [String]) -> JITTargetInstallOrigin {
+        if let bundleURL, TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL) {
+            return .trollStore
+        }
+        if hasProvisioningProfile {
+            return .altStoreOrDevSigned
+        }
+        if let executablePath {
+            if executablePath.hasPrefix("/Applications/") ||
+               executablePath.hasPrefix("/System/Library/") ||
+               executablePath.hasPrefix("/usr/") {
+                return .systemOrAppStore
+            }
+        }
+        if entitlements.contains("platform-application") || entitlements.contains("com.apple.private.security.no-sandbox") {
+            return .trollStore
+        }
+        return .unknown
+    }
+
+    static func classifyOrigin(forBundleURL bundleURL: URL) -> JITTargetInstallOrigin {
+        if TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL) {
+            return .trollStore
+        }
+        let provPath = bundleURL.appendingPathComponent("embedded.mobileprovision").path
+        if FileManager.default.fileExists(atPath: provPath) {
+            return .altStoreOrDevSigned
+        }
+        if bundleURL.path.hasPrefix("/Applications/") || bundleURL.path.hasPrefix("/System/Library/") {
+            return .systemOrAppStore
+        }
+        return .unknown
+    }
+
+    private static func appBundleURL(forExecutableURL url: URL) -> URL? {
+        var current = url.deletingLastPathComponent()
+        while current.path != "/" {
+            if current.pathExtension == "app" {
+                return current
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            current = parent
+        }
+        return nil
     }
 
     static func executablePath(for pid: Int32) -> String? {

@@ -236,7 +236,18 @@ enum ForkBuildStamp {
     ///      repatching inside an isolated two-pipe probe child (`ALTSTORE_JIT_PROBE_CHILD=1`).
     ///   3. Removes all Dopamine `"Allow JIT in Apps"` / `systemhook` user warnings, toasts, and
     ///      `.warning` severity downgrades across JIT UI, embedded server, and diagnostics.
-    static let identifier = "2026-11-29-self-contained-verified-jit"
+    /// `deep-target-jit-verify`: Build 100:
+    ///   1. Cross-process 7-layer target JIT verification (`ALTJITProbeInspectTargetPID` + `JITTargetVerifier`):
+    ///      - Install-origin classification (`TrollStore` `_TrollStore` marker vs `AltStore / Dev-Signed` provisioning profile vs `System`).
+    ///      - Kernel `SYS_csops` + `CS_OPS_ENTITLEMENTS_BLOB`/`IDENTITY`/`TEAMID`/`CDHASH` + full flag decoding (`JITCSFlagsDecoder`).
+    ///      - `task_for_pid` + `pid_for_task` + `MACH_TASK_BASIC_INFO` + `task_threads` (`TH_STATE_STOPPED == 0`).
+    ///      - Remote target `vm_map` JIT W^X proof (`vm_allocate` + `RW->RX`/`RWX->RX` + `vm_region_64` + `vm_read_overwrite` + live repatch).
+    ///      - Live target `vm_map` active JIT memory scan (`vm_rwx_regions`, `vm_jit_capable_regions`, `vm_js_jit_regions`, KB).
+    ///      - Sustained 120ms post-probe liveness (`post_alive && !post_traced && CS_DEBUGGED`).
+    ///   2. `--verify-target` UID-0 live inspect mode + full TrollStore & AltStore app discovery in
+    ///      Settings → Enable JIT (`JITViewController` + `DeviceApps`), plus rich per-layer logging under
+    ///      `stage: .jit` in Server Alt, Operation Journal, and Diagnosis Reports.
+    static let identifier = "2026-11-30-deep-target-jit-verify"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

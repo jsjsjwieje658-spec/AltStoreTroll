@@ -35,6 +35,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef __APPLE__
@@ -72,18 +73,32 @@
 #  define SYS_csops 169
 #endif
 
-#define ALT_CS_OPS_STATUS            0u
-#define ALT_CS_OPS_ENTITLEMENTS_BLOB 7u
+#define ALT_CS_OPS_STATUS             0u
+#define ALT_CS_OPS_CDHASH             5u
+#define ALT_CS_OPS_ENTITLEMENTS_BLOB  7u
+#define ALT_CS_OPS_IDENTITY           11u
+#define ALT_CS_OPS_TEAMID             14u
 
-#define ALT_CS_VALID           0x00000001u
-#define ALT_CS_GET_TASK_ALLOW  0x00000004u
-#define ALT_CS_HARD            0x00000100u
-#define ALT_CS_KILL            0x00000200u
-#define ALT_CS_KILLED          0x01000000u
-#define ALT_CS_PLATFORM_BINARY 0x04000000u
-#define ALT_CS_DEBUGGED        0x10000000u
+#define ALT_CS_VALID                  0x00000001u
+#define ALT_CS_ADHOC                  0x00000002u
+#define ALT_CS_GET_TASK_ALLOW         0x00000004u
+#define ALT_CS_HARD                   0x00000100u
+#define ALT_CS_KILL                   0x00000200u
+#define ALT_CS_ENFORCEMENT            0x00001000u
+#define ALT_CS_REQUIRE_LV             0x00002000u
+#define ALT_CS_ENTITLEMENTS_VALIDATED 0x00004000u
+#define ALT_CS_KILLED                 0x01000000u
+#define ALT_CS_PLATFORM_BINARY        0x04000000u
+#define ALT_CS_DEBUGGED               0x10000000u
+#define ALT_CS_SIGNED                 0x20000000u
 
-#define ALT_P_TRACED           0x00000800
+#define ALT_P_TRACED                  0x00000800
+
+static inline void alt_encode_target_probe_pair(uint16_t imm16, uint32_t out_insns[2]) __attribute__((unused));
+static inline void alt_encode_target_probe_pair(uint16_t imm16, uint32_t out_insns[2]) {
+    out_insns[0] = 0x52800000u | (((uint32_t)imm16) << 5);
+    out_insns[1] = 0xD65F03C0u;
+}
 
 // ===========================================================================
 // ARM64 code generation (runtime nonces)
@@ -840,3 +855,592 @@ int32_t ALTJITProbeVerifySelfNonFatal(uint16_t nonce1,
     pthread_mutex_unlock(&s_verify_mutex);
     return -1;
 }
+
+// ===========================================================================
+// Cross-process target PID multi-layer JIT verification
+// ===========================================================================
+
+static void alt_sanitize_field(const char *src, char *dst, size_t dst_len) {
+    if (!dst || dst_len == 0) {
+        return;
+    }
+    if (!src || src[0] == '\0') {
+        snprintf(dst, dst_len, "-");
+        return;
+    }
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 1 < dst_len; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '|' || c == '\n' || c == '\r' || c == '=') {
+            dst[j++] = '_';
+        } else if (c >= 0x20 && c < 0x7F) {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+    if (j == 0) {
+        snprintf(dst, dst_len, "-");
+    }
+}
+
+#ifdef __APPLE__
+static void alt_read_cs_utf8_blob(pid_t pid, uint32_t op, char *outBuf, size_t outBufLen) {
+    if (!outBuf || outBufLen == 0) {
+        return;
+    }
+    outBuf[0] = '\0';
+    struct {
+        uint32_t magic;
+        uint32_t length;
+        char payload[256];
+    } blob;
+    memset(&blob, 0, sizeof(blob));
+    if (alt_csops_raw(pid, op, &blob, sizeof(blob)) == 0) {
+        uint32_t total = ntohl(blob.length);
+        if (total > 8u) {
+            size_t copyLen = (size_t)(total - 8u);
+            if (copyLen >= sizeof(blob.payload)) {
+                copyLen = sizeof(blob.payload) - 1u;
+            }
+            if (copyLen >= outBufLen) {
+                copyLen = outBufLen - 1u;
+            }
+            memcpy(outBuf, blob.payload, copyLen);
+            outBuf[copyLen] = '\0';
+        }
+    }
+}
+
+static void alt_read_cs_cdhash_hex(pid_t pid, char *outHex, size_t outHexLen) {
+    if (!outHex || outHexLen == 0) {
+        return;
+    }
+    outHex[0] = '\0';
+    uint8_t cdhash[20];
+    memset(cdhash, 0, sizeof(cdhash));
+    if (alt_csops_raw(pid, ALT_CS_OPS_CDHASH, cdhash, sizeof(cdhash)) == 0) {
+        size_t pos = 0;
+        for (size_t i = 0; i < sizeof(cdhash) && pos + 2 < outHexLen; ++i) {
+            snprintf(outHex + pos, outHexLen - pos, "%02x", cdhash[i]);
+            pos += 2;
+        }
+        outHex[pos] = '\0';
+    }
+}
+#endif
+
+static void alt_decode_cs_flags_fields(uint32_t flags, ALTJITTargetInspectResult *res) {
+    res->cs_debugged = (flags & ALT_CS_DEBUGGED) != 0;
+    res->cs_valid = (flags & ALT_CS_VALID) != 0;
+    res->cs_adhoc = (flags & ALT_CS_ADHOC) != 0;
+    res->cs_get_task_allow = (flags & ALT_CS_GET_TASK_ALLOW) != 0;
+    res->cs_hard = (flags & ALT_CS_HARD) != 0;
+    res->cs_kill = (flags & ALT_CS_KILL) != 0;
+    res->cs_killed = (flags & ALT_CS_KILLED) != 0;
+    res->cs_enforcement = (flags & ALT_CS_ENFORCEMENT) != 0;
+    res->cs_require_lv = (flags & ALT_CS_REQUIRE_LV) != 0;
+    res->cs_entitlements_validated = (flags & ALT_CS_ENTITLEMENTS_VALIDATED) != 0;
+    res->cs_platform_binary = (flags & ALT_CS_PLATFORM_BINARY) != 0;
+    res->cs_signed = (flags & ALT_CS_SIGNED) != 0;
+}
+
+int32_t ALTJITProbeInspectTargetPID(int32_t target_pid,
+                                    uint16_t nonce1,
+                                    uint16_t nonce2,
+                                    ALTJITTargetInspectResult *outResult,
+                                    char *outIdentity,
+                                    size_t outIdentityLen,
+                                    char *outTeamID,
+                                    size_t outTeamIDLen,
+                                    char *outCDHash,
+                                    size_t outCDHashLen) {
+    if (!outResult) {
+        return -1;
+    }
+    (void)nonce1;
+    (void)nonce2;
+    memset(outResult, 0, sizeof(*outResult));
+    outResult->target_pid = target_pid;
+    outResult->verifier_uid = (uint32_t)getuid();
+    outResult->verifier_euid = (uint32_t)geteuid();
+    long ps = sysconf(_SC_PAGESIZE);
+    outResult->page_size = ps > 0 ? (int64_t)ps : 16384;
+    outResult->task_for_pid_kr = -1;
+    outResult->pid_for_task_kr = -1;
+    outResult->remote_alloc_kr = -1;
+    outResult->remote_rw_rx_kr = -1;
+    outResult->remote_rwx_rx_kr = -1;
+    outResult->remote_repatch_kr = -1;
+
+    if (outIdentity && outIdentityLen > 0) {
+        outIdentity[0] = '\0';
+    }
+    if (outTeamID && outTeamIDLen > 0) {
+        outTeamID[0] = '\0';
+    }
+    if (outCDHash && outCDHashLen > 0) {
+        outCDHash[0] = '\0';
+    }
+
+    if (target_pid <= 0) {
+        return -1;
+    }
+
+    errno = 0;
+    outResult->process_alive = (kill((pid_t)target_pid, 0) == 0 || errno == EPERM);
+
+    uint32_t raw_flags = 0;
+    if (alt_csops_raw((pid_t)target_pid, ALT_CS_OPS_STATUS, &raw_flags, sizeof(raw_flags)) == 0) {
+        outResult->cs_raw_readable = true;
+        outResult->cs_raw_flags = raw_flags;
+    }
+    uint32_t libc_flags = 0;
+    if (alt_csops_libc((pid_t)target_pid, ALT_CS_OPS_STATUS, &libc_flags, sizeof(libc_flags)) == 0) {
+        outResult->cs_libc_readable = true;
+        outResult->cs_libc_flags = libc_flags;
+    }
+    if (outResult->cs_raw_readable || outResult->cs_libc_readable) {
+        alt_decode_cs_flags_fields(outResult->cs_raw_readable ? raw_flags : libc_flags, outResult);
+    }
+
+#ifdef __APPLE__
+    struct { uint32_t magic; uint32_t length; } ent_hdr;
+    memset(&ent_hdr, 0, sizeof(ent_hdr));
+    errno = 0;
+    if (alt_csops_raw((pid_t)target_pid, ALT_CS_OPS_ENTITLEMENTS_BLOB, &ent_hdr, sizeof(ent_hdr)) == 0) {
+        outResult->ent_blob_readable = true;
+        outResult->ent_blob_length = 0;
+    } else if (errno == ERANGE) {
+        uint32_t len = ntohl(ent_hdr.length);
+        if (len > sizeof(ent_hdr) && len <= (1u << 20)) {
+            outResult->ent_blob_readable = true;
+            outResult->ent_blob_length = len;
+        }
+    }
+
+    alt_read_cs_utf8_blob((pid_t)target_pid, ALT_CS_OPS_IDENTITY, outIdentity, outIdentityLen);
+    alt_read_cs_utf8_blob((pid_t)target_pid, ALT_CS_OPS_TEAMID, outTeamID, outTeamIDLen);
+    alt_read_cs_cdhash_hex((pid_t)target_pid, outCDHash, outCDHashLen);
+
+    struct kinfo_proc kinfo;
+    size_t kinfo_sz = sizeof(kinfo);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, target_pid };
+    memset(&kinfo, 0, sizeof(kinfo));
+    if (sysctl(mib, 4, &kinfo, &kinfo_sz, NULL, 0) == 0 && kinfo_sz > 0) {
+        outResult->traced_readable = true;
+        outResult->traced = (kinfo.kp_proc.p_flag & ALT_P_TRACED) != 0;
+    }
+
+#  if ALT_HAVE_VM_REGION
+    typedef kern_return_t (*alt_tfp_fn_t)(mach_port_name_t, int, mach_port_name_t *);
+    typedef kern_return_t (*alt_pft_fn_t)(mach_port_name_t, int *);
+    alt_tfp_fn_t tfp_fn = (alt_tfp_fn_t)dlsym(RTLD_DEFAULT, "task_for_pid");
+    alt_pft_fn_t pft_fn = (alt_pft_fn_t)dlsym(RTLD_DEFAULT, "pid_for_task");
+
+    mach_port_name_t target_task = MACH_PORT_NULL;
+    if (tfp_fn != NULL) {
+        kern_return_t tfp_kr = tfp_fn(mach_task_self(), (int)target_pid, &target_task);
+        outResult->task_for_pid_kr = (int32_t)tfp_kr;
+        if (tfp_kr == KERN_SUCCESS && target_task != MACH_PORT_NULL) {
+            outResult->task_port_valid = true;
+
+            if (pft_fn != NULL) {
+                int resolved_pid = 0;
+                kern_return_t pft_kr = pft_fn(target_task, &resolved_pid);
+                outResult->pid_for_task_kr = (int32_t)pft_kr;
+                outResult->pid_for_task_matches = (pft_kr == KERN_SUCCESS && resolved_pid == target_pid);
+            }
+
+            mach_task_basic_info_data_t basic_info;
+            mach_msg_type_number_t basic_cnt = MACH_TASK_BASIC_INFO_COUNT;
+            if (task_info(target_task, MACH_TASK_BASIC_INFO, (task_info_t)&basic_info, &basic_cnt) == KERN_SUCCESS) {
+                outResult->task_suspend_count = (int32_t)basic_info.suspend_count;
+                outResult->resident_kb = (uint64_t)(basic_info.resident_size / 1024u);
+                outResult->virtual_kb = (uint64_t)(basic_info.virtual_size / 1024u);
+            }
+
+            thread_act_array_t thread_list = NULL;
+            mach_msg_type_number_t thread_cnt = 0;
+            if (task_threads(target_task, &thread_list, &thread_cnt) == KERN_SUCCESS) {
+                outResult->thread_count = (uint32_t)thread_cnt;
+                uint32_t running = 0;
+                uint32_t stopped = 0;
+                for (mach_msg_type_number_t i = 0; i < thread_cnt; ++i) {
+                    thread_basic_info_data_t tb_info;
+                    mach_msg_type_number_t tb_cnt = THREAD_BASIC_INFO_COUNT;
+                    if (thread_info(thread_list[i], THREAD_BASIC_INFO, (thread_info_t)&tb_info, &tb_cnt) == KERN_SUCCESS) {
+                        if (tb_info.run_state == TH_STATE_STOPPED || tb_info.run_state == TH_STATE_HALTED) {
+                            stopped++;
+                        } else {
+                            running++;
+                        }
+                    }
+                    mach_port_deallocate(mach_task_self(), thread_list[i]);
+                }
+                if (thread_list != NULL && thread_cnt > 0) {
+                    vm_deallocate(mach_task_self(),
+                                  (vm_address_t)thread_list,
+                                  (vm_size_t)thread_cnt * sizeof(thread_act_t));
+                }
+                outResult->running_threads = running;
+                outResult->stopped_threads = stopped;
+            }
+
+            // Layer 5: Remote targetTask vm_map JIT W^X proof & live repatch check
+            vm_size_t page_sz = outResult->page_size > 0 ? (vm_size_t)outResult->page_size : 16384u;
+            vm_address_t remote_addr = 0;
+            kern_return_t alloc_kr = vm_allocate(target_task, &remote_addr, page_sz, VM_FLAGS_ANYWHERE);
+            outResult->remote_alloc_kr = (int32_t)alloc_kr;
+            if (alloc_kr == KERN_SUCCESS && remote_addr != 0) {
+                uint32_t insns1[2];
+                uint32_t insns2[2];
+                alt_encode_target_probe_pair(nonce1, insns1);
+                alt_encode_target_probe_pair(nonce2, insns2);
+
+                kern_return_t write1_kr = vm_write(target_task,
+                                                   remote_addr,
+                                                   (vm_offset_t)insns1,
+                                                   (mach_msg_type_number_t)sizeof(insns1));
+                kern_return_t rwrx_kr = KERN_FAILURE;
+                if (write1_kr == KERN_SUCCESS) {
+                    rwrx_kr = vm_protect(target_task,
+                                         remote_addr,
+                                         page_sz,
+                                         FALSE,
+                                         VM_PROT_READ | VM_PROT_EXECUTE);
+                } else {
+                    rwrx_kr = write1_kr;
+                }
+                outResult->remote_rw_rx_kr = (int32_t)rwrx_kr;
+
+                if (rwrx_kr != KERN_SUCCESS) {
+                    // Fallback check: allocate RWX->write->RX
+                    vm_deallocate(target_task, remote_addr, page_sz);
+                    remote_addr = 0;
+                    if (vm_allocate(target_task, &remote_addr, page_sz, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && remote_addr != 0) {
+                        kern_return_t mk_rwx = vm_protect(target_task,
+                                                          remote_addr,
+                                                          page_sz,
+                                                          FALSE,
+                                                          VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
+                        if (mk_rwx == KERN_SUCCESS &&
+                            vm_write(target_task,
+                                     remote_addr,
+                                     (vm_offset_t)insns1,
+                                     (mach_msg_type_number_t)sizeof(insns1)) == KERN_SUCCESS) {
+                            outResult->remote_rwx_rx_kr = (int32_t)vm_protect(target_task,
+                                                                               remote_addr,
+                                                                               page_sz,
+                                                                               FALSE,
+                                                                               VM_PROT_READ | VM_PROT_EXECUTE);
+                        } else {
+                            outResult->remote_rwx_rx_kr = (int32_t)mk_rwx;
+                        }
+                    }
+                }
+
+                if (remote_addr != 0 &&
+                    (outResult->remote_rw_rx_kr == KERN_SUCCESS || outResult->remote_rwx_rx_kr == KERN_SUCCESS)) {
+                    vm_address_t q_addr = remote_addr;
+                    vm_size_t q_size = 0;
+                    vm_region_basic_info_data_64_t q_info;
+                    mach_msg_type_number_t q_cnt = VM_REGION_BASIC_INFO_COUNT_64;
+                    mach_port_t q_obj = MACH_PORT_NULL;
+                    if (vm_region_64(target_task,
+                                     &q_addr,
+                                     &q_size,
+                                     VM_REGION_BASIC_INFO_64,
+                                     (vm_region_info_t)&q_info,
+                                     &q_cnt,
+                                     &q_obj) == KERN_SUCCESS &&
+                        q_addr <= remote_addr &&
+                        remote_addr < q_addr + q_size) {
+                        outResult->remote_cur_prot = (uint32_t)q_info.protection;
+                        outResult->remote_max_prot = (uint32_t)q_info.max_protection;
+                    }
+                    if (q_obj != MACH_PORT_NULL) {
+                        mach_port_deallocate(mach_task_self(), q_obj);
+                    }
+
+                    uint32_t read_back[2] = {0, 0};
+                    vm_size_t read_sz = 0;
+                    bool bytes1_ok = (vm_read_overwrite(target_task,
+                                                        remote_addr,
+                                                        sizeof(read_back),
+                                                        (vm_address_t)read_back,
+                                                        &read_sz) == KERN_SUCCESS &&
+                                      read_sz == sizeof(read_back) &&
+                                      memcmp(read_back, insns1, sizeof(insns1)) == 0);
+                    outResult->remote_bytes_verified = bytes1_ok;
+
+                    bool rx_prot_ok = ((outResult->remote_cur_prot & (VM_PROT_READ | VM_PROT_EXECUTE)) == (VM_PROT_READ | VM_PROT_EXECUTE)) &&
+                                      ((outResult->remote_cur_prot & VM_PROT_WRITE) == 0);
+                    outResult->remote_wx_verified = rx_prot_ok && bytes1_ok;
+
+                    // Test remote RX -> RW -> patch nonce2 -> RX
+                    kern_return_t rw_kr = vm_protect(target_task,
+                                                     remote_addr,
+                                                     page_sz,
+                                                     FALSE,
+                                                     VM_PROT_READ | VM_PROT_WRITE);
+                    if (rw_kr == KERN_SUCCESS) {
+                        kern_return_t w2_kr = vm_write(target_task,
+                                                       remote_addr,
+                                                       (vm_offset_t)insns2,
+                                                       (mach_msg_type_number_t)sizeof(insns2));
+                        if (w2_kr == KERN_SUCCESS) {
+                            kern_return_t rx2_kr = vm_protect(target_task,
+                                                              remote_addr,
+                                                              page_sz,
+                                                              FALSE,
+                                                              VM_PROT_READ | VM_PROT_EXECUTE);
+                            outResult->remote_repatch_kr = (int32_t)rx2_kr;
+                            if (rx2_kr == KERN_SUCCESS) {
+                                uint32_t read_back2[2] = {0, 0};
+                                vm_size_t read_sz2 = 0;
+                                vm_address_t q2_addr = remote_addr;
+                                vm_size_t q2_size = 0;
+                                vm_region_basic_info_data_64_t q2_info;
+                                mach_msg_type_number_t q2_cnt = VM_REGION_BASIC_INFO_COUNT_64;
+                                mach_port_t q2_obj = MACH_PORT_NULL;
+                                bool prot2_ok = false;
+                                if (vm_region_64(target_task,
+                                                 &q2_addr,
+                                                 &q2_size,
+                                                 VM_REGION_BASIC_INFO_64,
+                                                 (vm_region_info_t)&q2_info,
+                                                 &q2_cnt,
+                                                 &q2_obj) == KERN_SUCCESS &&
+                                    q2_addr <= remote_addr) {
+                                    prot2_ok = ((q2_info.protection & (VM_PROT_READ | VM_PROT_EXECUTE)) == (VM_PROT_READ | VM_PROT_EXECUTE)) &&
+                                               ((q2_info.protection & VM_PROT_WRITE) == 0);
+                                }
+                                if (q2_obj != MACH_PORT_NULL) {
+                                    mach_port_deallocate(mach_task_self(), q2_obj);
+                                }
+                                bool bytes2_ok = (vm_read_overwrite(target_task,
+                                                                    remote_addr,
+                                                                    sizeof(read_back2),
+                                                                    (vm_address_t)read_back2,
+                                                                    &read_sz2) == KERN_SUCCESS &&
+                                                  read_sz2 == sizeof(read_back2) &&
+                                                  memcmp(read_back2, insns2, sizeof(insns2)) == 0);
+                                outResult->remote_repatch_verified = prot2_ok && bytes2_ok;
+                            }
+                        } else {
+                            outResult->remote_repatch_kr = (int32_t)w2_kr;
+                        }
+                    } else {
+                        outResult->remote_repatch_kr = (int32_t)rw_kr;
+                    }
+                }
+
+                if (remote_addr != 0) {
+                    vm_deallocate(target_task, remote_addr, page_sz);
+                }
+            }
+
+            // Layer 6: Scan live target vm_map for active dynamic JIT pages
+            vm_address_t scan_addr = 0;
+            uint32_t iter = 0;
+            while (iter < 8192u) {
+                vm_size_t scan_size = 0;
+                vm_region_basic_info_data_64_t binfo;
+                mach_msg_type_number_t bcnt = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t obj = MACH_PORT_NULL;
+                kern_return_t rkr = vm_region_64(target_task,
+                                                 &scan_addr,
+                                                 &scan_size,
+                                                 VM_REGION_BASIC_INFO_64,
+                                                 (vm_region_info_t)&binfo,
+                                                 &bcnt,
+                                                 &obj);
+                if (obj != MACH_PORT_NULL) {
+                    mach_port_deallocate(mach_task_self(), obj);
+                }
+                if (rkr != KERN_SUCCESS || scan_size == 0) {
+                    break;
+                }
+                outResult->vm_total_regions++;
+                if ((binfo.protection & VM_PROT_EXECUTE) != 0) {
+                    outResult->vm_exec_regions++;
+                    if ((binfo.protection & (VM_PROT_WRITE | VM_PROT_EXECUTE)) == (VM_PROT_WRITE | VM_PROT_EXECUTE)) {
+                        outResult->vm_rwx_regions++;
+                    }
+                    vm_address_t ext_addr = scan_addr;
+                    vm_size_t ext_size = 0;
+                    vm_region_extended_info_data_t einfo;
+                    mach_msg_type_number_t ecnt = VM_REGION_EXTENDED_INFO_COUNT;
+                    mach_port_t eobj = MACH_PORT_NULL;
+                    bool ext_ok = (vm_region_64(target_task,
+                                                &ext_addr,
+                                                &ext_size,
+                                                VM_REGION_EXTENDED_INFO,
+                                                (vm_region_info_t)&einfo,
+                                                &ecnt,
+                                                &eobj) == KERN_SUCCESS &&
+                                   ext_addr == scan_addr);
+                    if (eobj != MACH_PORT_NULL) {
+                        mach_port_deallocate(mach_task_self(), eobj);
+                    }
+                    if ext_ok && (einfo.user_tag == 64u || einfo.user_tag == 63u) {
+                        outResult->vm_js_jit_regions++;
+                    }
+                    bool is_jit_capable = ((binfo.protection & VM_PROT_WRITE) != 0) ||
+                        (ext_ok && (einfo.user_tag == 64u || einfo.user_tag == 63u)) ||
+                        (((binfo.max_protection & VM_PROT_WRITE) != 0) &&
+                         ext_ok && einfo.external_pager == 0 && einfo.share_mode != SM_EMPTY);
+                    if (is_jit_capable) {
+                        outResult->vm_jit_capable_regions++;
+                        outResult->vm_jit_capable_kb += (uint64_t)(scan_size / 1024u);
+                    }
+                }
+                if (scan_addr > (vm_address_t)(UINTPTR_MAX - scan_size)) {
+                    break;
+                }
+                scan_addr += scan_size;
+                iter++;
+            }
+
+            mach_port_deallocate(mach_task_self(), target_task);
+        }
+    }
+#  endif
+#endif
+
+    // Layer 7: Sustained post-probe liveness (~120 ms settle)
+    struct timespec settle_ts = { 0, 120 * 1000 * 1000 };
+    nanosleep(&settle_ts, NULL);
+
+    errno = 0;
+    outResult->post_alive = (kill((pid_t)target_pid, 0) == 0 || errno == EPERM);
+
+    uint32_t post_cs = 0;
+    if (alt_csops_raw((pid_t)target_pid, ALT_CS_OPS_STATUS, &post_cs, sizeof(post_cs)) == 0) {
+        outResult->post_cs_readable = true;
+        outResult->post_cs_flags = post_cs;
+    }
+
+#ifdef __APPLE__
+    struct kinfo_proc post_kinfo;
+    size_t post_sz = sizeof(post_kinfo);
+    int post_mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, target_pid };
+    memset(&post_kinfo, 0, sizeof(post_kinfo));
+    if (sysctl(post_mib, 4, &post_kinfo, &post_sz, NULL, 0) == 0 && post_sz > 0) {
+        outResult->post_traced_readable = true;
+        outResult->post_traced = (post_kinfo.kp_proc.p_flag & ALT_P_TRACED) != 0;
+    }
+#endif
+
+    return 0;
+}
+
+int32_t ALTJITProbeFormatTargetReportLine(const ALTJITTargetInspectResult *result,
+                                          const char *identity,
+                                          const char *teamID,
+                                          const char *cdhash,
+                                          char *outLine,
+                                          size_t outLineLen) {
+    if (!result || !outLine || outLineLen == 0) {
+        return -1;
+    }
+    char safe_id[128];
+    char safe_team[64];
+    char safe_cd[48];
+    alt_sanitize_field(identity, safe_id, sizeof(safe_id));
+    alt_sanitize_field(teamID, safe_team, sizeof(safe_team));
+    alt_sanitize_field(cdhash, safe_cd, sizeof(safe_cd));
+
+    int n = snprintf(outLine, outLineLen,
+        "TARGET_PROBE|pid=%d|vuid=%u|veuid=%u|alive=%d|"
+        "cs_raw=%d|raw=0x%x|cs_libc=%d|libc=0x%x|"
+        "cs_dbg=%d|cs_valid=%d|cs_adhoc=%d|cs_gta=%d|cs_hard=%d|cs_kill=%d|cs_killed=%d|"
+        "cs_enf=%d|cs_lv=%d|cs_entval=%d|cs_plat=%d|cs_signed=%d|"
+        "ent_ok=%d|ent_len=%u|traced_ok=%d|traced=%d|"
+        "tfp_kr=%d|task_ok=%d|pft_kr=%d|pft_ok=%d|susp=%d|"
+        "res_kb=%llu|virt_kb=%llu|threads=%u|running=%u|stopped=%u|"
+        "alloc_kr=%d|rwrx_kr=%d|rwxrx_kr=%d|repatch_kr=%d|"
+        "rem_cur=0x%x|rem_max=0x%x|rem_wx=%d|rem_repatch=%d|rem_bytes=%d|"
+        "vm_reg=%u|vm_exec=%u|vm_rwx=%u|vm_jit=%u|vm_jit_kb=%llu|vm_js=%u|"
+        "post_alive=%d|post_traced_ok=%d|post_traced=%d|post_cs_ok=%d|post_cs=0x%x|"
+        "id=%s|team=%s|cdhash=%s",
+        result->target_pid,
+        result->verifier_uid,
+        result->verifier_euid,
+        result->process_alive ? 1 : 0,
+        result->cs_raw_readable ? 1 : 0,
+        result->cs_raw_flags,
+        result->cs_libc_readable ? 1 : 0,
+        result->cs_libc_flags,
+        result->cs_debugged ? 1 : 0,
+        result->cs_valid ? 1 : 0,
+        result->cs_adhoc ? 1 : 0,
+        result->cs_get_task_allow ? 1 : 0,
+        result->cs_hard ? 1 : 0,
+        result->cs_kill ? 1 : 0,
+        result->cs_killed ? 1 : 0,
+        result->cs_enforcement ? 1 : 0,
+        result->cs_require_lv ? 1 : 0,
+        result->cs_entitlements_validated ? 1 : 0,
+        result->cs_platform_binary ? 1 : 0,
+        result->cs_signed ? 1 : 0,
+        result->ent_blob_readable ? 1 : 0,
+        result->ent_blob_length,
+        result->traced_readable ? 1 : 0,
+        result->traced ? 1 : 0,
+        result->task_for_pid_kr,
+        result->task_port_valid ? 1 : 0,
+        result->pid_for_task_kr,
+        result->pid_for_task_matches ? 1 : 0,
+        result->task_suspend_count,
+        (unsigned long long)result->resident_kb,
+        (unsigned long long)result->virtual_kb,
+        result->thread_count,
+        result->running_threads,
+        result->stopped_threads,
+        result->remote_alloc_kr,
+        result->remote_rw_rx_kr,
+        result->remote_rwx_rx_kr,
+        result->remote_repatch_kr,
+        result->remote_cur_prot,
+        result->remote_max_prot,
+        result->remote_wx_verified ? 1 : 0,
+        result->remote_repatch_verified ? 1 : 0,
+        result->remote_bytes_verified ? 1 : 0,
+        result->vm_total_regions,
+        result->vm_exec_regions,
+        result->vm_rwx_regions,
+        result->vm_jit_capable_regions,
+        (unsigned long long)result->vm_jit_capable_kb,
+        result->vm_js_jit_regions,
+        result->post_alive ? 1 : 0,
+        result->post_traced_readable ? 1 : 0,
+        result->post_traced ? 1 : 0,
+        result->post_cs_readable ? 1 : 0,
+        result->post_cs_flags,
+        safe_id,
+        safe_team,
+        safe_cd);
+    return (n > 0 && (size_t)n < outLineLen) ? 0 : -1;
+}
+
+int32_t ALTJITProbeEmitTargetReportLine(int32_t target_pid, uint16_t nonce1, uint16_t nonce2) {
+    ALTJITTargetInspectResult res;
+    char identity[128];
+    char teamID[64];
+    char cdhash[48];
+    if (ALTJITProbeInspectTargetPID(target_pid, nonce1, nonce2, &res,
+                                    identity, sizeof(identity),
+                                    teamID, sizeof(teamID),
+                                    cdhash, sizeof(cdhash)) != 0) {
+        return -1;
+    }
+    char line[2048];
+    if (ALTJITProbeFormatTargetReportLine(&res, identity, teamID, cdhash, line, sizeof(line)) != 0) {
+        return -1;
+    }
+    fprintf(stderr, "%s\n", line);
+    fflush(stderr);
+    return 0;
+}
+

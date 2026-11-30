@@ -190,11 +190,13 @@ final class JITVerificationTests: XCTestCase {
         XCTAssertTrue(execDetail.contains("rwx_drop_wx/jump"))
     }
 
-    func testTargetAppVerifierRequiresAllFourChecks() {
+    func testTargetAppVerifierRequiresAllSevenChecks() {
         let pass = JITTargetVerifier.evaluate(
             JITTargetVerificationSnapshot(
-                bundleID: "com.example.emu",
+                appName: "LiveContainer",
+                bundleID: "com.kdt.livecontainer.5D6S67DU8Z",
                 pid: 888,
+                installOrigin: .altStoreOrDevSigned,
                 binaryEntitlementVerdict: "allows",
                 helperElevatedUID: 0,
                 attachSucceeded: true,
@@ -206,7 +208,7 @@ final class JITVerificationTests: XCTestCase {
             )
         )
         XCTAssertTrue(pass.passed)
-        XCTAssertEqual(pass.layersPassed, 4)
+        XCTAssertEqual(pass.layersPassed, 7)
 
         let denied = JITTargetVerifier.evaluate(
             JITTargetVerificationSnapshot(
@@ -223,7 +225,102 @@ final class JITVerificationTests: XCTestCase {
             )
         )
         XCTAssertFalse(denied.passed)
-        XCTAssertEqual(denied.layersPassed, 3)
+        XCTAssertEqual(denied.layersPassed, 6)
         XCTAssertTrue(denied.failureReason?.contains("get-task-allow") == true)
+    }
+
+    func testTargetProbeLineParsingAndRemoteVMWXRequirement() {
+        let goodLine = "TARGET_PROBE|pid=4052|vuid=0|veuid=0|alive=1|cs_raw=1|raw=0x32003005|cs_libc=1|libc=0x22003005|cs_dbg=1|cs_valid=1|cs_adhoc=0|cs_gta=1|cs_hard=0|cs_kill=0|cs_killed=0|cs_enf=1|cs_lv=1|cs_entval=0|cs_plat=0|cs_signed=1|ent_ok=1|ent_len=1420|traced_ok=1|traced=0|tfp_kr=0|task_ok=1|pft_kr=0|pft_ok=1|susp=0|res_kb=24576|virt_kb=512000|threads=8|running=8|stopped=0|alloc_kr=0|rwrx_kr=0|rwxrx_kr=-1|repatch_kr=0|rem_cur=0x5|rem_max=0x7|rem_wx=1|rem_repatch=1|rem_bytes=1|vm_reg=310|vm_exec=44|vm_rwx=0|vm_jit=2|vm_jit_kb=512|vm_js=1|post_alive=1|post_traced_ok=1|post_traced=0|post_cs_ok=1|post_cs=0x32003005|id=com.kdt.livecontainer|team=5D6S67DU8Z|cdhash=0123456789abcdef0123456789abcdef01234567"
+        guard let parsed = JITTargetProbeLine.parse(goodLine) else {
+            return XCTFail("Failed to parse valid TARGET_PROBE line")
+        }
+        XCTAssertEqual(parsed.targetPID, 4052)
+        XCTAssertEqual(parsed.csRawFlags, 0x3200_3005)
+        XCTAssertEqual(parsed.vmJITCapableRegions, 2)
+        XCTAssertEqual(parsed.vmJITCapableKB, 512)
+        XCTAssertEqual(parsed.csTeamID, "5D6S67DU8Z")
+
+        let decoded = JITCSFlagsDecoder.format(parsed.csRawFlags)
+        XCTAssertTrue(decoded.contains("CS_DEBUGGED"))
+        XCTAssertTrue(decoded.contains("CS_GET_TASK_ALLOW"))
+
+        let deepPass = JITTargetVerifier.evaluate(
+            JITTargetVerificationSnapshot(
+                appName: "LiveContainer",
+                bundleID: "com.kdt.livecontainer.5D6S67DU8Z",
+                pid: 4052,
+                installOrigin: .altStoreOrDevSigned,
+                binaryEntitlementVerdict: "allows",
+                entitlementSummary: "get-task-allow",
+                helperElevatedUID: 0,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                postRawCSFlags: parsed.csRawFlags,
+                postLibcCSFlags: parsed.csLibcFlags,
+                postTraced: false,
+                processAlive: true,
+                probe: parsed,
+                requireDeepProbe: true
+            )
+        )
+        XCTAssertTrue(deepPass.passed)
+        XCTAssertEqual(deepPass.layersPassed, 7)
+        XCTAssertTrue(deepPass.hasActiveJITPages)
+        XCTAssertTrue(deepPass.remoteWXProven)
+        XCTAssertEqual(deepPass.activeJITMemoryKB, 512)
+
+        // Simulate AltStore app where CS_DEBUGGED=1 is present in csops, yet target vm_map blocks W^X!
+        let blockedWXLine = goodLine
+            .replacingOccurrences(of: "rwrx_kr=0", with: "rwrx_kr=2")
+            .replacingOccurrences(of: "rwxrx_kr=-1", with: "rwxrx_kr=2")
+            .replacingOccurrences(of: "rem_wx=1", with: "rem_wx=0")
+            .replacingOccurrences(of: "rem_repatch=1", with: "rem_repatch=0")
+        let blockedProbe = JITTargetProbeLine.parse(blockedWXLine)!
+        let deepFail = JITTargetVerifier.evaluate(
+            JITTargetVerificationSnapshot(
+                appName: "SandboxedAltApp",
+                bundleID: "com.example.altapp.TEAM123456",
+                pid: 4052,
+                installOrigin: .altStoreOrDevSigned,
+                binaryEntitlementVerdict: "allows",
+                helperElevatedUID: 0,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                postRawCSFlags: blockedProbe.csRawFlags,
+                postLibcCSFlags: blockedProbe.csLibcFlags,
+                postTraced: false,
+                processAlive: true,
+                probe: blockedProbe,
+                requireDeepProbe: true
+            )
+        )
+        XCTAssertFalse(deepFail.passed)
+        XCTAssertEqual(deepFail.layersPassed, 6)
+        XCTAssertFalse(deepFail.remoteWXProven)
+        XCTAssertTrue(deepFail.failureReason?.contains("vm_map rejected JIT W^X") == true)
+
+        // Verify live-inspect mode (TrollStore app, verifyOnly = true)
+        let trollLive = JITTargetVerifier.evaluate(
+            JITTargetVerificationSnapshot(
+                appName: "DolphiniOS",
+                bundleID: "me.oatmealdome.DolphiniOS",
+                pid: 4052,
+                installOrigin: .trollStore,
+                verifyOnly: true,
+                binaryEntitlementVerdict: "allows",
+                helperElevatedUID: 0,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                postRawCSFlags: parsed.csRawFlags,
+                postLibcCSFlags: parsed.csLibcFlags,
+                postTraced: false,
+                processAlive: true,
+                probe: parsed,
+                requireDeepProbe: true
+            )
+        )
+        XCTAssertTrue(trollLive.passed)
+        XCTAssertEqual(trollLive.layers.first(where: { $0.id == .attachAndDetach })?.statusBadge, "LIVE")
+        XCTAssertTrue(trollLive.summary.contains("[TrollStore]"))
     }
 }

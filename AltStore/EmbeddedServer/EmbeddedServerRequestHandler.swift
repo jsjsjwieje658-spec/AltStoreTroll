@@ -199,23 +199,23 @@ struct EmbeddedServerRequestHandler: RequestHandler {
 
             switch result {
             case .success(let outcome):
-                let beforeStr = outcome.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "?"
-                let afterStr = outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"
+                let beforeStr = outcome.flagsBefore.map { JITCSFlagsDecoder.format($0) } ?? "?"
+                let afterStr = outcome.flagsAfter.map { JITCSFlagsDecoder.format($0) } ?? "?"
+                let tv = outcome.targetVerification
+                let originTag = tv.map { "[\($0.installOrigin.shortTag)] " } ?? ""
+                let scoreTag = tv.map { " (\($0.layersPassed)/\($0.totalLayers) verified)" } ?? ""
+                let summaryText = tv?.summary ?? "JIT enabled & verified for \(originTag)\(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)"
 
                 OperationJournalRecorder.shared.note("enableJIT",
-                                                     "JIT enabled pid " + String(outcome.pid) + " ("
-                                                     + outcome.processName + ") via " + outcome.via
-                                                     + ", csops " + beforeStr + " -> " + afterStr)
+                                                     "JIT enabled \(originTag)pid \(outcome.pid) (\(outcome.processName)) via \(outcome.via)\(scoreTag), csops \(beforeStr) -> \(afterStr)")
 
                 ServerActivityLog.shared.append(category: "jit",
-                                                message: "JIT verified for " + outcome.processName
-                                                    + " (pid " + String(outcome.pid) + ") via " + outcome.via
-                                                    + (outcome.endpoint.map { " [" + $0 + "]" } ?? "")
-                                                    + ", csops " + afterStr)
+                                                message: "JIT verified for \(originTag)\(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)\(outcome.endpoint.map { " [\($0)]" } ?? "")\(scoreTag), csops \(afterStr)")
 
                 JITAttachReportStore.shared.recordSuccess(
-                    summary: "JIT enabled & verified for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)",
-                    evidence: outcome.evidence
+                    summary: summaryText,
+                    evidence: outcome.evidence,
+                    verification: tv
                 )
 
                 // External AltKit clients (not in-app `AppManager.enableJIT` loopback) don't run
@@ -227,14 +227,15 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                     if let name = processName {
                         extra.append(DiagnosisEvidence(key: "jit.requestedProcess", value: name))
                     }
-                    let detail = "Enabled & verified JIT for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via), csops \(beforeStr) -> \(afterStr)."
+                    let detail = tv?.detailedReport
+                        ?? "Enabled & verified JIT for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via), csops \(beforeStr) -> \(afterStr)."
                     DiagnosisRecorder.shared.recordActionSuccess(
                         operation: "enableJIT",
                         title: "Enabled JIT for \(outcome.processName)",
                         detail: detail,
                         appName: outcome.processName,
                         bundleIdentifier: bundleIdentifier,
-                        stage: .installation,
+                        stage: .jit,
                         severity: .info,
                         remediation: [],
                         extraEvidence: extra
@@ -282,7 +283,7 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                     DiagnosisRecorder.shared.record(error,
                                                     operation: "enableJIT",
                                                     app: nil,
-                                                    stageOverride: .installation,
+                                                    stageOverride: .jit,
                                                     extraEvidence: evidence)
                 }
 

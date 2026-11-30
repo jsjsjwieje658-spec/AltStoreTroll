@@ -63,6 +63,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, nullable) NSString *localizedName;
 @property (nonatomic, readonly, nullable) NSString *applicationType;
 @property (nonatomic, readonly, nullable) NSString *shortVersionString;
+@property (nonatomic, readonly, nullable) NSURL *bundleURL;
+@property (nonatomic, readonly, nullable) NSString *bundleExecutable;
 
 @end
 

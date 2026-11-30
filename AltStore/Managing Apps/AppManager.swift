@@ -1185,14 +1185,16 @@ extension AppManager
                 let extra = store.lastSuccessEvidence
                     .sorted(by: { $0.key < $1.key })
                     .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
-                let detail = store.lastSuccessSummary ?? "Enabled JIT for \(appName)."
+                let detail = store.lastTargetVerification?.detailedReport
+                    ?? store.lastSuccessSummary
+                    ?? "Enabled JIT for \(appName)."
                 DiagnosisRecorder.shared.recordActionSuccess(
                     operation: "enableJIT",
                     title: "Enabled JIT for \(appName)",
                     detail: detail,
                     appName: appName,
                     bundleIdentifier: bundleID,
-                    stage: .installation,
+                    stage: .jit,
                     severity: .info,
                     remediation: [],
                     extraEvidence: extra
@@ -1216,7 +1218,7 @@ extension AppManager
                     operation: LoggedError.Operation.enableJIT.rawValue,
                     appName: appName,
                     bundleIdentifier: bundleID,
-                    stage: .installation,
+                    stage: .jit,
                     extraEvidence: extra
                 )
                 completionHandler(.failure(error))

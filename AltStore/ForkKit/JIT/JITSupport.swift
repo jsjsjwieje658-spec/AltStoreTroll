@@ -272,6 +272,18 @@ public enum JITSupport {
         return suffix.count == 10 && suffix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }
 
+    private static func readPlistString(_ key: String, at plistURL: URL, fileManager: FileManager) -> String? {
+        guard fileManager.fileExists(atPath: plistURL.path),
+              let data = try? Data(contentsOf: plistURL),
+              let obj = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dict = obj as? [String: Any],
+              let value = (dict[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
     /// Resolves the `CFBundleIdentifier` of an app or extension bundle containing `executableURL`
     /// by reading `Info.plist` directly (handles `<bundle>/<name>.app/<exe>`, nested
     /// `Contents/MacOS/<exe>`, and `.appex` plugins without `Bundle(url:)` caching).
@@ -287,10 +299,7 @@ public enum JITSupport {
                     dir.appendingPathComponent("Info.plist"),
                     dir.appendingPathComponent("Contents").appendingPathComponent("Info.plist")
                 ] {
-                    if fileManager.fileExists(atPath: plistURL.path),
-                       let dict = NSDictionary(contentsOf: plistURL),
-                       let bid = (dict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !bid.isEmpty {
+                    if let bid = readPlistString("CFBundleIdentifier", at: plistURL, fileManager: fileManager) {
                         return bid
                     }
                 }
@@ -303,11 +312,20 @@ public enum JITSupport {
             dir = parent
         }
 
-        if fileManager.fileExists(atPath: fallbackPlist.path),
-           let dict = NSDictionary(contentsOf: fallbackPlist),
-           let bid = (dict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !bid.isEmpty {
-            return bid
+        return readPlistString("CFBundleIdentifier", at: fallbackPlist, fileManager: fileManager)
+    }
+
+    /// Reads `CFBundleExecutable` from `<bundleURL>/Info.plist` (or `Contents/Info.plist`),
+    /// returning nil if unavailable.
+    public static func executableName(inBundleAt bundleURL: URL,
+                                      fileManager: FileManager = .default) -> String? {
+        for plistURL in [
+            bundleURL.appendingPathComponent("Info.plist"),
+            bundleURL.appendingPathComponent("Contents").appendingPathComponent("Info.plist")
+        ] {
+            if let exe = readPlistString("CFBundleExecutable", at: plistURL, fileManager: fileManager) {
+                return exe
+            }
         }
         return nil
     }
@@ -316,6 +334,8 @@ public enum JITSupport {
 
     /// CLI argument for AltStore's own TrollStore-style root JIT helper (`posix_spawn` persona 99 / uid 0).
     public static let inAppRootJITArgument = "--altstore-jit-helper"
+    /// Flag passed to `--altstore-jit-helper` to perform non-invasive live target verification (`task_for_pid` + `vm_map` W^X + live JIT scan) without calling `PT_ATTACHEXC`.
+    public static let inAppVerifyTargetArgument = "--verify-target"
     /// CLI argument for AltStore's pairing-free Self-JIT child calling `ptrace(PT_TRACE_ME)`.
     public static let inAppSelfTraceMeArgument = "--altstore-self-traceme"
 
@@ -545,6 +565,8 @@ public final class JITAttachReportStore: @unchecked Sendable {
     private var _lastFailure: String?
     private var _lastSuccessSummary: String?
     private var _lastSuccessEvidence: [String: String] = [:]
+    private var _lastTargetVerification: JITTargetVerificationResult?
+    private var _recentTargetVerifications: [JITTargetVerificationResult] = []
 
     public init() {}
 
@@ -566,22 +588,52 @@ public final class JITAttachReportStore: @unchecked Sendable {
         return self._lastSuccessEvidence
     }
 
-    public func record(failure: String?) {
+    public var lastTargetVerification: JITTargetVerificationResult? {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self._lastTargetVerification
+    }
+
+    public var recentTargetVerifications: [JITTargetVerificationResult] {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self._recentTargetVerifications
+    }
+
+    public func record(failure: String?,
+                       verification: JITTargetVerificationResult? = nil) {
         self.lock.lock()
         self._lastFailure = failure
         if failure != nil {
             self._lastSuccessSummary = nil
             self._lastSuccessEvidence = [:]
         }
+        if let verification {
+            self._lastTargetVerification = verification
+            self._recentTargetVerifications.removeAll { $0.bundleID == verification.bundleID && $0.pid == verification.pid }
+            self._recentTargetVerifications.insert(verification, at: 0)
+            if self._recentTargetVerifications.count > 12 {
+                self._recentTargetVerifications = Array(self._recentTargetVerifications.prefix(12))
+            }
+        }
         self.lock.unlock()
     }
 
     public func recordSuccess(summary: String,
-                              evidence: [String: String]) {
+                              evidence: [String: String],
+                              verification: JITTargetVerificationResult? = nil) {
         self.lock.lock()
         self._lastFailure = nil
         self._lastSuccessSummary = summary
         self._lastSuccessEvidence = evidence
+        if let verification {
+            self._lastTargetVerification = verification
+            self._recentTargetVerifications.removeAll { $0.bundleID == verification.bundleID && $0.pid == verification.pid }
+            self._recentTargetVerifications.insert(verification, at: 0)
+            if self._recentTargetVerifications.count > 12 {
+                self._recentTargetVerifications = Array(self._recentTargetVerifications.prefix(12))
+            }
+        }
         self.lock.unlock()
     }
 }

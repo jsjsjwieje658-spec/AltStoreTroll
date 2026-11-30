@@ -205,7 +205,7 @@ struct JITAppLauncher {
             self.bundleCache[identifier] = bundle
             self.cacheLock.unlock()
 
-            return identifier == bundleIdentifier ? bundle : nil
+            return JITSupport.bundleIdentifiersMatch(identifier, bundleIdentifier) ? bundle : nil
         }
 
         for root in roots {
@@ -253,8 +253,26 @@ struct JITAppLauncher {
                                                  "LSApplicationWorkspace raised: " + (exceptionDescription as String))
             return false
         }
+        if opened {
+            return true
+        }
 
-        return opened
+        // Core Data `InstalledApp.bundleIdentifier` stores the pre-resign ID (e.g. `com.foo.app`),
+        // whereas LaunchServices registers the Team-ID-suffixed ID (`com.foo.app.TEAMID`).
+        if let installedMatch = DeviceApps.installed().first(where: {
+            $0.bundleIdentifier != bundleIdentifier && JITSupport.bundleIdentifiersMatch($0.bundleIdentifier, bundleIdentifier)
+        }) {
+            var retryException: NSString?
+            let retryOpened = ALTPerformGuardedBOOL({
+                workspaceType.default.openApplication(withBundleID: installedMatch.bundleIdentifier)
+            }, &retryException)
+            if retryOpened {
+                OperationJournalRecorder.shared.note("enableJIT", "LSApplicationWorkspace opened matched Team-ID bundle \(installedMatch.bundleIdentifier)")
+                return true
+            }
+        }
+
+        return false
     }
 
     // MARK: - Waiting

@@ -48,12 +48,23 @@ struct OnDeviceJITAttacher {
                 "jit.endpoint": self.endpoint ?? "none",
                 "jit.ddi": self.ddiStatus,
                 "jit.reply": self.attachReply ?? "none",
-                "jit.csopsBefore": self.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable"
+                "jit.csopsBefore": self.flagsBefore.map { JITCSFlagsDecoder.format($0) } ?? "unreadable",
+                "jit.csopsAfter": self.flagsAfter.map { JITCSFlagsDecoder.format($0) } ?? "unreadable"
             ]
             if let tv = self.targetVerification {
                 dict["jit.targetVerify.score"] = "\(tv.layersPassed)/\(tv.totalLayers)"
+                dict["jit.targetVerify.origin"] = tv.installOrigin.rawValue
+                dict["jit.targetVerify.remoteWX"] = String(tv.remoteWXProven)
+                dict["jit.targetVerify.activeJIT"] = tv.hasActiveJITPages
+                    ? "\(tv.activeJITRegionCount) regions (\(tv.activeJITMemoryKB) KB)"
+                    : "0 active pages (ready=\(tv.remoteWXProven))"
                 dict["jit.targetVerify.summary"] = tv.summary
+                for line in tv.evidence {
+                    let parts = line.split(separator: "=", maxSplits: 1)
+                    if parts.count == 2 {
+                        dict[String(parts[0])] = String(parts[1])
+                    }
+                }
             }
             return dict
         }
@@ -176,6 +187,131 @@ struct OnDeviceJITAttacher {
         return self.storedAudit
     }
 
+    // MARK: - Deep 7-Layer Target Verification
+
+    /// Runs non-invasive 7-layer JIT verification against an already-running target app (`verifyOnly == true`).
+    /// Does NOT attach `ptrace`; inspects origin, entitlements, `SYS_csops`, `task_for_pid` threads,
+    /// remote `vm_map` `RW->RX` & `RX->RW->RX` W^X capability, active dynamic JIT regions, and liveness.
+    static func verifyRunningTargetJIT(appName: String,
+                                       bundleIdentifier: String?,
+                                       processID: Int32) -> JITTargetVerificationResult {
+        let audit = JITTargetAudit.audit(pid: processID)
+        Self.recordAudit(audit)
+        return self.verifyTargetProcess(
+            pid: processID,
+            appName: appName,
+            bundleIdentifier: bundleIdentifier ?? audit.bundleIdentifier,
+            auditReport: audit,
+            backendMethod: "liveInspect",
+            helperUID: nil,
+            attachSucceeded: true,
+            detachSucceeded: true,
+            verifyOnly: true,
+            inlineProbe: nil
+        )
+    }
+
+    static func verifyTargetProcess(pid: Int32,
+                                    appName: String,
+                                    bundleIdentifier: String?,
+                                    auditReport: JITTargetAudit.Report?,
+                                    backendMethod: String,
+                                    helperUID: UInt32?,
+                                    attachSucceeded: Bool,
+                                    detachSucceeded: Bool,
+                                    verifyOnly: Bool,
+                                    inlineProbe: JITTargetProbeLine?) -> JITTargetVerificationResult {
+        let controller = JITController.shared
+        let audit = auditReport ?? JITTargetAudit.audit(pid: pid)
+        if auditReport == nil {
+            Self.recordAudit(audit)
+        }
+
+        let resolvedBundleID = bundleIdentifier ?? audit.bundleIdentifier ?? appName
+
+        // Poll briefly until CS_DEBUGGED settles, then collect or reuse TARGET_PROBE.
+        var rawAfter: UInt32? = inlineProbe?.csRawReadable == true ? inlineProbe?.csRawFlags : nil
+        var libcAfter: UInt32? = inlineProbe?.csLibcReadable == true ? inlineProbe?.csLibcFlags : nil
+        if rawAfter == nil {
+            for _ in 0..<4 {
+                rawAfter = controller.codeSigningFlagsRaw(of: pid)
+                libcAfter = controller.codeSigningFlagsLibc(of: pid)
+                let effective = rawAfter ?? libcAfter
+                if let effective, JITSupport.isDebugged(csFlags: effective) {
+                    break
+                }
+                usleep(50_000)
+            }
+        }
+
+        let probe: JITTargetProbeLine?
+        if let inlineProbe {
+            probe = inlineProbe
+        } else {
+            probe = TrollStoreJIT.verifyTargetOnly(
+                bundleIdentifier: resolvedBundleID,
+                targetPID: pid,
+                executableName: appName
+            )
+        }
+
+        if rawAfter == nil, let probe, probe.csRawReadable {
+            rawAfter = probe.csRawFlags
+        }
+        if libcAfter == nil, let probe, probe.csLibcReadable {
+            libcAfter = probe.csLibcFlags
+        }
+
+        var tracedInt: Int32 = 0
+        let tracedReadable = ALTProcessIsTraced(pid, &tracedInt) == 0
+        let alive = probe?.processAlive ?? ((kill(pid, 0) == 0) || (errno != ESRCH))
+
+        let canInspectTask: Bool = {
+            #if targetEnvironment(simulator)
+            return false
+            #else
+            return TrollStoreJIT.canUseInAppRootHelper
+                || EntitlementReader.hasEntitlement(ReadinessEntitlements.taskForPIDAllow)
+            #endif
+        }()
+
+        let snapshot = JITTargetVerificationSnapshot(
+            appName: appName,
+            bundleID: resolvedBundleID,
+            pid: pid,
+            installOrigin: audit.installOrigin,
+            verifyOnly: verifyOnly,
+            binaryEntitlementVerdict: audit.amfiVerdict,
+            entitlementSummary: audit.capabilitySummary,
+            backendMethod: backendMethod,
+            helperElevatedUID: helperUID ?? probe?.verifierEUID,
+            attachSucceeded: attachSucceeded,
+            detachSucceeded: detachSucceeded,
+            postRawCSFlags: rawAfter,
+            postLibcCSFlags: libcAfter,
+            postTraced: probe?.traced ?? (tracedReadable ? (tracedInt != 0) : nil),
+            processAlive: alive,
+            probe: probe,
+            requireDeepProbe: canInspectTask
+        )
+        let result = JITTargetVerifier.evaluate(snapshot)
+
+        OperationJournalRecorder.shared.note("enableJIT", result.summary)
+        ServerActivityLog.shared.append(category: "jit", message: result.summary)
+        ServerActivityLog.shared.append(
+            category: "jit",
+            message: "  [\(result.installOrigin.shortTag)] caps=\(audit.capabilitySummary) | \(audit.installOrigin.securityNote)"
+        )
+        for layer in result.layers {
+            ServerActivityLog.shared.append(
+                category: "jit",
+                message: "  [\(layer.statusBadge)] \(layer.title): \(layer.detail)"
+            )
+        }
+
+        return result
+    }
+
     // MARK: - Public entry points
 
     /// Enables JIT for a process via self-contained TrollStore-style JIT (`TrollStoreJIT`)
@@ -262,50 +398,33 @@ struct OnDeviceJITAttacher {
                                                    pid: nil,
                                                    candidates: self.runningProcesses())?.pid
                     if let verifyPID, verifyPID > 0 {
-                        var rawAfter: UInt32?
-                        var libcAfter: UInt32?
-                        for _ in 0..<4 {
-                            rawAfter = controller.codeSigningFlagsRaw(of: verifyPID)
-                            libcAfter = controller.codeSigningFlagsLibc(of: verifyPID)
-                            let effective = rawAfter ?? libcAfter
-                            if let effective, JITSupport.isDebugged(csFlags: effective) {
-                                break
-                            }
-                            usleep(60_000)
-                        }
-
-                        var tracedInt: Int32 = 0
-                        let tracedReadable = ALTProcessIsTraced(verifyPID, &tracedInt) == 0
-                        let alive = (kill(verifyPID, 0) == 0) || (errno != ESRCH)
-                        let auditVerdict = targetAudit?.amfiVerdict ?? JITTargetAudit.audit(pid: verifyPID).amfiVerdict
-
-                        let targetSnapshot = JITTargetVerificationSnapshot(
-                            bundleID: targetBundleID ?? displayName,
+                        let verification = self.verifyTargetProcess(
                             pid: verifyPID,
-                            binaryEntitlementVerdict: auditVerdict,
-                            helperElevatedUID: helperResult.helperUID,
+                            appName: displayName,
+                            bundleIdentifier: targetBundleID,
+                            auditReport: targetAudit,
+                            backendMethod: helperResult.source.rawValue,
+                            helperUID: helperResult.helperUID,
                             attachSucceeded: (helperResult.attachErrno ?? 0) == 0,
                             detachSucceeded: (helperResult.detachErrno ?? 0) == 0,
-                            postRawCSFlags: rawAfter,
-                            postLibcCSFlags: libcAfter,
-                            postTraced: tracedReadable ? (tracedInt != 0) : nil,
-                            processAlive: alive
+                            verifyOnly: false,
+                            inlineProbe: helperResult.parsedTargetProbe
                         )
-                        let verification = JITTargetVerifier.evaluate(targetSnapshot)
-                        OperationJournalRecorder.shared.note("enableJIT", verification.summary)
-                        ServerActivityLog.shared.append(category: "jit", message: verification.summary)
 
                         if verification.passed {
                             let endpointLabel = helperResult.source == .inAppRootHelper
                                 ? "in-app root helper (persona 99, uid \(helperResult.helperUID ?? 0))"
                                 : "in-app direct ptrace"
+                            let rawAfter = verification.layers.first { $0.id == .kernelCSFlags } != nil
+                                ? (helperResult.afterRawFlags ?? controller.codeSigningFlagsRaw(of: verifyPID) ?? controller.codeSigningFlagsLibc(of: verifyPID))
+                                : controller.codeSigningFlagsRaw(of: verifyPID)
                             return .success(Outcome(pid: verifyPID,
                                                     processName: displayName,
                                                     via: helperResult.source.rawValue,
                                                     endpoint: endpointLabel,
                                                     ddiStatus: "not-needed",
                                                     flagsBefore: beforeFlags,
-                                                    flagsAfter: rawAfter ?? libcAfter,
+                                                    flagsAfter: rawAfter ?? helperResult.afterRawFlags,
                                                     attachReply: "verified \(verification.layersPassed)/\(verification.totalLayers)",
                                                     targetVerification: verification))
                         }
@@ -407,27 +526,19 @@ struct OnDeviceJITAttacher {
             ServerActivityLog.shared.append(category: "jit", message: "self \(helperResult.source.rawValue): \(helperResult.summary)")
 
             if helperResult.succeeded {
-                usleep(80_000)
-                let rawAfter = controller.codeSigningFlagsRaw(of: selfPID)
-                let libcAfter = controller.codeSigningFlagsLibc(of: selfPID)
-                let after = rawAfter ?? libcAfter
-                var tracedInt: Int32 = 0
-                let tracedOK = ALTProcessIsTraced(selfPID, &tracedInt) == 0 ? (tracedInt != 0) : nil
-
-                let verification = JITTargetVerifier.evaluate(
-                    JITTargetVerificationSnapshot(
-                        bundleID: selfBundleID.isEmpty ? "AltStore" : selfBundleID,
-                        pid: selfPID,
-                        binaryEntitlementVerdict: "allows",
-                        helperElevatedUID: helperResult.helperUID,
-                        attachSucceeded: true,
-                        detachSucceeded: (helperResult.detachErrno ?? 0) == 0,
-                        postRawCSFlags: rawAfter,
-                        postLibcCSFlags: libcAfter,
-                        postTraced: tracedOK,
-                        processAlive: true
-                    )
+                let verification = self.verifyTargetProcess(
+                    pid: selfPID,
+                    appName: "AltStore",
+                    bundleIdentifier: selfBundleID.isEmpty ? "io.altstore.AltStore" : selfBundleID,
+                    auditReport: nil,
+                    backendMethod: helperResult.source.rawValue,
+                    helperUID: helperResult.helperUID,
+                    attachSucceeded: true,
+                    detachSucceeded: (helperResult.detachErrno ?? 0) == 0,
+                    verifyOnly: false,
+                    inlineProbe: helperResult.parsedTargetProbe
                 )
+                let after = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlagsLibc(of: selfPID)
                 if verification.passed, let after, JITSupport.isDebugged(csFlags: after) {
                     let endpointLabel: String
                     switch helperResult.source {
@@ -989,6 +1100,22 @@ struct OnDeviceJITAttacher {
                         return .failure(.targetNotDebuggable(pid: pid, summary: auditSummary))
                     }
 
+                    let verification = self.verifyTargetProcess(
+                        pid: pid,
+                        appName: displayName,
+                        bundleIdentifier: bundleIdentifier,
+                        auditReport: nil,
+                        backendMethod: "lockdownDebugServer",
+                        helperUID: nil,
+                        attachSucceeded: true,
+                        detachSucceeded: true,
+                        verifyOnly: false,
+                        inlineProbe: nil
+                    )
+                    if !verification.passed {
+                        return .failure(.targetNotDebuggable(pid: pid, summary: verification.failureReason ?? verification.summary))
+                    }
+
                     return .success(Outcome(pid: pid,
                                             processName: displayName,
                                             via: "lockdownDebugServer",
@@ -996,7 +1123,8 @@ struct OnDeviceJITAttacher {
                                             ddiStatus: "mounted",
                                             flagsBefore: beforeFlags,
                                             flagsAfter: afterFlags,
-                                            attachReply: "\(attachResp) / D=\(detachResp)"))
+                                            attachReply: "\(attachResp) / D=\(detachResp)",
+                                            targetVerification: verification))
                 }
             } catch let failure as Failure {
                 return .failure(failure)
@@ -1050,6 +1178,23 @@ struct OnDeviceJITAttacher {
         let pid = JITSupport.matchProcess(name: paths.executableName ?? displayName,
                                            pid: nil,
                                            candidates: self.runningProcesses())?.pid ?? 0
+        let verification: JITTargetVerificationResult? = pid > 0
+            ? self.verifyTargetProcess(
+                pid: pid,
+                appName: paths.executableName ?? displayName,
+                bundleIdentifier: bundleIdentifier,
+                auditReport: nil,
+                backendMethod: "lockdownDebugServer-launch",
+                helperUID: nil,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                verifyOnly: false,
+                inlineProbe: nil
+            )
+            : nil
+        if let verification, !verification.passed {
+            return .failure(.targetNotDebuggable(pid: pid, summary: verification.failureReason ?? verification.summary))
+        }
         return .success(Outcome(pid: pid,
                                 processName: paths.executableName ?? displayName,
                                 via: "lockdownDebugServer-launch",
@@ -1057,7 +1202,8 @@ struct OnDeviceJITAttacher {
                                 ddiStatus: "mounted",
                                 flagsBefore: nil,
                                 flagsAfter: pid > 0 ? JITController.shared.codeSigningFlags(of: pid) : nil,
-                                attachReply: "\(launchResp) / D=\(detachResp)"))
+                                attachReply: "\(launchResp) / D=\(detachResp)",
+                                targetVerification: verification))
     }
 
     // MARK: - Shared RSD DebugProxy Session (iOS 17.0+)
@@ -1139,14 +1285,32 @@ struct OnDeviceJITAttacher {
                 return .failure(.targetNotDebuggable(pid: resolvedPID, summary: summary))
             }
 
+            let viaName = txmMode ? "\(via)+txm" : via
+            let verification = self.verifyTargetProcess(
+                pid: resolvedPID,
+                appName: displayName,
+                bundleIdentifier: bundleIdentifier,
+                auditReport: nil,
+                backendMethod: viaName,
+                helperUID: nil,
+                attachSucceeded: true,
+                detachSucceeded: true,
+                verifyOnly: false,
+                inlineProbe: nil
+            )
+            if !verification.passed {
+                return .failure(.targetNotDebuggable(pid: resolvedPID, summary: verification.failureReason ?? verification.summary))
+            }
+
             return .success(Outcome(pid: resolvedPID,
                                     processName: displayName,
-                                    via: txmMode ? "\(via)+txm" : via,
+                                    via: viaName,
                                     endpoint: endpointLabel,
                                     ddiStatus: "mounted",
                                     flagsBefore: beforeFlags,
                                     flagsAfter: afterFlags,
-                                    attachReply: "\(attachReply) / D=\(detachReply)"))
+                                    attachReply: "\(attachReply) / D=\(detachReply)",
+                                    targetVerification: verification))
         } catch {
             return .failure(.debugServerFailed(error.localizedDescription))
         }
