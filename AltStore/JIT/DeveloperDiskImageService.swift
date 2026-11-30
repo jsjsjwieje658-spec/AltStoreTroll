@@ -311,6 +311,53 @@ final class DeveloperDiskImageService {
             throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
+        try self.ensureLegacyMounted(using: lockdown,
+                                     pairingHandle: pairingHandle,
+                                     host: host,
+                                     osMajor: osMajor,
+                                     osMinor: osMinor,
+                                     progressHandler: progressHandler)
+    }
+
+    /// Reuses an existing authenticated `LockdownClient` session so `lockdownd` stays
+    /// continuous across AMFI, `MobileImageMounter`, and `debugserver` on iOS 14–16.
+    func ensureLegacyMounted(using lockdown: OpaquePointer,
+                             host: String,
+                             pairingBytes: Data,
+                             osMajor: Int,
+                             osMinor: Int,
+                             progressHandler: ((Double, String) -> Void)? = nil) throws {
+        var pairingHandle: OpaquePointer?
+        let pfErr = pairingBytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return idevice_pairing_file_from_bytes(ptr, UInt(pairingBytes.count), &pairingHandle)
+        }
+        if let pfErr {
+            let msg = JITPairingStore.consumeFFIErrorMessage(pfErr, fallback: "Invalid Lockdown pairing file")
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard let pairingHandle else {
+            throw NSError(domain: "io.altstore.JIT.DDI", code: -14, userInfo: [
+                NSLocalizedDescriptionKey: "Lockdown pairing file handle was nil."
+            ])
+        }
+        defer { idevice_pairing_file_free(pairingHandle) }
+
+        try self.ensureLegacyMounted(using: lockdown,
+                                     pairingHandle: pairingHandle,
+                                     host: host,
+                                     osMajor: osMajor,
+                                     osMinor: osMinor,
+                                     progressHandler: progressHandler)
+    }
+
+    private func ensureLegacyMounted(using lockdown: OpaquePointer,
+                                     pairingHandle: OpaquePointer,
+                                     host: String,
+                                     osMajor: Int,
+                                     osMinor: Int,
+                                     progressHandler: ((Double, String) -> Void)? = nil) throws {
+
         var mounterPort: UInt16 = 0
         var mounterSSL = false
         let startErr = "com.apple.mobile.mobile_image_mounter".withCString { servicePtr in

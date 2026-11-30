@@ -230,9 +230,14 @@ struct OnDeviceJITAttacher {
         }
 
         let displayName = matchedLocal?.name ?? processName ?? bundleIdentifier ?? "App"
-        let targetBundleID = bundleIdentifier
-            ?? targetAudit?.bundleIdentifier
+        let fallbackBundleID = bundleIdentifier
             ?? Self.hintedBundleIdentifier(for: matchedLocal?.name ?? processName)
+        let targetBundleID: String?
+        if let candidatePID, candidatePID > 0 {
+            targetBundleID = targetAudit?.bundleIdentifier ?? fallbackBundleID
+        } else {
+            targetBundleID = fallbackBundleID ?? targetAudit?.bundleIdentifier
+        }
 
         var fastPathNotes: [String] = []
 
@@ -240,9 +245,20 @@ struct OnDeviceJITAttacher {
             // Rung 1: Pairing-free TrollStore / TrollStoreLite helper (`trollstorehelper enable-jit`)
             if TrollStoreJIT.isAvailable, let targetBundleID {
                 let beforeFlags = candidatePID.flatMap { controller.codeSigningFlags(of: $0) }
-                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: targetBundleID)
-                OperationJournalRecorder.shared.note("enableJIT", "rung1 trollstoreHelper: \(helperResult.summary)")
-                ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper: \(helperResult.summary)")
+                var helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: targetBundleID)
+                OperationJournalRecorder.shared.note("enableJIT", "rung1 trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
+                ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
+
+                if !helperResult.succeeded,
+                   let altBundleID = fallbackBundleID,
+                   altBundleID != targetBundleID {
+                    let retryResult = TrollStoreJIT.enableJIT(bundleIdentifier: altBundleID)
+                    OperationJournalRecorder.shared.note("enableJIT", "rung1 trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
+                    ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
+                    if retryResult.succeeded {
+                        helperResult = retryResult
+                    }
+                }
 
                 if helperResult.succeeded {
                     let verifyPID = candidatePID
@@ -289,7 +305,16 @@ struct OnDeviceJITAttacher {
 
                     if jbResult.succeeded {
                         usleep(50_000)
-                        let afterFlags = controller.codeSigningFlags(of: jbPID)
+                        let afterDiag = controller.codeSigningFlagsComparison(of: jbPID)
+                        let afterFlags = afterDiag.effective
+                        if afterDiag.hookMasked,
+                           let raw = afterDiag.raw,
+                           let libc = afterDiag.libc {
+                            OperationJournalRecorder.shared.note(
+                                "enableJIT",
+                                "csops hook masked pid \(jbPID): raw=0x\(String(raw, radix: 16)) libc=0x\(String(libc, radix: 16))"
+                            )
+                        }
                         if let afterFlags, JITSupport.isDebugged(csFlags: afterFlags) {
                             return .success(Outcome(pid: jbPID,
                                                     processName: displayName,
@@ -298,7 +323,7 @@ struct OnDeviceJITAttacher {
                                                     ddiStatus: "not-needed",
                                                     flagsBefore: beforeFlags,
                                                     flagsAfter: afterFlags,
-                                                    attachReply: "rc=0",
+                                                    attachReply: afterDiag.hookMasked ? "rc=0(raw-csops)" : "rc=0",
                                                     wasAlreadyDebugged: false))
                         }
                         fastPathNotes.append("jailbreakBridge returned 0 but csops stayed \(afterFlags.map { "0x" + String($0, radix: 16) } ?? "nil")")
@@ -805,7 +830,8 @@ struct OnDeviceJITAttacher {
             return .failure(.endpointUnreachable(.lockdownTCP))
         }
 
-        // Start a shared Lockdown heartbeat (`Marco`/`Polo`) for the duration of DDI mount + debugserver.
+        // Start a shared Lockdown heartbeat (`Marco`/`Polo`) and keep its lockdownd connection open
+        // for the entire duration of DDI mount + debugserver.
         let heartbeatSession: LockdownHeartbeatSession?
         do {
             heartbeatSession = try LockdownHeartbeatSession.start(host: host, pairingBytes: pairingBytes)
@@ -814,16 +840,30 @@ struct OnDeviceJITAttacher {
         }
         defer { heartbeatSession?.stop() }
 
+        // Keep one authenticated lockdownd client open across AMFI Developer Mode check,
+        // MobileImageMounter DDI mount, and debugserver service launch/session.
+        let controlLockdown: OpaquePointer
+        do {
+            controlLockdown = try Self.openLockdownClient(host: host,
+                                                          port: EndpointDiscoveryPlanner.lockdownPort,
+                                                          pairingBytes: pairingBytes,
+                                                          label: "AltStore-ControlLockdown")
+        } catch {
+            return .failure(.debugServerFailed(error.localizedDescription))
+        }
+        defer { lockdownd_client_free(controlLockdown) }
+
         // Check Developer Mode status on iOS 16+ (and reveal UI option if disabled)
-        if osMajor >= 16, Self.checkDeveloperModeDisabledOverLockdown(host: host, pairingBytes: pairingBytes) == true {
+        if osMajor >= 16,
+           Self.checkDeveloperModeDisabled(using: controlLockdown, host: host, pairingBytes: pairingBytes) == true {
             return .failure(.developerModeDisabled)
         }
 
-        // Ensure Legacy DDI is mounted with a retained LockdownClient queried right after opening ImageMounter
+        // Ensure Legacy DDI is mounted with the retained LockdownClient
         do {
-            try DeveloperDiskImageService.shared.ensureLegacyMountedOverHost(
+            try DeveloperDiskImageService.shared.ensureLegacyMounted(
+                using: controlLockdown,
                 host: host,
-                port: EndpointDiscoveryPlanner.lockdownPort,
                 pairingBytes: pairingBytes,
                 osMajor: osMajor,
                 osMinor: osMinor
@@ -831,44 +871,6 @@ struct OnDeviceJITAttacher {
         } catch {
             return .failure(.developerDiskMountFailed(error.localizedDescription))
         }
-
-        // Start debugserver service via a retained lockdownd client kept open until debugSession closes
-        var debugLockdown: OpaquePointer?
-        defer {
-            if let debugLockdown {
-                lockdownd_client_free(debugLockdown)
-            }
-        }
-
-        let debugPort: UInt16
-        let useSSL: Bool
-        let startedServiceName: String
-        do {
-            let lockdown = try Self.openLockdownClient(host: host,
-                                                       port: EndpointDiscoveryPlanner.lockdownPort,
-                                                       pairingBytes: pairingBytes,
-                                                       label: "AltStore-DebugLockdown")
-            debugLockdown = lockdown
-            let service = try Self.startLockdownDebugServerService(using: lockdown)
-            debugPort = service.port
-            useSSL = service.ssl
-            startedServiceName = service.serviceName
-        } catch {
-            return .failure(.debugServerFailed(error.localizedDescription))
-        }
-
-        // Connect TCP socket to debugPort, upgrade to TLS session when required, and speak GDB RSP
-        let debugSession: LockdownDebugSession
-        do {
-            debugSession = try Self.connectLockdownDebugSession(host: host,
-                                                                port: debugPort,
-                                                                useSSL: useSSL,
-                                                                serviceName: startedServiceName,
-                                                                pairingBytes: pairingBytes)
-        } catch {
-            return .failure(.debugServerFailed(error.localizedDescription))
-        }
-        defer { debugSession.close() }
 
         // Resolve target PID or bundle paths for pre-17 attach/launch
         var resolvedPID = targetPID
@@ -878,48 +880,96 @@ struct OnDeviceJITAttacher {
 
         let displayName = processName ?? bundleIdentifier ?? "App"
 
+        func openDebugSession(useRootIdentity: Bool, maxTLS12: Bool) throws -> (session: LockdownDebugSession, port: UInt16) {
+            let service = try Self.startLockdownDebugServerService(using: controlLockdown)
+            let session = try Self.connectLockdownDebugSession(
+                host: host,
+                port: service.port,
+                useSSL: service.ssl,
+                serviceName: service.serviceName,
+                pairingBytes: pairingBytes,
+                useRootIdentity: useRootIdentity,
+                maxTLS12: maxTLS12
+            )
+            return (session, service.port)
+        }
+
+        func withDebugSessionFallback<T>(_ body: (LockdownDebugSession, UInt16) throws -> T) throws -> T {
+            do {
+                let primary = try openDebugSession(useRootIdentity: false, maxTLS12: false)
+                defer { primary.session.close() }
+                return try body(primary.session, primary.port)
+            } catch let primaryError as NSError where LockdownDebugSession.shouldRetryWithRootTLS12Fallback(primaryError) {
+                let fallback = try openDebugSession(useRootIdentity: true, maxTLS12: true)
+                defer { fallback.session.close() }
+                return try body(fallback.session, fallback.port)
+            }
+        }
+
         if let pid = resolvedPID {
             let beforeFlags = JITController.shared.codeSigningFlags(of: pid)
             let attachCmd = DebugserverRSP.formatVAttach(pid: pid, padded: true)
             do {
-                let attachResp = try debugSession.sendCommand(attachCmd)
-                let parsed = DebugserverRSP.parseResponse(attachResp)
-                if DebugserverRSP.isNotRunningResponse(parsed) {
-                    // Fall through to launch via installation_proxy if bundleIdentifier is known
+                enum AttachStep {
+                    case notRunning
+                    case errorReply(code: String, raw: String)
+                    case attached(port: UInt16, attachReply: String, detachReply: String)
+                }
+
+                let step: AttachStep = try withDebugSessionFallback { debugSession, debugPort in
+                    let attachResp = try debugSession.sendCommand(attachCmd)
+                    let parsed = DebugserverRSP.parseResponse(attachResp)
+                    if DebugserverRSP.isNotRunningResponse(parsed) {
+                        return .notRunning
+                    }
+                    if case .error(let code, let raw) = parsed {
+                        return .errorReply(code: code, raw: raw)
+                    }
+                    let detachResp = try debugSession.sendCommand("D")
+                    return .attached(port: debugPort, attachReply: attachResp, detachReply: detachResp)
+                }
+
+                switch step {
+                case .notRunning:
                     if let bundleIdentifier {
-                        return try self.launchAndDetachPre17(host: host,
-                                                             pairingBytes: pairingBytes,
-                                                             bundleIdentifier: bundleIdentifier,
-                                                             displayName: displayName,
-                                                             debugSession: debugSession)
+                        return try withDebugSessionFallback { debugSession, debugPort in
+                            try self.launchAndDetachPre17(host: host,
+                                                          debugPort: debugPort,
+                                                          pairingBytes: pairingBytes,
+                                                          bundleIdentifier: bundleIdentifier,
+                                                          displayName: displayName,
+                                                          debugSession: debugSession)
+                        }
                     }
                     return .failure(.processNotFound(displayName))
-                }
-                if case .error(let code, let raw) = parsed {
+
+                case .errorReply(let code, let raw):
                     return .failure(.debugServerFailed("debugserver \(attachCmd) failed with E\(code) (\(raw))."))
+
+                case .attached(let debugPort, let attachResp, let detachResp):
+                    usleep(80_000)
+                    let afterFlags = JITController.shared.codeSigningFlags(of: pid)
+
+                    if let afterFlags,
+                       let tracerFlags = JITController.shared.codeSigningFlags,
+                       afterFlags != tracerFlags,
+                       !JITSupport.isDebugged(csFlags: afterFlags) {
+                        let auditSummary = JITTargetAudit.audit(pid: pid).summary
+                        return .failure(.targetNotDebuggable(pid: pid, summary: auditSummary))
+                    }
+
+                    return .success(Outcome(pid: pid,
+                                            processName: displayName,
+                                            via: "lockdownDebugServer",
+                                            endpoint: "\(host):\(debugPort)",
+                                            ddiStatus: "mounted",
+                                            flagsBefore: beforeFlags,
+                                            flagsAfter: afterFlags,
+                                            attachReply: "\(attachResp) / D=\(detachResp)",
+                                            wasAlreadyDebugged: false))
                 }
-
-                let detachResp = try debugSession.sendCommand("D")
-                usleep(80_000)
-                let afterFlags = JITController.shared.codeSigningFlags(of: pid)
-
-                if let afterFlags,
-                   let tracerFlags = JITController.shared.codeSigningFlags,
-                   afterFlags != tracerFlags,
-                   !JITSupport.isDebugged(csFlags: afterFlags) {
-                    let auditSummary = JITTargetAudit.audit(pid: pid).summary
-                    return .failure(.targetNotDebuggable(pid: pid, summary: auditSummary))
-                }
-
-                return .success(Outcome(pid: pid,
-                                        processName: displayName,
-                                        via: "lockdownDebugServer",
-                                        endpoint: "\(host):\(debugPort)",
-                                        ddiStatus: "mounted",
-                                        flagsBefore: beforeFlags,
-                                        flagsAfter: afterFlags,
-                                        attachReply: "\(attachResp) / D=\(detachResp)",
-                                        wasAlreadyDebugged: false))
+            } catch let failure as Failure {
+                return .failure(failure)
             } catch {
                 return .failure(.debugServerFailed(error.localizedDescription))
             }
@@ -927,11 +977,14 @@ struct OnDeviceJITAttacher {
 
         if let bundleIdentifier {
             do {
-                return try self.launchAndDetachPre17(host: host,
-                                                     pairingBytes: pairingBytes,
-                                                     bundleIdentifier: bundleIdentifier,
-                                                     displayName: displayName,
-                                                     debugSession: debugSession)
+                return try withDebugSessionFallback { debugSession, debugPort in
+                    try self.launchAndDetachPre17(host: host,
+                                                  debugPort: debugPort,
+                                                  pairingBytes: pairingBytes,
+                                                  bundleIdentifier: bundleIdentifier,
+                                                  displayName: displayName,
+                                                  debugSession: debugSession)
+                }
             } catch let failure as Failure {
                 return .failure(failure)
             } catch {
@@ -943,6 +996,7 @@ struct OnDeviceJITAttacher {
     }
 
     private static func launchAndDetachPre17(host: String,
+                                             debugPort: UInt16 = 62078,
                                              pairingBytes: Data,
                                              bundleIdentifier: String,
                                              displayName: String,
@@ -969,7 +1023,7 @@ struct OnDeviceJITAttacher {
         return .success(Outcome(pid: pid,
                                 processName: paths.executableName ?? displayName,
                                 via: "lockdownDebugServer-launch",
-                                endpoint: "\(host):62078",
+                                endpoint: "\(host):\(debugPort)",
                                 ddiStatus: "mounted",
                                 flagsBefore: nil,
                                 flagsAfter: pid > 0 ? JITController.shared.codeSigningFlags(of: pid) : nil,
@@ -1254,6 +1308,16 @@ struct OnDeviceJITAttacher {
             return nil
         }
         usleep(350_000)
+        var st: Int32 = 0
+        var waited = waitpid(probePID, &st, WNOHANG)
+        if waited < 0 && errno == EINTR {
+            waited = waitpid(probePID, &st, WNOHANG)
+        }
+        if waited != 0 {
+            kill(probePID, SIGKILL)
+            _ = waitpid(probePID, &st, 0)
+            return nil
+        }
         return probePID
     }
 
@@ -1300,10 +1364,21 @@ struct OnDeviceJITAttacher {
             } else {
                 let jbResult = JailbreakBridge.markDebugged(pid: jbProbePID)
                 usleep(50_000)
-                let afterFlags = JITController.shared.codeSigningFlags(of: jbProbePID)
+                let afterDiag = JITController.shared.codeSigningFlagsComparison(of: jbProbePID)
+                let afterFlags = afterDiag.effective
                 test.jailbreakBridgeWorked = jbResult.succeeded && (afterFlags.map(JITSupport.isDebugged) ?? false)
-                test.notes.append("JailbreakBridge probe: \(jbResult.detail)")
+                var note = "JailbreakBridge probe: \(jbResult.detail)"
+                if let afterFlags {
+                    note += " [csops=0x\(String(afterFlags, radix: 16))"
+                    if afterDiag.hookMasked, let libc = afterDiag.libc {
+                        note += ", libc-masked=0x\(String(libc, radix: 16))"
+                    }
+                    note += "]"
+                }
+                test.notes.append(note)
             }
+        } else if JailbreakBridge.isAvailable {
+            test.notes.append("JailbreakBridge probe skipped: probe child exited before check")
         }
 
         switch strategy {
@@ -1324,8 +1399,9 @@ struct OnDeviceJITAttacher {
         }
 
         guard test.hasPairing, test.endpoint != nil else {
-            OperationJournalRecorder.shared.note("jit-selftest", test.verdict)
-            ServerActivityLog.shared.append(category: "jit", message: "self-test: " + test.verdict)
+            let summaryLine = "\(test.verdict) | evidence=\(test.evidence)"
+            OperationJournalRecorder.shared.note("jit-selftest", summaryLine)
+            ServerActivityLog.shared.append(category: "jit", message: "self-test: " + summaryLine)
             return test
         }
 
@@ -1369,20 +1445,34 @@ struct OnDeviceJITAttacher {
 
         case .failure(let failure):
             switch failure {
+            case .pairingMissing, .endpointUnreachable:
+                test.ddiMounted = false
+                test.notes.append(failure.errorDescription ?? "endpoint unavailable")
             case .developerModeDisabled:
                 test.developerModeOK = false
+                test.ddiMounted = false
             case .developerDiskMountFailed(let msg):
                 test.developerModeOK = true
                 test.ddiMounted = false
                 test.notes.append(msg)
-            default:
+            case .debugServerFailed(let msg), .selfJITFailed(let msg):
+                test.developerModeOK = true
                 test.ddiMounted = true
-                test.notes.append(failure.errorDescription ?? "unknown failure")
+                test.notes.append(msg)
+            case .targetNotDebuggable(_, let msg):
+                test.developerModeOK = true
+                test.ddiMounted = true
+                test.notes.append(msg)
+            case .processNotFound(let name):
+                test.developerModeOK = true
+                test.ddiMounted = true
+                test.notes.append("Probe process \(name) was not found")
             }
         }
 
-        OperationJournalRecorder.shared.note("jit-selftest", test.verdict)
-        ServerActivityLog.shared.append(category: "jit", message: "self-test: " + test.verdict)
+        let summaryLine = "\(test.verdict) | evidence=\(test.evidence) | notes=\(test.notes.joined(separator: "; "))"
+        OperationJournalRecorder.shared.note("jit-selftest", summaryLine)
+        ServerActivityLog.shared.append(category: "jit", message: "self-test: " + summaryLine)
         return test
     }
 
@@ -1478,8 +1568,18 @@ struct OnDeviceJITAttacher {
     private final class LockdownHeartbeatSession: @unchecked Sendable {
         private let lock = NSLock()
         private var stopRequested = false
+        private var lockdown: OpaquePointer?
 
-        private init() {}
+        private init(lockdown: OpaquePointer) {
+            self.lockdown = lockdown
+        }
+
+        deinit {
+            if let lockdown = self.lockdown {
+                lockdownd_client_free(lockdown)
+                self.lockdown = nil
+            }
+        }
 
         static func start(host: String, pairingBytes: Data) throws -> LockdownHeartbeatSession? {
             let lockdown = try OnDeviceJITAttacher.openLockdownClient(
@@ -1488,7 +1588,12 @@ struct OnDeviceJITAttacher {
                 pairingBytes: pairingBytes,
                 label: "AltStore-Heartbeat-Lockdown"
             )
-            defer { lockdownd_client_free(lockdown) }
+            var ownsLockdown = true
+            defer {
+                if ownsLockdown {
+                    lockdownd_client_free(lockdown)
+                }
+            }
 
             var hbPort: UInt16 = 0
             var hbSSL = false
@@ -1560,7 +1665,10 @@ struct OnDeviceJITAttacher {
                 throw NSError(domain: "io.altstore.JIT", code: -35, userInfo: [NSLocalizedDescriptionKey: msg])
             }
 
-            let session = LockdownHeartbeatSession()
+            // Retain the originating `lockdown` handle inside the session so lockdownd does not
+            // tear down services started while heartbeat is running.
+            ownsLockdown = false
+            let session = LockdownHeartbeatSession(lockdown: lockdown)
             let box = SendableOpaqueBox(hb)
             DispatchQueue.global(qos: .utility).async {
                 defer { heartbeat_client_free(box.pointer) }
@@ -1586,7 +1694,13 @@ struct OnDeviceJITAttacher {
         func stop() {
             self.lock.lock()
             self.stopRequested = true
+            let clientToFree = self.lockdown
+            self.lockdown = nil
             self.lock.unlock()
+
+            if let clientToFree {
+                lockdownd_client_free(clientToFree)
+            }
         }
 
         private func isStopping() -> Bool {
@@ -1802,7 +1916,12 @@ struct OnDeviceJITAttacher {
             return nil
         }
         defer { lockdownd_client_free(lockdown) }
+        return Self.checkDeveloperModeDisabled(using: lockdown, host: host, pairingBytes: pairingBytes)
+    }
 
+    private static func checkDeveloperModeDisabled(using lockdown: OpaquePointer,
+                                                   host: String,
+                                                   pairingBytes: Data) -> Bool? {
         var val: plist_t?
         if let valErr = lockdownd_get_value(lockdown, "DeveloperModeStatus", "com.apple.security.mac.amfi", &val) {
             idevice_error_free(valErr)
@@ -1895,13 +2014,21 @@ struct OnDeviceJITAttacher {
     }
 
     private final class LockdownDebugSession {
+        private static let transportRetryKey = "ALTLockdownDebugTransportRetryable"
+
         private var fd: Int32 = -1
         private var sslCtx: OpaquePointer?
         private var ssl: OpaquePointer?
-        private var noAckMode = false
+        private let noAckMode = false
+        private var receivedAnyPacket = false
         private var rxBuffer = Data()
 
-        init(host: String, port: UInt16, tls: Bool, pairingBytes: Data) throws {
+        init(host: String,
+             port: UInt16,
+             tls: Bool,
+             pairingBytes: Data,
+             useRootIdentity: Bool = false,
+             maxTLS12: Bool = false) throws {
             guard let addrData = JITEndpointDiscovery.sockaddrData(host: host, port: port),
                   addrData.count <= MemoryLayout<sockaddr_storage>.size else {
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
@@ -1923,7 +2050,7 @@ struct OnDeviceJITAttacher {
             _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
             var noDelay: Int32 = 1
             _ = Darwin.setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &noDelay, socklen_t(MemoryLayout<Int32>.size))
-            var timeout = timeval(tv_sec: 10, tv_usec: 0)
+            var timeout = timeval(tv_sec: 30, tv_usec: 0)
             _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             _ = Darwin.setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
@@ -1942,7 +2069,9 @@ struct OnDeviceJITAttacher {
 
             if tls {
                 do {
-                    try self.upgradeToTLS(pairingBytes: pairingBytes)
+                    try self.upgradeToTLS(pairingBytes: pairingBytes,
+                                          useRootIdentity: useRootIdentity,
+                                          maxTLS12: maxTLS12)
                 } catch {
                     self.close()
                     throw error
@@ -1952,6 +2081,11 @@ struct OnDeviceJITAttacher {
 
         deinit {
             self.close()
+        }
+
+        static func shouldRetryWithRootTLS12Fallback(_ error: NSError) -> Bool {
+            error.domain == "io.altstore.JIT"
+                && (error.userInfo[Self.transportRetryKey] as? Bool) == true
         }
 
         func close() {
@@ -1970,7 +2104,9 @@ struct OnDeviceJITAttacher {
             }
         }
 
-        private func upgradeToTLS(pairingBytes: Data) throws {
+        private func upgradeToTLS(pairingBytes: Data,
+                                  useRootIdentity: Bool,
+                                  maxTLS12: Bool) throws {
             guard let material = PairingFileClassifier.extractLockdownIdentityMaterial(from: pairingBytes) else {
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
                     NSLocalizedDescriptionKey: "Lockdown pairing file lacks HostCertificate / HostPrivateKey for debugserver TLS."
@@ -1983,59 +2119,124 @@ struct OnDeviceJITAttacher {
                 ])
             }
             self.sslCtx = ctx
+            // Match libimobiledevice / idevice / pymobiledevice3: allow legacy RSA/SHA-1 lockdown certs
+            // across TLS 1.0–1.2+ without server hostname verification or RI renegotiation rejections.
+            SSL_CTX_set_security_level(ctx, 0)
+            _ = SSL_CTX_ctrl(ctx, Int32(SSL_CTRL_SET_MIN_PROTO_VERSION), Int(TLS1_VERSION), nil)
+            if maxTLS12 {
+                _ = SSL_CTX_ctrl(ctx, Int32(SSL_CTRL_SET_MAX_PROTO_VERSION), Int(TLS1_2_VERSION), nil)
+            }
+            _ = SSL_CTX_set_options(ctx, UInt(SSL_OP_LEGACY_SERVER_CONNECT))
+            _ = SSL_CTX_set_cipher_list(ctx, "ALL:!aNULL:!eNULL:@SECLEVEL=0")
             SSL_CTX_set_verify(ctx, 0, nil) // SSL_VERIFY_NONE: device presents self-signed lockdown cert
 
-            let certBIO = material.hostCertificatePEM.withUnsafeBytes { raw in
-                BIO_new_mem_buf(raw.baseAddress, Int32(raw.count))
+            let usingRootCertKey = useRootIdentity
+                && material.rootCertificatePEM != nil
+                && material.rootPrivateKeyPEM != nil
+
+            if let rootPEM = material.rootCertificatePEM {
+                if let rootCert = Self.parseX509PEM(rootPEM) {
+                    if let store = SSL_CTX_get_cert_store(ctx) {
+                        _ = X509_STORE_add_cert(store, rootCert)
+                    }
+                    X509_free(rootCert)
+                }
+                if !usingRootCertKey, let chainCert = Self.parseX509PEM(rootPEM) {
+                    if SSL_CTX_ctrl(ctx, Int32(SSL_CTRL_EXTRA_CHAIN_CERT), 0, UnsafeMutableRawPointer(chainCert)) != 1 {
+                        X509_free(chainCert)
+                    }
+                }
             }
-            defer { if let certBIO { _ = BIO_free(certBIO) } }
-            guard let certBIO, let cert = PEM_read_bio_X509(certBIO, nil, nil, nil) else {
+
+            let selectedCertPEM: Data
+            let selectedKeyPEM: Data
+            if usingRootCertKey,
+               let rootCertPEM = material.rootCertificatePEM,
+               let rootKeyPEM = material.rootPrivateKeyPEM {
+                selectedCertPEM = rootCertPEM
+                selectedKeyPEM = rootKeyPEM
+            } else {
+                selectedCertPEM = material.hostCertificatePEM
+                selectedKeyPEM = material.hostPrivateKeyPEM
+            }
+
+            guard let cert = Self.parseX509PEM(selectedCertPEM) else {
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: "Failed to parse HostCertificate PEM for debugserver TLS."
+                    NSLocalizedDescriptionKey: "Failed to parse client certificate PEM for debugserver TLS."
                 ])
             }
             defer { X509_free(cert) }
             guard SSL_CTX_use_certificate(ctx, cert) == 1 else {
+                let errInfo = Self.lastOpenSSLError("SSL_CTX_use_certificate", ssl: nil, returnCode: 0, capturedErrno: errno)
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("SSL_CTX_use_certificate")
+                    NSLocalizedDescriptionKey: errInfo.message
                 ])
             }
 
-            let keyBIO = material.hostPrivateKeyPEM.withUnsafeBytes { raw in
-                BIO_new_mem_buf(raw.baseAddress, Int32(raw.count))
-            }
-            defer { if let keyBIO { _ = BIO_free(keyBIO) } }
-            guard let keyBIO, let pkey = PEM_read_bio_PrivateKey(keyBIO, nil, nil, nil) else {
+            guard let pkey = Self.parsePrivateKeyPEM(selectedKeyPEM) else {
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: "Failed to parse HostPrivateKey PEM for debugserver TLS."
+                    NSLocalizedDescriptionKey: "Failed to parse client private key PEM for debugserver TLS."
                 ])
             }
             defer { EVP_PKEY_free(pkey) }
             guard SSL_CTX_use_PrivateKey(ctx, pkey) == 1 else {
+                let errInfo = Self.lastOpenSSLError("SSL_CTX_use_PrivateKey", ssl: nil, returnCode: 0, capturedErrno: errno)
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("SSL_CTX_use_PrivateKey")
+                    NSLocalizedDescriptionKey: errInfo.message
                 ])
             }
 
             guard let ssl = SSL_new(ctx) else {
+                let errInfo = Self.lastOpenSSLError("SSL_new", ssl: nil, returnCode: 0, capturedErrno: errno)
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("SSL_new")
+                    NSLocalizedDescriptionKey: errInfo.message
                 ])
             }
             self.ssl = ssl
-            guard SSL_set_fd(ssl, self.fd) == 1, SSL_connect(ssl) == 1 else {
+
+            "Device".withCString { hostPtr in
+                _ = SSL_ctrl(ssl,
+                             Int32(SSL_CTRL_SET_TLSEXT_HOSTNAME),
+                             Int(TLSEXT_NAMETYPE_host_name),
+                             UnsafeMutableRawPointer(mutating: hostPtr))
+            }
+
+            let setFdRc = SSL_set_fd(ssl, self.fd)
+            guard setFdRc == 1 else {
+                let errInfo = Self.lastOpenSSLError("SSL_set_fd", ssl: ssl, returnCode: setFdRc, capturedErrno: errno)
                 throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
-                    NSLocalizedDescriptionKey: Self.lastOpenSSLError("debugserver TLS handshake")
+                    NSLocalizedDescriptionKey: errInfo.message,
+                    Self.transportRetryKey: true
+                ])
+            }
+
+            let connectRc = SSL_connect(ssl)
+            guard connectRc == 1 else {
+                let savedErrno = errno
+                let errInfo = Self.lastOpenSSLError("debugserver TLS handshake", ssl: ssl, returnCode: connectRc, capturedErrno: savedErrno)
+                throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                    NSLocalizedDescriptionKey: errInfo.message,
+                    Self.transportRetryKey: !errInfo.isTimeout
                 ])
             }
         }
 
-        func enableNoAckMode() throws {
-            try self.writeRaw(Data("++".utf8))
-            let reply = (try? self.sendCommand("QStartNoAckMode")) ?? ""
-            if reply == "OK" {
-                self.noAckMode = true
+        private static func parseX509PEM(_ pemData: Data) -> OpaquePointer? {
+            let bio = pemData.withUnsafeBytes { raw in
+                BIO_new_mem_buf(raw.baseAddress, Int32(raw.count))
             }
+            defer { if let bio { _ = BIO_free(bio) } }
+            guard let bio else { return nil }
+            return PEM_read_bio_X509(bio, nil, nil, nil)
+        }
+
+        private static func parsePrivateKeyPEM(_ pemData: Data) -> OpaquePointer? {
+            let bio = pemData.withUnsafeBytes { raw in
+                BIO_new_mem_buf(raw.baseAddress, Int32(raw.count))
+            }
+            defer { if let bio { _ = BIO_free(bio) } }
+            guard let bio else { return nil }
+            return PEM_read_bio_PrivateKey(bio, nil, nil, nil)
         }
 
         func sendCommand(_ command: String) throws -> String {
@@ -2047,6 +2248,7 @@ struct OnDeviceJITAttacher {
                     if let event = DebugserverRSP.extractNextPacket(from: &self.rxBuffer) {
                         switch event {
                         case .packet(let payload):
+                            self.receivedAnyPacket = true
                             if !self.noAckMode {
                                 try? self.writeRaw(Data("+".utf8))
                             }
@@ -2075,48 +2277,111 @@ struct OnDeviceJITAttacher {
                 guard let base = raw.baseAddress else { return }
                 var offset = 0
                 while offset < data.count {
-                    let written: Int
+                    let written: Int32
                     if let ssl = self.ssl {
-                        written = Int(SSL_write(ssl, base.advanced(by: offset), Int32(data.count - offset)))
+                        written = SSL_write(ssl, base.advanced(by: offset), Int32(data.count - offset))
                     } else {
-                        written = Darwin.send(self.fd, base.advanced(by: offset), data.count - offset, 0)
+                        written = Int32(Darwin.send(self.fd, base.advanced(by: offset), data.count - offset, 0))
                     }
+                    let savedErrno = errno
                     if written <= 0 {
-                        let reason = self.ssl != nil ? Self.lastOpenSSLError("SSL_write") : String(cString: strerror(errno))
+                        let canRetry = !self.receivedAnyPacket
+                        if let ssl = self.ssl {
+                            let errInfo = Self.lastOpenSSLError("SSL_write", ssl: ssl, returnCode: written, capturedErrno: savedErrno)
+                            throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
+                                NSLocalizedDescriptionKey: "debugserver write failed: \(errInfo.message)",
+                                Self.transportRetryKey: canRetry && !errInfo.isTimeout
+                            ])
+                        }
+                        let isTimeout = (savedErrno == EAGAIN || savedErrno == EWOULDBLOCK)
                         throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
-                            NSLocalizedDescriptionKey: "debugserver write failed: \(reason)"
+                            NSLocalizedDescriptionKey: "debugserver write failed: errno=\(savedErrno) (\(String(cString: strerror(savedErrno))))",
+                            Self.transportRetryKey: canRetry && !isTimeout
                         ])
                     }
-                    offset += written
+                    offset += Int(written)
                 }
             }
         }
 
         private func readChunk() throws -> Data {
             var buf = [UInt8](repeating: 0, count: 4096)
-            let count: Int
+            let count: Int32
             if let ssl = self.ssl {
-                count = Int(SSL_read(ssl, &buf, Int32(buf.count)))
+                count = SSL_read(ssl, &buf, Int32(buf.count))
             } else {
-                count = Darwin.recv(self.fd, &buf, buf.count, 0)
+                count = Int32(Darwin.recv(self.fd, &buf, buf.count, 0))
             }
+            let savedErrno = errno
             guard count > 0 else {
-                let reason = self.ssl != nil ? Self.lastOpenSSLError("SSL_read") : String(cString: strerror(errno))
+                let canRetry = !self.receivedAnyPacket
+                if let ssl = self.ssl {
+                    let errInfo = Self.lastOpenSSLError("SSL_read", ssl: ssl, returnCode: count, capturedErrno: savedErrno)
+                    throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
+                        NSLocalizedDescriptionKey: "debugserver read failed: \(errInfo.message)",
+                        Self.transportRetryKey: canRetry && !errInfo.isTimeout
+                    ])
+                }
+                let isTimeout = (savedErrno == EAGAIN || savedErrno == EWOULDBLOCK)
+                let reason = count == 0
+                    ? "EOF (peer closed socket)"
+                    : "errno=\(savedErrno) (\(String(cString: strerror(savedErrno))))"
                 throw NSError(domain: "io.altstore.JIT", code: -39, userInfo: [
-                    NSLocalizedDescriptionKey: "debugserver read failed: \(reason)"
+                    NSLocalizedDescriptionKey: "debugserver read failed: \(reason)",
+                    Self.transportRetryKey: canRetry && !isTimeout
                 ])
             }
-            return Data(buf.prefix(count))
+            return Data(buf.prefix(Int(count)))
         }
 
-        private static func lastOpenSSLError(_ prefix: String) -> String {
-            let errCode = ERR_get_error()
-            if errCode == 0 {
-                return "\(prefix) failed."
+        private static func lastOpenSSLError(_ prefix: String,
+                                             ssl: OpaquePointer?,
+                                             returnCode: Int32,
+                                             capturedErrno: Int32) -> (message: String, isTimeout: Bool) {
+            let sslErr = ssl.map { SSL_get_error($0, returnCode) }
+            var tlsVersion: String?
+            var cipherName: String?
+            if let ssl {
+                if let verPtr = SSL_get_version(ssl) {
+                    tlsVersion = String(cString: verPtr)
+                }
+                if let cipher = SSL_get_current_cipher(ssl),
+                   let namePtr = SSL_CIPHER_get_name(cipher) {
+                    cipherName = String(cString: namePtr)
+                }
             }
-            var buf = [CChar](repeating: 0, count: 256)
-            ERR_error_string_n(errCode, &buf, buf.count)
-            return "\(prefix): \(String(cString: buf))"
+
+            var opensslErrors: [String] = []
+            while true {
+                let code = ERR_get_error()
+                if code == 0 { break }
+                var buf = [CChar](repeating: 0, count: 256)
+                ERR_error_string_n(code, &buf, buf.count)
+                opensslErrors.append(String(cString: buf))
+            }
+
+            let isTimeout = (capturedErrno == EAGAIN || capturedErrno == EWOULDBLOCK || capturedErrno == ETIMEDOUT)
+                && (sslErr == SSL_ERROR_SYSCALL || sslErr == SSL_ERROR_WANT_READ || sslErr == SSL_ERROR_WANT_WRITE)
+
+            var parts: [String] = []
+            if let sslErr {
+                parts.append("ssl_err=\(sslErr)")
+            }
+            if capturedErrno != 0 {
+                parts.append("errno=\(capturedErrno) (\(String(cString: strerror(capturedErrno))))")
+            }
+            if let tlsVersion {
+                parts.append("tls=\(tlsVersion)")
+            }
+            if let cipherName {
+                parts.append("cipher=\(cipherName)")
+            }
+            if !opensslErrors.isEmpty {
+                parts.append(opensslErrors.joined(separator: "; "))
+            }
+
+            let detail = parts.isEmpty ? "unknown OpenSSL failure" : parts.joined(separator: ", ")
+            return ("\(prefix) failed (\(detail)).", isTimeout)
         }
     }
 
@@ -2124,18 +2389,26 @@ struct OnDeviceJITAttacher {
                                                     port: UInt16,
                                                     useSSL: Bool,
                                                     serviceName: String,
-                                                    pairingBytes: Data) throws -> LockdownDebugSession {
+                                                    pairingBytes: Data,
+                                                    useRootIdentity: Bool = false,
+                                                    maxTLS12: Bool = false) throws -> LockdownDebugSession {
         // DVTSecureSocketProxy expects TLS on iOS 14–16 even if EnableServiceSSL was omitted.
         let initialTLS = useSSL || serviceName == "com.apple.debugserver.DVTSecureSocketProxy"
         do {
-            let session = try LockdownDebugSession(host: host, port: port, tls: initialTLS, pairingBytes: pairingBytes)
-            try session.enableNoAckMode()
-            return session
+            return try LockdownDebugSession(host: host,
+                                            port: port,
+                                            tls: initialTLS,
+                                            pairingBytes: pairingBytes,
+                                            useRootIdentity: useRootIdentity,
+                                            maxTLS12: maxTLS12)
         } catch {
             if !useSSL && initialTLS {
-                let session = try LockdownDebugSession(host: host, port: port, tls: false, pairingBytes: pairingBytes)
-                try session.enableNoAckMode()
-                return session
+                return try LockdownDebugSession(host: host,
+                                                port: port,
+                                                tls: false,
+                                                pairingBytes: pairingBytes,
+                                                useRootIdentity: useRootIdentity,
+                                                maxTLS12: maxTLS12)
             }
             throw error
         }

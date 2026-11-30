@@ -256,3 +256,23 @@ static inline void ALTSecTaskRelease(ALTSecTaskRef _Nonnull task)
 {
     CFRelease((CFTypeRef)task);
 }
+
+// Raw kernel csops(2) bypass: Dopamine / Dopamine-roothide systemhook patches libc
+// csops / csops_audittoken on arm64 to mask CS_DEBUGGED / CS_PLATFORM_BINARY for
+// pid != getpid(), while calling syscall(SYS_csops, ...) internally. Calling the
+// kernel directly via SYS_csops reads the true kernel cs_flags.
+#import <stdint.h>
+#import <sys/syscall.h>
+#import <unistd.h>
+
+#ifndef SYS_csops
+#define SYS_csops 169
+#endif
+
+static inline int ALTCSOpsRaw(pid_t pid, uint32_t ops, void * _Nullable useraddr, size_t usersize)
+{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return (int)syscall(SYS_csops, pid, ops, useraddr, usersize);
+#pragma clang diagnostic pop
+}

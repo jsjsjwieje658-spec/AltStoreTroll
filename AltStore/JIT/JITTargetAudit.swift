@@ -97,6 +97,9 @@ enum JITTargetAudit {
             if self.hasDebuggerEntitlement {
                 evidence["jit.target.csDebugger"] = "yes"
             }
+            if let bundleIdentifier = self.bundleIdentifier {
+                evidence["jit.target.bundleID"] = bundleIdentifier
+            }
             return evidence
         }
 
@@ -154,9 +157,7 @@ enum JITTargetAudit {
                 entitlements = plist.keys.sorted()
             }
 
-            // <bundle>/<name>.app/<executable> → <bundle>/<name>.app
-            bundleIdentifier = Bundle(url: url.deletingLastPathComponent().deletingLastPathComponent())?
-                .object(forInfoDictionaryKey: "CFBundleIdentifier") as? String
+            bundleIdentifier = JITSupport.bundleIdentifier(forExecutableURL: url)
         }
 
         return Report(pid: pid,

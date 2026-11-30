@@ -42,6 +42,23 @@ public struct PairingFileInspection: Equatable, Sendable {
     }
 }
 
+public struct LockdownIdentityMaterial: Equatable, Sendable {
+    public var hostCertificatePEM: Data
+    public var hostPrivateKeyPEM: Data
+    public var rootCertificatePEM: Data?
+    public var rootPrivateKeyPEM: Data?
+
+    public init(hostCertificatePEM: Data,
+                hostPrivateKeyPEM: Data,
+                rootCertificatePEM: Data? = nil,
+                rootPrivateKeyPEM: Data? = nil) {
+        self.hostCertificatePEM = hostCertificatePEM
+        self.hostPrivateKeyPEM = hostPrivateKeyPEM
+        self.rootCertificatePEM = rootCertificatePEM
+        self.rootPrivateKeyPEM = rootPrivateKeyPEM
+    }
+}
+
 public enum PairingFileClassifier {
     public static func inspect(data: Data) -> PairingFileInspection {
         guard let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
@@ -83,7 +100,7 @@ public enum PairingFileClassifier {
         self.inspect(data: data).kind
     }
 
-    public static func extractLockdownIdentityMaterial(from data: Data) -> (hostCertificatePEM: Data, hostPrivateKeyPEM: Data)? {
+    public static func extractLockdownIdentityMaterial(from data: Data) -> LockdownIdentityMaterial? {
         guard let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dict = raw as? [String: Any] else {
             return nil
@@ -103,7 +120,12 @@ public enum PairingFileClassifier {
               let key = pemData(forKey: "HostPrivateKey") else {
             return nil
         }
-        return (cert, key)
+        return LockdownIdentityMaterial(
+            hostCertificatePEM: cert,
+            hostPrivateKeyPEM: key,
+            rootCertificatePEM: pemData(forKey: "RootCertificate"),
+            rootPrivateKeyPEM: pemData(forKey: "RootPrivateKey")
+        )
     }
 }
 

@@ -181,7 +181,27 @@ enum ForkBuildStamp {
     ///      (`Marco`/`Polo` with `max(next + 5, 15)` timeout), retains a live `LockdownClient` queried with
     ///      `GetValue(ProductVersion)` right after opening `ImageMounter` (`ensureLegacyMountedOverHost`) and
     ///      for `debugserver`, and stops treating DDI socket errors as "not mounted".
-    static let identifier = "2026-11-29-jit-ladder-lockdown-fix"
+    /// `jit-selftest-tls-csops-fix`: fixes all four JIT failure clusters observed on iOS 16.7.16
+    /// (`Dopamine-roothide` / `Palera1n-roothide`) in `AltStore-Diagnosis-1796013377.txt`:
+    ///   1. `ALTCSOpsRaw` (`syscall(SYS_csops, ...)`): bypasses `Dopamine-roothide`'s arm64 `systemhook`
+    ///      `csops` hook that stripped `CS_DEBUGGED` for `pid != getpid()`, so `JailbreakBridge`
+    ///      verification and `jit-selftest` probe checks see real kernel `cs_flags` (with libc fallback).
+    ///   2. Bundle ID & LaunchServices alignment: passes `bundle.bundleIdentifier ?? resignedBundleIdentifier`
+    ///      in `EnableJITOperation` -> `EnableUnsignedCodeExecutionRequest`, fixes `JITTargetAudit`'s
+    ///      double-parent `Info.plist` lookup (`JITSupport.bundleIdentifier(forExecutableURL:)`), adds
+    ///      `springboard.launchapplications` / `frontboard.launchapplications` / `opensensitiveurl`
+    ///      entitlements, scans `/var/jb/Applications` + `.jbroot-*/Applications` in `JITAppLauncher`,
+    ///      and fixes `OperationError.openAppFailed` / `attachError` error reporting.
+    ///   3. Lockdown/TLS `debugserver` parity: retains `LockdownHeartbeatSession`'s originating
+    ///      `lockdown` client across the session, shares one control `LockdownClient` across AMFI /
+    ///      DDI / `debugserver`, configures OpenSSL 1.1.1l (`@SECLEVEL=0`, `TLS1_VERSION`,
+    ///      `SSL_OP_LEGACY_SERVER_CONNECT`, SNI `"Device"`, `RootCertificate` trust/chain + `RootCertificate`
+    ///      /TLS 1.2 fallback), removes `"++"` / `QStartNoAckMode`, raises socket timeouts to 30 s, and
+    ///      records `SSL_get_error` / `errno` / TLS cipher diagnostics.
+    ///   4. Child probe isolation & truthful selftest reporting: runs child entrypoints in `AppDelegate`
+    ///      before `OperationJournalRecorder.start()`, checks `waitpid(..., WNOHANG)` on probe spawn,
+    ///      and stops setting `ddiMounted = true` on pre-DDI failures.
+    static let identifier = "2026-11-29-jit-selftest-tls-csops-fix"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

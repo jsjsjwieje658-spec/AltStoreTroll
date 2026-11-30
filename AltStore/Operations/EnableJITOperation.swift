@@ -77,14 +77,16 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
             }
 
             let appName = installedApp.name
-            let bundleIdentifier = installedApp.bundleIdentifier
+            let originalBundleIdentifier = installedApp.bundleIdentifier
+            let targetBundleIdentifier = bundle.bundleIdentifier ?? installedApp.resignedBundleIdentifier
             let openAppURL = installedApp.openAppURL
 
             DispatchQueue.main.async {
                 self.start(server: server,
                            udid: udid,
                            appName: appName,
-                           bundleIdentifier: bundleIdentifier,
+                           bundleIdentifier: targetBundleIdentifier,
+                           originalBundleIdentifier: originalBundleIdentifier,
                            openAppURL: openAppURL,
                            processName: processName)
             }
@@ -95,6 +97,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                        udid: String,
                        appName: String,
                        bundleIdentifier: String,
+                       originalBundleIdentifier: String,
                        openAppURL: URL,
                        processName: String)
     {
@@ -108,7 +111,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
         // cannot attach to itself (build 91's log has two `jit.reason: targetIsSelf` reports for
         // exactly this tap), and the kernel's PT_TRACE_ME path is the one written for it. Doing it
         // here instead of in the server also means it works without a listening server.
-        if bundleIdentifier == Bundle.main.bundleIdentifier
+        if bundleIdentifier == Bundle.main.bundleIdentifier || originalBundleIdentifier == Bundle.main.bundleIdentifier
         {
             self.enableJITForThisProcess(name: appName)
             return
@@ -145,6 +148,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                         self.sendAttachRequest(server: server,
                                                udid: udid,
                                                processName: processName,
+                                               bundleIdentifier: bundleIdentifier,
                                                appName: appName)
                         return
                     }
@@ -162,6 +166,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                     self.sendAttachRequest(server: server,
                                            udid: udid,
                                            processName: processName,
+                                           bundleIdentifier: bundleIdentifier,
                                            appName: appName)
                 }
             }
@@ -206,6 +211,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
     private func sendAttachRequest(server: Server,
                                    udid: String,
                                    processName: String,
+                                   bundleIdentifier: String?,
                                    appName: String)
     {
         ServerManager.shared.connect(to: server) { [weak self] result in
@@ -220,7 +226,9 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
             case .success(let connection):
                 Logger.altjit.debug("Sending enable JIT request...")
 
-                let request = EnableUnsignedCodeExecutionRequest(udid: udid, processName: processName)
+                let request = EnableUnsignedCodeExecutionRequest(udid: udid,
+                                                                 processName: processName,
+                                                                 bundleIdentifier: bundleIdentifier)
                 connection.send(request) { result in
                     switch result
                     {
@@ -299,7 +307,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
             hint = ""
         }
 
-        return OperationError.jitUnavailable(name: appName, reason: reason + hint)
+        return OperationError.forbidden(failureReason: reason + hint)
     }
 
     // MARK: - Notifications

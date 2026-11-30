@@ -186,13 +186,16 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                                                   completionHandler: @escaping (Result<EnableUnsignedCodeExecutionResponse, Error>) -> Void) {
         let processName = request.processName
         let processID = request.processID.map { Int32($0) }
+        let bundleIdentifier = request.bundleIdentifier
 
-        let requestedName = processName ?? processID.map(String.init) ?? "unknown process"
+        let requestedName = processName ?? bundleIdentifier ?? processID.map(String.init) ?? "unknown process"
         OperationJournalRecorder.shared.note("enableJIT", "JIT enable requested for " + requestedName)
         ServerActivityLog.shared.append(category: "jit", message: "request enableJIT for " + requestedName)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = OnDeviceJITAttacher.enableJIT(processName: processName, processID: processID)
+            let result = OnDeviceJITAttacher.enableJIT(processName: processName,
+                                                       processID: processID,
+                                                       bundleIdentifier: bundleIdentifier)
 
             switch result {
             case .success(let outcome):
@@ -225,6 +228,9 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                 evidence.append(DiagnosisEvidence(key: "jit.reason", value: reason))
                 if let name = processName {
                     evidence.append(DiagnosisEvidence(key: "jit.processName", value: name))
+                }
+                if let bundleIdentifier {
+                    evidence.append(DiagnosisEvidence(key: "jit.bundleIdentifier", value: bundleIdentifier))
                 }
 
                 if let audit = OnDeviceJITAttacher.lastAudit {

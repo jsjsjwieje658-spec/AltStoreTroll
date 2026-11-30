@@ -228,6 +228,46 @@ public enum JITSupport {
         (csFlags & self.csDebuggedFlag) == self.csDebuggedFlag
     }
 
+    /// Resolves the `CFBundleIdentifier` of an app or extension bundle containing `executableURL`
+    /// by reading `Info.plist` directly (handles `<bundle>/<name>.app/<exe>`, nested
+    /// `Contents/MacOS/<exe>`, and `.appex` plugins without `Bundle(url:)` caching).
+    public static func bundleIdentifier(forExecutableURL executableURL: URL,
+                                        fileManager: FileManager = .default) -> String? {
+        var dir = executableURL.standardizedFileURL.deletingLastPathComponent()
+        let fallbackPlist = dir.appendingPathComponent("Info.plist")
+
+        for _ in 0..<5 {
+            let ext = dir.pathExtension.lowercased()
+            if ext == "app" || ext == "appex" {
+                for plistURL in [
+                    dir.appendingPathComponent("Info.plist"),
+                    dir.appendingPathComponent("Contents").appendingPathComponent("Info.plist")
+                ] {
+                    if fileManager.fileExists(atPath: plistURL.path),
+                       let dict = NSDictionary(contentsOf: plistURL),
+                       let bid = (dict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !bid.isEmpty {
+                        return bid
+                    }
+                }
+            }
+
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path {
+                break
+            }
+            dir = parent
+        }
+
+        if fileManager.fileExists(atPath: fallbackPlist.path),
+           let dict = NSDictionary(contentsOf: fallbackPlist),
+           let bid = (dict["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bid.isEmpty {
+            return bid
+        }
+        return nil
+    }
+
     // MARK: Self-JIT detached helper markers
 
     /// Environment variable marking the short-lived child process spawned when AltStore enables

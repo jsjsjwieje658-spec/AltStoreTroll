@@ -25,18 +25,50 @@ final class JITController {
         static func call(_ pid: pid_t, _ ops: UInt32, _ useraddr: UnsafeMutableRawPointer?, _ usersize: Int) -> Int32
     }
 
+    struct CSOpsComparison {
+        var effective: UInt32?
+        var raw: UInt32?
+        var libc: UInt32?
+
+        var hookMasked: Bool {
+            guard let raw, let libc else { return false }
+            return raw != libc
+        }
+    }
+
     /// Current `CS_OPS_STATUS` flags of this process, or nil when csops refused.
     var codeSigningFlags: UInt32? {
         self.codeSigningFlags(of: getpid())
     }
 
-    /// `CS_OPS_STATUS` flags of another process.
-    func codeSigningFlags(of pid: pid_t) -> UInt32? {
+    /// Reads `CS_OPS_STATUS` directly via `syscall(SYS_csops, ...)` so Dopamine / roothide
+    /// `systemhook`'s userspace `csops` hook cannot mask `CS_DEBUGGED` for `pid != getpid()`.
+    func codeSigningFlagsRaw(of pid: pid_t) -> UInt32? {
+        var flags: UInt32 = 0
+        let result = withUnsafeMutablePointer(to: &flags) { pointer in
+            ALTCSOpsRaw(pid, JITSupport.csOpsStatus, UnsafeMutableRawPointer(pointer), MemoryLayout<UInt32>.size)
+        }
+        return result == 0 ? flags : nil
+    }
+
+    /// Reads `CS_OPS_STATUS` via libc `csops` (subject to userspace hooks).
+    func codeSigningFlagsLibc(of pid: pid_t) -> UInt32? {
         var flags: UInt32 = 0
         let result = withUnsafeMutablePointer(to: &flags) { pointer in
             CSOps.call(pid, JITSupport.csOpsStatus, UnsafeMutableRawPointer(pointer), MemoryLayout<UInt32>.size)
         }
         return result == 0 ? flags : nil
+    }
+
+    /// `CS_OPS_STATUS` flags of another process (prefers unhooked `SYS_csops`, falls back to libc `csops`).
+    func codeSigningFlags(of pid: pid_t) -> UInt32? {
+        self.codeSigningFlagsRaw(of: pid) ?? self.codeSigningFlagsLibc(of: pid)
+    }
+
+    func codeSigningFlagsComparison(of pid: pid_t) -> CSOpsComparison {
+        let raw = self.codeSigningFlagsRaw(of: pid)
+        let libc = self.codeSigningFlagsLibc(of: pid)
+        return CSOpsComparison(effective: raw ?? libc, raw: raw, libc: libc)
     }
 
     var isDebugged: Bool {

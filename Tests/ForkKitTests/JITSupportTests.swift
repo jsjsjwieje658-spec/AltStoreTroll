@@ -22,6 +22,33 @@ final class JITSupportTests: XCTestCase {
         XCTAssertFalse(JITSupport.isDebugged(csFlags: 0))
     }
 
+    func testBundleIdentifierForExecutableURLReadsAppAndNestedInfoPlist() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("jit-bundle-id-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let iosApp = root.appendingPathComponent("UUID1234/Dopamine.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: iosApp, withIntermediateDirectories: true)
+        let iosPlist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.opa334.Dopamine-roothide"], format: .xml, options: 0)
+        try iosPlist.write(to: iosApp.appendingPathComponent("Info.plist"))
+
+        XCTAssertEqual(
+            JITSupport.bundleIdentifier(forExecutableURL: iosApp.appendingPathComponent("Dopamine")),
+            "com.opa334.Dopamine-roothide"
+        )
+
+        let extDir = iosApp.appendingPathComponent("PlugIns/Widget.appex", isDirectory: true)
+        try FileManager.default.createDirectory(at: extDir, withIntermediateDirectories: true)
+        let extPlist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.opa334.Dopamine-roothide.Widget"], format: .xml, options: 0)
+        try extPlist.write(to: extDir.appendingPathComponent("Info.plist"))
+
+        XCTAssertEqual(
+            JITSupport.bundleIdentifier(forExecutableURL: extDir.appendingPathComponent("Widget")),
+            "com.opa334.Dopamine-roothide.Widget"
+        )
+
+        XCTAssertNil(JITSupport.bundleIdentifier(forExecutableURL: root.appendingPathComponent("Missing/Binary")))
+    }
+
     // MARK: Process matching
 
     func testExactNameMatchesCaseInsensitively() {

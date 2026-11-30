@@ -48,21 +48,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool
     {
-        // First, before anything can fail: start the crash journal and recover the
-        // previous launch's last step. A process killed by ldid's exit(-1) or by
-        // jetsam reports nothing else, so this journal line is the whole diagnosis.
-        OperationJournalRecorder.shared.start()
-        let recoveredSession = OperationJournalRecorder.shared.recoverPreviousSession()
-
-        // Round 22: make the journal readable without Settings. Build 93's crash could not be
-        // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the
-        // screen that died, and no .ips was written. Documents is visible in Files/Filza.
-        DispatchQueue.global(qos: .utility).async {
-            ForkDiagnosticsExport.mirrorToDocuments(recoveredSession: recoveredSession)
-        }
-
-        // Early helper entrypoint: when spawned by `JITController` to enable JIT on AltStore
-        // itself via debugserver without self-attach deadlock, run the helper and exit before UIKit.
+        // Early child-process entrypoints MUST run before OperationJournalRecorder.shared.start()
+        // so detached self-JIT helpers and mechanism self-test probe children never touch or
+        // interleave the main app's crash journal or stderr log.
         if JITController.performSelfJITHelperIfNeeded()
         {
             return false
@@ -74,6 +62,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if JITController.performJITProbeIfNeeded()
         {
             return false
+        }
+
+        // First, before anything can fail: start the crash journal and recover the
+        // previous launch's last step. A process killed by ldid's exit(-1) or by
+        // jetsam reports nothing else, so this journal line is the whole diagnosis.
+        OperationJournalRecorder.shared.start()
+        let recoveredSession = OperationJournalRecorder.shared.recoverPreviousSession()
+
+        // Round 22: make the journal readable without Settings. Build 93's crash could not be
+        // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the
+        // screen that died, and no .ips was written. Documents is visible in Files/Filza.
+        DispatchQueue.global(qos: .utility).async {
+            ForkDiagnosticsExport.mirrorToDocuments(recoveredSession: recoveredSession)
         }
 
         // Round 15: rescue keychain items that only live in the iCloud keychain.

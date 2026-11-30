@@ -189,6 +189,7 @@ struct OperationError: ALTLocalizedError
             return String(format: NSLocalizedString("%@ could not be found.", comment: ""), appName)
 
         case .openAppFailed:
+            if let failureReason = self._failureReason { return failureReason }
             let appName = self.appName ?? NSLocalizedString("the app", comment: "")
             return String(format: NSLocalizedString("AltStore was denied permission to launch %@.", comment: ""), appName)
 

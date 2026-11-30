@@ -319,9 +319,12 @@ final class JITProtocolTests: XCTestCase {
     func testLockdownIdentityMaterialExtractionAndRSPStreamingDecode() throws {
         let certPEM = "-----BEGIN CERTIFICATE-----\nMIIBTESTCERT\n-----END CERTIFICATE-----\n"
         let keyPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIBTESTKEY\n-----END RSA PRIVATE KEY-----\n"
+        let rootCertPEM = "-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----\n"
+        let rootKeyPEM = "-----BEGIN RSA PRIVATE KEY-----\nROOTKEY\n-----END RSA PRIVATE KEY-----\n"
         let plistDict: [String: Any] = [
             "HostCertificate": Data(certPEM.utf8),
-            "RootCertificate": Data("-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----\n".utf8),
+            "RootCertificate": Data(rootCertPEM.utf8),
+            "RootPrivateKey": rootKeyPEM,
             "HostPrivateKey": keyPEM, // verify String PEM also accepted
             "SystemBUID": "TEST-BUID",
         ]
@@ -329,6 +332,20 @@ final class JITProtocolTests: XCTestCase {
         let extracted = PairingFileClassifier.extractLockdownIdentityMaterial(from: binaryPlist)
         XCTAssertEqual(extracted?.hostCertificatePEM, Data(certPEM.utf8))
         XCTAssertEqual(extracted?.hostPrivateKeyPEM, Data(keyPEM.utf8))
+        XCTAssertEqual(extracted?.rootCertificatePEM, Data(rootCertPEM.utf8))
+        XCTAssertEqual(extracted?.rootPrivateKeyPEM, Data(rootKeyPEM.utf8))
+
+        // Partial pairing plist without RootPrivateKey still yields HostCertificate + HostPrivateKey
+        let partialDict: [String: Any] = [
+            "HostCertificate": Data(certPEM.utf8),
+            "HostPrivateKey": Data(keyPEM.utf8),
+            "RootCertificate": Data(rootCertPEM.utf8),
+        ]
+        let partialPlist = try PropertyListSerialization.data(fromPropertyList: partialDict, format: .xml, options: 0)
+        let partialExtracted = PairingFileClassifier.extractLockdownIdentityMaterial(from: partialPlist)
+        XCTAssertEqual(partialExtracted?.hostCertificatePEM, Data(certPEM.utf8))
+        XCTAssertEqual(partialExtracted?.rootCertificatePEM, Data(rootCertPEM.utf8))
+        XCTAssertNil(partialExtracted?.rootPrivateKeyPEM)
 
         let rpOnly = try PropertyListSerialization.data(fromPropertyList: ["identifier": "abc", "private_key": Data([1, 2])], format: .xml, options: 0)
         XCTAssertNil(PairingFileClassifier.extractLockdownIdentityMaterial(from: rpOnly))

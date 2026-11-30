@@ -448,12 +448,14 @@ public struct EnableUnsignedCodeExecutionRequest: ServerMessageProtocol
     public var udid: String
     public var processID: Int?
     public var processName: String?
+    public var bundleIdentifier: String?
 
-    public init(udid: String, processID: Int? = nil, processName: String? = nil)
+    public init(udid: String, processID: Int? = nil, processName: String? = nil, bundleIdentifier: String? = nil)
     {
         self.udid = udid
         self.processID = processID
         self.processName = processName
+        self.bundleIdentifier = bundleIdentifier
     }
 }
 

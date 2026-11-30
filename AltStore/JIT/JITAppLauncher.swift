@@ -185,27 +185,45 @@ struct JITAppLauncher {
             return cached
         }
 
-        let roots = ["/var/containers/Bundle/Application", "/Applications"]
+        var roots = [
+            TrollStoreHelperPlan.applicationContainerRoot,
+            "/Applications",
+            "/var/jb/Applications"
+        ]
         let fileManager = FileManager.default
+        if let containerEntries = try? fileManager.contentsOfDirectory(atPath: TrollStoreHelperPlan.applicationContainerRoot) {
+            for entry in containerEntries.sorted() where TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(entry) {
+                roots.append("\(TrollStoreHelperPlan.applicationContainerRoot)/\(entry)/Applications")
+            }
+        }
+
+        func inspectAppBundle(_ bundle: URL) -> URL? {
+            guard let plist = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist")),
+                  let identifier = plist["CFBundleIdentifier"] as? String else { return nil }
+
+            self.cacheLock.lock()
+            self.bundleCache[identifier] = bundle
+            self.cacheLock.unlock()
+
+            return identifier == bundleIdentifier ? bundle : nil
+        }
 
         for root in roots {
-            guard let containers = try? fileManager.contentsOfDirectory(atPath: root) else { continue }
+            guard let entries = try? fileManager.contentsOfDirectory(atPath: root) else { continue }
 
-            for container in containers {
-                let containerPath = root + "/" + container
-                guard let contents = try? fileManager.contentsOfDirectory(atPath: containerPath) else { continue }
+            for entry in entries {
+                let entryURL = URL(fileURLWithPath: root).appendingPathComponent(entry)
+                if entry.hasSuffix(".app") {
+                    if let match = inspectAppBundle(entryURL) {
+                        return match
+                    }
+                    continue
+                }
 
+                guard let contents = try? fileManager.contentsOfDirectory(atPath: entryURL.path) else { continue }
                 for item in contents where item.hasSuffix(".app") {
-                    let bundle = URL(fileURLWithPath: containerPath).appendingPathComponent(item)
-                    guard let plist = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist")),
-                          let identifier = plist["CFBundleIdentifier"] as? String else { continue }
-
-                    self.cacheLock.lock()
-                    self.bundleCache[identifier] = bundle
-                    self.cacheLock.unlock()
-
-                    if identifier == bundleIdentifier {
-                        return bundle
+                    if let match = inspectAppBundle(entryURL.appendingPathComponent(item)) {
+                        return match
                     }
                 }
             }
