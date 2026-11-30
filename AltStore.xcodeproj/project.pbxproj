@@ -604,7 +604,6 @@
 		F03D90160646E99AE023E178 /* DeveloperDiskImageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */; };
 		F085D290924FA257D0BA8F3C /* IDevice in Frameworks */ = {isa = PBXBuildFile; productRef = F0D39A8957BDF7E6D4AF8FC7 /* IDevice */; };
 		F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */; };
-		F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0FCF985CB6001569240840F /* JailbreakBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1385,7 +1384,6 @@
 		F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITEndpointDiscovery.swift; path = "AltStore/JIT/JITEndpointDiscovery.swift"; sourceTree = SOURCE_ROOT; };
 		F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeveloperDiskImageService.swift; path = "AltStore/JIT/DeveloperDiskImageService.swift"; sourceTree = SOURCE_ROOT; };
 		F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreJIT.swift; path = "AltStore/JIT/TrollStoreJIT.swift"; sourceTree = SOURCE_ROOT; };
-		F0FCF985CB6001569240840F /* JailbreakBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JailbreakBridge.swift; path = "AltStore/JIT/JailbreakBridge.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1565,7 +1563,6 @@
 				F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */,
 				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
 				F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */,
-				F0FCF985CB6001569240840F /* JailbreakBridge.swift */,
 				F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */,
 				F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */,
 				F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */,
@@ -1582,6 +1579,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3715,7 +3713,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */,
-				F04748DF9C69C9307A0D3897 /* JailbreakBridge.swift in Sources */,
 				F042D56FF4A8D36E4B1C6F0E /* JITProtocolSupport.swift in Sources */,
 				F0022AE67AC5B7959EB67537 /* JITPairingStore.swift in Sources */,
 				F01581EB9D0924C43AD0DB97 /* JITEndpointDiscovery.swift in Sources */,
@@ -4635,7 +4632,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 96;
+				CURRENT_PROJECT_VERSION = 97;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4705,7 +4702,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 96;
+				CURRENT_PROJECT_VERSION = 97;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

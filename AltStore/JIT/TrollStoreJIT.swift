@@ -183,7 +183,8 @@ enum TrollStoreJIT {
             if attrInitialized { posix_spawnattr_destroy(&attr) }
         }
 
-        let arguments = [TrollStoreHelperPlan.helperFileName, "enable-jit", bundleIdentifier]
+        let binaryName = URL(fileURLWithPath: path).lastPathComponent
+        let arguments = [binaryName.isEmpty ? TrollStoreHelperPlan.helperFileName : binaryName, "enable-jit", bundleIdentifier]
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
         var envp: [UnsafeMutablePointer<CChar>?] = ProcessInfo.processInfo.environment.map {
             strdup("\($0.key)=\($0.value)")

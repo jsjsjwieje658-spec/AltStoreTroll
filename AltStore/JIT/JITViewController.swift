@@ -106,14 +106,20 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         let controller = JITController.shared
         var capability = controller.makeCapability(checkEndpoint: false)
         capability.hasReachableEndpoint = self.cachedEndpointReachable ?? false
-        let flags = controller.codeSigningFlags.map { "0x" + String($0, radix: 16) } ?? NSLocalizedString("unavailable", comment: "")
+        let selfDiag = controller.codeSigningFlagsComparison(of: getpid())
+        let flags: String
+        if let raw = selfDiag.raw, let libc = selfDiag.libc, raw != libc {
+            flags = "libc=0x\(String(libc, radix: 16)) (kernel=0x\(String(raw, radix: 16)), systemhook masked)"
+        } else {
+            flags = controller.codeSigningFlags.map { "0x" + String($0, radix: 16) } ?? NSLocalizedString("unavailable", comment: "")
+        }
 
-        let fastPathSummary = [
-            TrollStoreJIT.isAvailable
-                ? NSLocalizedString("TrollStore Helper: ready", comment: "")
-                : NSLocalizedString("TrollStore Helper: not present", comment: ""),
-            JailbreakBridge.summary
-        ].joined(separator: "\n")
+        let trollStoreHelperSummary: String
+        if let helperPath = TrollStoreJIT.helperPath {
+            trollStoreHelperSummary = String(format: NSLocalizedString("Ready (%@)", comment: ""), helperPath)
+        } else {
+            trollStoreHelperSummary = NSLocalizedString("Not present", comment: "")
+        }
 
         let debugserverDetail: String
         if self.cachedEndpointReachable == nil && capability.hasRequiredPairing {
@@ -129,11 +135,18 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             .status(title: NSLocalizedString("JIT in this process", comment: ""),
                     detail: JITSupport.statusLine(capability: capability)),
             .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags),
-            .status(title: NSLocalizedString("Fast paths (pairing-free)", comment: ""), detail: fastPathSummary),
-            .status(title: NSLocalizedString("Debugserver fallback", comment: ""), detail: debugserverDetail),
+            .status(title: NSLocalizedString("Mechanism 1 — TrollStore Helper", comment: ""), detail: trollStoreHelperSummary),
+            .status(title: NSLocalizedString("Mechanism 2 — Debugserver", comment: ""), detail: debugserverDetail),
             .status(title: NSLocalizedString("Debugserver transport", comment: ""),
                     detail: capability.transportStrategy.localizedTitle)
         ]
+
+        if controller.isSelfHookMasked {
+            statusRows.append(.note(NSLocalizedString(
+                "Dopamine systemhook is masking CS_DEBUGGED in userland csops(getpid()). Turn on Dopamine → Settings → Apps JIT (or disable tweak injection for target apps) so apps checking csops(getpid()) see JIT.",
+                comment: ""
+            )))
+        }
 
         if let audit = OnDeviceJITAttacher.lastAudit {
             statusRows.append(.status(
@@ -159,7 +172,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         sections.append(Section(
             title: NSLocalizedString("THIS APP", comment: ""),
-            footer: NSLocalizedString("AltStore grants CS_DEBUGGED via TrollStore Helper or Jailbreak Bridge when present, and falls back to its embedded AltServer debugserver engine (via IDevice).", comment: ""),
+            footer: NSLocalizedString("AltStore grants CS_DEBUGGED using two mechanisms: (1) TrollStore / TrollStoreLite Helper (pairing-free) when present, and (2) the embedded AltServer debugserver engine (via IDevice).", comment: ""),
             rows: statusRows
         ))
 
@@ -519,7 +532,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
     private func runSelfTest() {
         let alert = UIAlertController(
             title: NSLocalizedString("Test JIT mechanism", comment: ""),
-            message: NSLocalizedString("Testing TrollStore Helper, Jailbreak Bridge, pairing, endpoint, DDI, and debugserver…", comment: ""),
+            message: NSLocalizedString("Testing TrollStore Helper, pairing, endpoint, DDI, and debugserver…", comment: ""),
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))

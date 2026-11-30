@@ -201,7 +201,21 @@ enum ForkBuildStamp {
     ///   4. Child probe isolation & truthful selftest reporting: runs child entrypoints in `AppDelegate`
     ///      before `OperationJournalRecorder.start()`, checks `waitpid(..., WNOHANG)` on probe spawn,
     ///      and stops setting `ddiMounted = true` on pre-DDI failures.
-    static let identifier = "2026-11-29-jit-selftest-tls-csops-fix"
+    /// `jit-two-mechanism-fix`: fixes the build-96 `alreadyDebugged` false positive on Dopamine-roothide
+    /// arm64 and simplifies JIT strictly to 2 real mechanisms (`TrollStoreJIT` + `debugserver`):
+    ///   1. Removes `alreadyDebugged` short-circuits in `OnDeviceJITAttacher` (`enableJIT`,
+    ///      `enableJITForSelf`, `runSelfTest`): Dopamine-roothide sets kernel `CS_DEBUGGED` via
+    ///      `cs_allow_invalid` at process spawn even when `systemhook` masks userland `csops` inside
+    ///      target apps (`Apps JIT` off), which caused build 96 to skip both JIT mechanisms.
+    ///   2. Removes `JailbreakBridge` (`AltStore/JIT/JailbreakBridge.swift`, `JITBackend.jailbreakBridge`,
+    ///      `hasJailbreakBridge`) across app, ForkKit, UI, diagnostics, and tests, keeping strictly:
+    ///      (1) TrollStore / TrollStoreLite helper (`trollstorehelper` / `trollstorehelper_lite`) and
+    ///      (2) embedded AltServer `debugserver` / `DebugProxy`.
+    ///   3. Distinguishes self vs cross-process `csops` in `JITController` (userland `libc` for `self`
+    ///      plus `isSelfHookMasked` detection for Dopamine `systemhook`, raw `ALTCSOpsRaw` for targets),
+    ///      captures detached self-JIT helper `stderr`, actually executes Mechanism 1 during
+    ///      `runSelfTest()`, and removes the stale `afterFlags != tracerFlags` guard.
+    static let identifier = "2026-11-29-jit-two-mechanism-fix"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

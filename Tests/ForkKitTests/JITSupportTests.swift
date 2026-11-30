@@ -325,9 +325,9 @@ final class JITSupportTests: XCTestCase {
         XCTAssertNil(store.lastFailure)
     }
 
-    // MARK: Pairing-Free Fast Paths + Debugserver Fallback Matrix
+    // MARK: Two-Mechanism JIT Matrix (TrollStore Helper + Embedded Debugserver)
 
-    func testPairingFreeFastPathsEnableJITWithoutPairingOrEndpoint() {
+    func testTwoMechanismMatrixEnablesJITCorrectly() {
         let trollStoreCap = JITCapability(osMajorVersion: 16,
                                           osMinorVersion: 7,
                                           hasLockdownPairing: false,
@@ -335,8 +335,7 @@ final class JITSupportTests: XCTestCase {
                                           hasReachableEndpoint: false,
                                           isSandboxed: false,
                                           isTrollStoreInstalled: true,
-                                          hasTrollStoreHelper: true,
-                                          hasJailbreakBridge: false)
+                                          hasTrollStoreHelper: true)
         XCTAssertTrue(trollStoreCap.isJITAvailable)
         XCTAssertFalse(trollStoreCap.hasDebugserverReady)
         XCTAssertEqual(trollStoreCap.preferredBackend, .trollStoreHelper)
@@ -345,23 +344,22 @@ final class JITSupportTests: XCTestCase {
         XCTAssertTrue(JITSupport.debugserverUnavailableReason(capability: trollStoreCap)?.contains("Lockdown pairing") == true)
         XCTAssertTrue(JITSupport.debugserverStatusLine(capability: trollStoreCap).contains(".mobiledevicepairing"))
 
-        let bothFastCap = JITCapability(osMajorVersion: 16,
+        let bothMechCap = JITCapability(osMajorVersion: 16,
                                         osMinorVersion: 7,
                                         hasLockdownPairing: true,
                                         hasRPPairing: false,
                                         hasReachableEndpoint: true,
                                         isSandboxed: false,
                                         isTrollStoreInstalled: true,
-                                        hasTrollStoreHelper: true,
-                                        hasJailbreakBridge: true)
-        XCTAssertTrue(bothFastCap.hasDebugserverReady)
-        XCTAssertEqual(bothFastCap.preferredBackend, .trollStoreHelper)
-        XCTAssertEqual(bothFastCap.availableBackends, [
+                                        hasTrollStoreHelper: true)
+        XCTAssertTrue(bothMechCap.hasDebugserverReady)
+        XCTAssertEqual(bothMechCap.preferredBackend, .trollStoreHelper)
+        XCTAssertEqual(bothMechCap.availableBackends, [
             .trollStoreHelper,
-            .jailbreakBridge,
             .lockdownDebugServer,
             .selfDetachedHelper,
         ])
-        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: bothFastCap).contains("Lockdown debugserver"))
+        XCTAssertTrue(JITSupport.debugserverStatusLine(capability: bothMechCap).contains("Lockdown debugserver"))
+        XCTAssertFalse(JITBackend.allCases.contains { $0.rawValue == "jailbreakBridge" })
     }
 }

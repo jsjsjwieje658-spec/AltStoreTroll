@@ -2,14 +2,13 @@
 //  OnDeviceJITAttacher.swift
 //  AltStore (fork: embedded AltServer)
 //
-//  Grants JIT cleanly across iOS 14 through iOS 26+ using an ordered, verified ladder:
+//  Grants JIT cleanly across iOS 14 through iOS 26+ using strictly two verified mechanisms:
 //
 //    1. TrollStore / TrollStoreLite root helper (`trollstorehelper enable-jit`, pairing-free)
 //       — discovers classic TrollStore.app, rootless `/var/jb/Applications/TrollStoreLite.app`,
-//       and Dopamine-roothide `.jbroot-*/Applications/TrollStoreLite.app`. Verified via `csops`.
-//    2. Active Jailbreak Bridge (`jbclient_platform_set_process_debugged` via `libjailbreak.dylib`,
-//       pairing-free) — verified via live `jbserver` + `csops`.
-//    3. Embedded AltServer `debugserver` / `DebugProxy` via `IDevice`:
+//       Dopamine-roothide `.jbroot-*/Applications/TrollStoreLite.app`, and `trollstorehelper_lite`.
+//       Verified via kernel `csops` (`ALTCSOpsRaw`).
+//    2. Embedded AltServer `debugserver` / `DebugProxy` via `IDevice`:
 //       * iOS 14 – 16.x    : Lockdown TCP (`com.apple.mobile.heartbeat` + retained `LockdownClient`)
 //                            -> Legacy DDI -> `com.apple.debugserver(.DVTSecureSocketProxy)`
 //                            -> POSIX TCP (+ OpenSSL TLS) -> GDB RSP `vAttach` -> `D`
@@ -17,9 +16,9 @@
 //       * iOS 17.4 – 26.3  : RPPairing Tunnel -> RSD -> Personalized DDI -> DebugProxy (+ optional TXM JIT26 loop)
 //       * iOS >= 26.4      : RPPairing Tunnel -> RSD -> Cryptex1 DDI -> DebugProxy (+ optional TXM JIT26 loop)
 //
-//  Self-JIT (when targetPID == getpid()): uses active JailbreakBridge / TrollStoreJIT when
-//  available, otherwise spawns a short-lived detached child copy of AltStore so the child
-//  talks to debugserver while AltStore's own threads pause briefly and resume with CS_DEBUGGED.
+//  Self-JIT (when targetPID == getpid()): uses TrollStoreJIT when available, otherwise spawns
+//  a short-lived detached child copy of AltStore so the child talks to debugserver while
+//  AltStore's own threads pause briefly and resume with CS_DEBUGGED.
 //
 
 import Foundation
@@ -40,7 +39,6 @@ struct OnDeviceJITAttacher {
         var flagsBefore: UInt32?
         var flagsAfter: UInt32?
         var attachReply: String?
-        var wasAlreadyDebugged: Bool
 
         var evidence: [String: String] {
             [
@@ -52,8 +50,7 @@ struct OnDeviceJITAttacher {
                 "jit.ddi": self.ddiStatus,
                 "jit.reply": self.attachReply ?? "none",
                 "jit.csopsBefore": self.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable",
-                "jit.alreadyDebugged": String(self.wasAlreadyDebugged)
+                "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable"
             ]
         }
     }
@@ -177,12 +174,14 @@ struct OnDeviceJITAttacher {
 
     // MARK: - Public entry points
 
-    /// Enables JIT for a process via the ordered fast-path + embedded `debugserver` ladder:
+    /// Enables JIT for a process via strictly two verified mechanisms:
     ///   1. `TrollStoreJIT` (`trollstorehelper enable-jit`, pairing-free)
-    ///   2. `JailbreakBridge` (`jbclient_platform_set_process_debugged`, pairing-free)
-    ///   3. Embedded AltServer `debugserver` / `DebugProxy` (`IDevice`)
-    /// Self-JIT (`pid == getpid()`) uses active JailbreakBridge / TrollStoreJIT when available,
-    /// or spawns a detached helper subprocess so AltStore never deadlocks on `debugserver`.
+    ///   2. Embedded AltServer `debugserver` / `DebugProxy` (`IDevice`)
+    /// Never short-circuits on pre-existing `CS_DEBUGGED` (on arm64 Dopamine-roothide, kernel
+    /// `cs_allow_invalid` sets raw `CS_DEBUGGED` at launch even when `systemhook` masks userland
+    /// `csops` inside the target app).
+    /// Self-JIT (`pid == getpid()`) uses `TrollStoreJIT` when available, or spawns a detached
+    /// helper subprocess so AltStore never deadlocks on `debugserver`.
     static func enableJIT(processName: String?,
                           processID: Int32?,
                           bundleIdentifier: String? = nil,
@@ -215,18 +214,6 @@ struct OnDeviceJITAttacher {
             let audit = JITTargetAudit.audit(pid: pid)
             targetAudit = audit
             Self.recordAudit(audit)
-            let beforeFlags = controller.codeSigningFlags(of: pid)
-            if let beforeFlags, JITSupport.isDebugged(csFlags: beforeFlags) {
-                return .success(Outcome(pid: pid,
-                                        processName: matchedLocal?.name ?? processName ?? "App",
-                                        via: "alreadyDebugged",
-                                        endpoint: nil,
-                                        ddiStatus: "not-needed",
-                                        flagsBefore: beforeFlags,
-                                        flagsAfter: beforeFlags,
-                                        attachReply: "already-CS_DEBUGGED",
-                                        wasAlreadyDebugged: true))
-            }
         }
 
         let displayName = matchedLocal?.name ?? processName ?? bundleIdentifier ?? "App"
@@ -242,18 +229,18 @@ struct OnDeviceJITAttacher {
         var fastPathNotes: [String] = []
 
         if !txmMode {
-            // Rung 1: Pairing-free TrollStore / TrollStoreLite helper (`trollstorehelper enable-jit`)
+            // Mechanism 1: Pairing-free TrollStore / TrollStoreLite helper (`trollstorehelper enable-jit`)
             if TrollStoreJIT.isAvailable, let targetBundleID {
                 let beforeFlags = candidatePID.flatMap { controller.codeSigningFlags(of: $0) }
                 var helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: targetBundleID)
-                OperationJournalRecorder.shared.note("enableJIT", "rung1 trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
+                OperationJournalRecorder.shared.note("enableJIT", "mechanism1 trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
                 ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
 
                 if !helperResult.succeeded,
                    let altBundleID = fallbackBundleID,
                    altBundleID != targetBundleID {
                     let retryResult = TrollStoreJIT.enableJIT(bundleIdentifier: altBundleID)
-                    OperationJournalRecorder.shared.note("enableJIT", "rung1 trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
+                    OperationJournalRecorder.shared.note("enableJIT", "mechanism1 trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
                     ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
                     if retryResult.succeeded {
                         helperResult = retryResult
@@ -270,6 +257,12 @@ struct OnDeviceJITAttacher {
                         for _ in 0..<4 {
                             afterFlags = controller.codeSigningFlags(of: verifyPID)
                             if let afterFlags, JITSupport.isDebugged(csFlags: afterFlags) {
+                                if controller.isSelfHookMasked {
+                                    OperationJournalRecorder.shared.note(
+                                        "enableJIT",
+                                        "note: Dopamine systemhook is masking userland csops(getpid()); Apps JIT may be disabled"
+                                    )
+                                }
                                 return .success(Outcome(pid: verifyPID,
                                                         processName: displayName,
                                                         via: "trollstoreHelper",
@@ -277,8 +270,7 @@ struct OnDeviceJITAttacher {
                                                         ddiStatus: "not-needed",
                                                         flagsBefore: beforeFlags,
                                                         flagsAfter: afterFlags,
-                                                        attachReply: "exit=0",
-                                                        wasAlreadyDebugged: false))
+                                                        attachReply: "exit=0"))
                             }
                             usleep(60_000)
                         }
@@ -290,51 +282,9 @@ struct OnDeviceJITAttacher {
                     fastPathNotes.append("trollstoreHelper: \(helperResult.summary)")
                 }
             }
-
-            // Rung 2: Pairing-free Jailbreak Bridge (`libjailbreak.dylib` when jbserver is active)
-            if JailbreakBridge.isAvailable {
-                let jbPID = candidatePID
-                    ?? JITSupport.matchProcess(name: matchedLocal?.name ?? processName,
-                                               pid: nil,
-                                               candidates: self.runningProcesses())?.pid
-                if let jbPID, jbPID > 0 {
-                    let beforeFlags = controller.codeSigningFlags(of: jbPID)
-                    let jbResult = JailbreakBridge.markDebugged(pid: jbPID)
-                    OperationJournalRecorder.shared.note("enableJIT", "rung2 jailbreakBridge: \(jbResult.detail)")
-                    ServerActivityLog.shared.append(category: "jit", message: "jailbreakBridge: \(jbResult.detail)")
-
-                    if jbResult.succeeded {
-                        usleep(50_000)
-                        let afterDiag = controller.codeSigningFlagsComparison(of: jbPID)
-                        let afterFlags = afterDiag.effective
-                        if afterDiag.hookMasked,
-                           let raw = afterDiag.raw,
-                           let libc = afterDiag.libc {
-                            OperationJournalRecorder.shared.note(
-                                "enableJIT",
-                                "csops hook masked pid \(jbPID): raw=0x\(String(raw, radix: 16)) libc=0x\(String(libc, radix: 16))"
-                            )
-                        }
-                        if let afterFlags, JITSupport.isDebugged(csFlags: afterFlags) {
-                            return .success(Outcome(pid: jbPID,
-                                                    processName: displayName,
-                                                    via: "jailbreakBridge",
-                                                    endpoint: jbResult.libraryPath,
-                                                    ddiStatus: "not-needed",
-                                                    flagsBefore: beforeFlags,
-                                                    flagsAfter: afterFlags,
-                                                    attachReply: afterDiag.hookMasked ? "rc=0(raw-csops)" : "rc=0",
-                                                    wasAlreadyDebugged: false))
-                        }
-                        fastPathNotes.append("jailbreakBridge returned 0 but csops stayed \(afterFlags.map { "0x" + String($0, radix: 16) } ?? "nil")")
-                    } else {
-                        fastPathNotes.append("jailbreakBridge: \(jbResult.detail)")
-                    }
-                }
-            }
         }
 
-        // Rung 3: Embedded AltServer `debugserver` / `DebugProxy`
+        // Mechanism 2: Embedded AltServer `debugserver` / `DebugProxy`
         let result = self.attachViaDebugServer(targetPID: candidatePID,
                                                processName: matchedLocal?.name ?? processName,
                                                bundleIdentifier: targetBundleID,
@@ -344,7 +294,7 @@ struct OnDeviceJITAttacher {
                                                txmMode: txmMode)
         if case .failure = result, !fastPathNotes.isEmpty {
             let summary = fastPathNotes.joined(separator: "; ")
-            OperationJournalRecorder.shared.note("enableJIT", "prior fast paths skipped/failed: \(summary)")
+            OperationJournalRecorder.shared.note("enableJIT", "prior trollstoreHelper note: \(summary)")
         }
         return result
     }
@@ -402,67 +352,45 @@ struct OnDeviceJITAttacher {
         let selfPID = getpid()
         let before = controller.codeSigningFlags
 
-        if let before, JITSupport.isDebugged(csFlags: before) {
-            return .success(Outcome(pid: selfPID,
-                                    processName: "AltStore",
-                                    via: "alreadyDebugged",
-                                    endpoint: nil,
-                                    ddiStatus: "not-needed",
-                                    flagsBefore: before,
-                                    flagsAfter: before,
-                                    attachReply: "already-CS_DEBUGGED",
-                                    wasAlreadyDebugged: true))
-        }
-
         if !txmMode {
-            if JailbreakBridge.isAvailable {
-                let jbResult = JailbreakBridge.markDebugged(pid: selfPID)
-                if jbResult.succeeded {
-                    usleep(50_000)
-                    let after = controller.codeSigningFlags
-                    if let after, JITSupport.isDebugged(csFlags: after) {
-                        return .success(Outcome(pid: selfPID,
-                                                processName: "AltStore",
-                                                via: "jailbreakBridge",
-                                                endpoint: jbResult.libraryPath,
-                                                ddiStatus: "not-needed",
-                                                flagsBefore: before,
-                                                flagsAfter: after,
-                                                attachReply: "rc=0",
-                                                wasAlreadyDebugged: false))
-                    }
-                }
-            }
-
+            // Mechanism 1: Pairing-free TrollStore / TrollStoreLite helper
             if TrollStoreJIT.isAvailable, let selfBundleID = Bundle.main.bundleIdentifier {
                 let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID)
+                OperationJournalRecorder.shared.note("enableJIT", "self mechanism1 trollstoreHelper (\(selfBundleID)): \(helperResult.summary)")
+                ServerActivityLog.shared.append(category: "jit", message: "self trollstoreHelper (\(selfBundleID)): \(helperResult.summary)")
+
                 if helperResult.succeeded {
                     usleep(100_000)
-                    let after = controller.codeSigningFlags
-                    if let after, JITSupport.isDebugged(csFlags: after) {
+                    let afterRawOrLibc = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlags
+                    if let afterRawOrLibc, JITSupport.isDebugged(csFlags: afterRawOrLibc) {
+                        if controller.isSelfHookMasked {
+                            OperationJournalRecorder.shared.note(
+                                "enableJIT",
+                                "self trollstoreHelper ok in kernel, but Dopamine systemhook masks libc csops(getpid())"
+                            )
+                        }
                         return .success(Outcome(pid: selfPID,
                                                 processName: "AltStore",
                                                 via: "trollstoreHelper",
                                                 endpoint: helperResult.helperPath,
                                                 ddiStatus: "not-needed",
                                                 flagsBefore: before,
-                                                flagsAfter: after,
-                                                attachReply: "exit=0",
-                                                wasAlreadyDebugged: false))
+                                                flagsAfter: afterRawOrLibc,
+                                                attachReply: "exit=0"))
                     }
                 }
             }
         }
 
-        // Fallback: spawn headless copy of AltStore so the child owns the debugserver TCP socket
+        // Mechanism 2: Spawn headless copy of AltStore so the child owns the debugserver TCP socket
         // while this parent process pauses momentarily on vAttach and wakes up with CS_DEBUGGED.
         if let executablePath = Bundle.main.executablePath {
             let spawnOutcome = self.spawnDetachedSelfHelper(executablePath: executablePath, targetPID: selfPID)
             switch spawnOutcome {
-            case .exited(let exitStatus):
+            case .exited(let exitStatus, let childOutput):
                 usleep(100_000)
-                let after = controller.codeSigningFlags
-                if let after, JITSupport.isDebugged(csFlags: after) {
+                let after = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlags
+                if exitStatus == 0, let after, JITSupport.isDebugged(csFlags: after) {
                     return .success(Outcome(pid: selfPID,
                                             processName: "AltStore",
                                             via: "selfDetachedHelper+\(strategy.rawValue)",
@@ -470,15 +398,12 @@ struct OnDeviceJITAttacher {
                                             ddiStatus: "mounted",
                                             flagsBefore: before,
                                             flagsAfter: after,
-                                            attachReply: "helper-exit=\(exitStatus)",
-                                            wasAlreadyDebugged: false))
+                                            attachReply: "helper-exit=\(exitStatus)"))
                 }
-                if exitStatus != 0 {
-                    // Fall through to check if it was a config error vs spawn error
-                    return .failure(.selfJITFailed(
-                        "Self-JIT debugserver helper exited with status \(exitStatus). Ensure pairing and DDI are configured in Settings → Enable JIT."
-                    ))
-                }
+                let detail = childOutput.isEmpty
+                    ? "Self-JIT debugserver helper exited with status \(exitStatus). Ensure pairing and DDI are configured in Settings → Enable JIT."
+                    : childOutput
+                return .failure(.selfJITFailed(detail))
             case .spawnFailed:
                 // Sandboxed sideload build could not posix_spawn: try pipelined single-buffer RSP packet
                 // write over debugserver so D is buffered in kernel TCP rx before parent suspends.
@@ -494,7 +419,7 @@ struct OnDeviceJITAttacher {
     }
 
     private enum SpawnHelperOutcome {
-        case exited(Int32)
+        case exited(Int32, output: String)
         case spawnFailed(Int32)
     }
 
@@ -508,6 +433,23 @@ struct OnDeviceJITAttacher {
         let env = JITSupport.makeSelfJITChildEnvironment(base: ProcessInfo.processInfo.environment,
                                                         config: config)
 
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("altstore-self-jit-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+
+        let logFD = open(logURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        if logFD >= 0 {
+            posix_spawn_file_actions_adddup2(&fileActions, logFD, STDOUT_FILENO)
+            posix_spawn_file_actions_adddup2(&fileActions, logFD, STDERR_FILENO)
+        }
+        defer {
+            if logFD >= 0 { close(logFD) }
+        }
+
         let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath), nil]
         var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
         envp.append(nil)
@@ -517,7 +459,7 @@ struct OnDeviceJITAttacher {
         }
 
         var childPID: pid_t = 0
-        let rc = posix_spawn(&childPID, executablePath, nil, nil, argv, envp)
+        let rc = posix_spawn(&childPID, executablePath, &fileActions, nil, argv, envp)
         guard rc == 0 else {
             return .spawnFailed(rc)
         }
@@ -528,7 +470,15 @@ struct OnDeviceJITAttacher {
             let r = waitpid(childPID, &status, WNOHANG)
             if r == childPID {
                 let exitCode = (status & 0x7f) == 0 ? ((status >> 8) & 0xff) : -1
-                return .exited(exitCode)
+                let output: String
+                if let data = try? Data(contentsOf: logURL), !data.isEmpty {
+                    output = String(decoding: data.suffix(2048), as: UTF8.self)
+                        .replacingOccurrences(of: "\0", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    output = ""
+                }
+                return .exited(exitCode, output: output)
             }
             if r < 0 && errno != EINTR {
                 break
@@ -583,7 +533,7 @@ struct OnDeviceJITAttacher {
                     return .failure(.selfJITFailed(msg))
                 }
                 usleep(250_000)
-                let after = JITController.shared.codeSigningFlags
+                let after = JITController.shared.codeSigningFlagsRaw(of: selfPID) ?? JITController.shared.codeSigningFlags
                 if let after, JITSupport.isDebugged(csFlags: after) {
                     return .success(Outcome(pid: selfPID,
                                             processName: "AltStore",
@@ -592,8 +542,7 @@ struct OnDeviceJITAttacher {
                                             ddiStatus: "mounted",
                                             flagsBefore: beforeFlags,
                                             flagsAfter: after,
-                                            attachReply: "pipelined-OK",
-                                            wasAlreadyDebugged: false))
+                                            attachReply: "pipelined-OK"))
                 }
                 return .failure(.selfJITFailed("Pipelined self-attach was sent, but CS_DEBUGGED was not set."))
             } catch let failure as Failure {
@@ -900,9 +849,15 @@ struct OnDeviceJITAttacher {
                 defer { primary.session.close() }
                 return try body(primary.session, primary.port)
             } catch let primaryError as NSError where LockdownDebugSession.shouldRetryWithRootTLS12Fallback(primaryError) {
-                let fallback = try openDebugSession(useRootIdentity: true, maxTLS12: true)
-                defer { fallback.session.close() }
-                return try body(fallback.session, fallback.port)
+                do {
+                    let fallback = try openDebugSession(useRootIdentity: true, maxTLS12: true)
+                    defer { fallback.session.close() }
+                    return try body(fallback.session, fallback.port)
+                } catch let fallbackError {
+                    throw NSError(domain: "io.altstore.JIT", code: -37, userInfo: [
+                        NSLocalizedDescriptionKey: "primary(Host): \(primaryError.localizedDescription) | fallback(Root+TLS1.2): \(fallbackError.localizedDescription)"
+                    ])
+                }
             }
         }
 
@@ -950,12 +905,16 @@ struct OnDeviceJITAttacher {
                     usleep(80_000)
                     let afterFlags = JITController.shared.codeSigningFlags(of: pid)
 
-                    if let afterFlags,
-                       let tracerFlags = JITController.shared.codeSigningFlags,
-                       afterFlags != tracerFlags,
-                       !JITSupport.isDebugged(csFlags: afterFlags) {
+                    if let afterFlags, !JITSupport.isDebugged(csFlags: afterFlags) {
                         let auditSummary = JITTargetAudit.audit(pid: pid).summary
                         return .failure(.targetNotDebuggable(pid: pid, summary: auditSummary))
+                    }
+
+                    if JITController.shared.isSelfHookMasked {
+                        OperationJournalRecorder.shared.note(
+                            "enableJIT",
+                            "note: debugserver succeeded, but Dopamine systemhook is masking userland csops(getpid())"
+                        )
                     }
 
                     return .success(Outcome(pid: pid,
@@ -965,8 +924,7 @@ struct OnDeviceJITAttacher {
                                             ddiStatus: "mounted",
                                             flagsBefore: beforeFlags,
                                             flagsAfter: afterFlags,
-                                            attachReply: "\(attachResp) / D=\(detachResp)",
-                                            wasAlreadyDebugged: false))
+                                            attachReply: "\(attachResp) / D=\(detachResp)"))
                 }
             } catch let failure as Failure {
                 return .failure(failure)
@@ -1027,8 +985,7 @@ struct OnDeviceJITAttacher {
                                 ddiStatus: "mounted",
                                 flagsBefore: nil,
                                 flagsAfter: pid > 0 ? JITController.shared.codeSigningFlags(of: pid) : nil,
-                                attachReply: "\(launchResp) / D=\(detachResp)",
-                                wasAlreadyDebugged: false))
+                                attachReply: "\(launchResp) / D=\(detachResp)"))
     }
 
     // MARK: - Shared RSD DebugProxy Session (iOS 17.0+)
@@ -1105,10 +1062,7 @@ struct OnDeviceJITAttacher {
             usleep(80_000)
             let afterFlags = JITController.shared.codeSigningFlags(of: resolvedPID)
 
-            if let afterFlags,
-               let tracerFlags = JITController.shared.codeSigningFlags,
-               afterFlags != tracerFlags,
-               !JITSupport.isDebugged(csFlags: afterFlags) {
+            if let afterFlags, !JITSupport.isDebugged(csFlags: afterFlags) {
                 let summary = JITTargetAudit.audit(pid: resolvedPID).summary
                 return .failure(.targetNotDebuggable(pid: resolvedPID, summary: summary))
             }
@@ -1120,8 +1074,7 @@ struct OnDeviceJITAttacher {
                                     ddiStatus: "mounted",
                                     flagsBefore: beforeFlags,
                                     flagsAfter: afterFlags,
-                                    attachReply: "\(attachReply) / D=\(detachReply)",
-                                    wasAlreadyDebugged: false))
+                                    attachReply: "\(attachReply) / D=\(detachReply)"))
         } catch {
             return .failure(.debugServerFailed(error.localizedDescription))
         }
@@ -1223,8 +1176,8 @@ struct OnDeviceJITAttacher {
     struct SelfTest {
         var strategy: JITTransportStrategy
         var trollStoreHelperAvailable: Bool
-        var jailbreakBridgeAvailable: Bool
-        var jailbreakBridgeWorked: Bool
+        var trollStoreHelperWorked: Bool
+        var trollStoreHelperSummary: String?
         var hasPairing: Bool
         var endpoint: String?
         var discoveryReportSummary: String?
@@ -1234,6 +1187,7 @@ struct OnDeviceJITAttacher {
         var probePID: Int32
         var attachReply: String?
         var probeDebugged: Bool
+        var selfHookMasked: Bool
         var notes: [String]
 
         var debugserverSucceeded: Bool {
@@ -1244,13 +1198,18 @@ struct OnDeviceJITAttacher {
         }
 
         var succeeded: Bool {
-            self.jailbreakBridgeWorked || self.debugserverSucceeded
+            self.trollStoreHelperWorked || self.debugserverSucceeded
         }
 
         var verdict: String {
             var lines: [String] = []
-            lines.append("TrollStoreHelper: \(self.trollStoreHelperAvailable ? "detected" : "not present")")
-            lines.append("JailbreakBridge: \(self.jailbreakBridgeAvailable ? (self.jailbreakBridgeWorked ? "works (CS_DEBUGGED verified)" : "available but probe did not verify") : "not active")")
+            if !self.trollStoreHelperAvailable {
+                lines.append("TrollStoreHelper: not present")
+            } else if self.trollStoreHelperWorked {
+                lines.append("TrollStoreHelper: works (\(self.trollStoreHelperSummary ?? "exit=0"))")
+            } else {
+                lines.append("TrollStoreHelper: present, failed (\(self.trollStoreHelperSummary ?? "did not verify"))")
+            }
 
             if !self.hasPairing {
                 lines.append("debugserver: missing \(self.strategy == .remotePairing ? "RPPairing" : "Lockdown") pairing file.")
@@ -1267,6 +1226,10 @@ struct OnDeviceJITAttacher {
             } else if !self.notes.isEmpty {
                 lines.append("debugserver: \(self.notes.last ?? "did not complete").")
             }
+
+            if self.selfHookMasked {
+                lines.append("Note: Dopamine systemhook is masking userland csops(getpid()); enable Dopamine → Settings → Apps JIT if target apps still report JIT off.")
+            }
             return lines.joined(separator: "\n")
         }
 
@@ -1274,8 +1237,8 @@ struct OnDeviceJITAttacher {
             [
                 "jit.selftest.strategy": self.strategy.rawValue,
                 "jit.selftest.trollStoreHelper": String(self.trollStoreHelperAvailable),
-                "jit.selftest.jailbreakBridgeAvailable": String(self.jailbreakBridgeAvailable),
-                "jit.selftest.jailbreakBridgeWorked": String(self.jailbreakBridgeWorked),
+                "jit.selftest.trollStoreHelperWorked": String(self.trollStoreHelperWorked),
+                "jit.selftest.trollStoreHelperSummary": self.trollStoreHelperSummary ?? "none",
                 "jit.selftest.hasPairing": String(self.hasPairing),
                 "jit.selftest.endpoint": self.endpoint ?? "none",
                 "jit.selftest.discovery": self.discoveryReportSummary ?? "none",
@@ -1284,6 +1247,7 @@ struct OnDeviceJITAttacher {
                 "jit.selftest.spawned": String(self.spawnedProbe),
                 "jit.selftest.probePid": String(self.probePID),
                 "jit.selftest.debugged": String(self.probeDebugged),
+                "jit.selftest.selfHookMasked": String(self.selfHookMasked),
                 "jit.selftest.reply": self.attachReply ?? "none"
             ]
         }
@@ -1337,8 +1301,8 @@ struct OnDeviceJITAttacher {
 
         var test = SelfTest(strategy: strategy,
                             trollStoreHelperAvailable: TrollStoreJIT.isAvailable,
-                            jailbreakBridgeAvailable: JailbreakBridge.isAvailable,
-                            jailbreakBridgeWorked: false,
+                            trollStoreHelperWorked: false,
+                            trollStoreHelperSummary: nil,
                             hasPairing: false,
                             endpoint: nil,
                             discoveryReportSummary: nil,
@@ -1348,37 +1312,20 @@ struct OnDeviceJITAttacher {
                             probePID: 0,
                             attachReply: nil,
                             probeDebugged: false,
+                            selfHookMasked: JITController.shared.isSelfHookMasked,
                             notes: [])
 
         if test.trollStoreHelperAvailable {
-            test.notes.append("TrollStoreHelper located at \(TrollStoreJIT.helperPath ?? "?")")
-        }
-
-        // Probe JailbreakBridge on a dedicated throwaway child when available
-        if JailbreakBridge.isAvailable, let jbProbePID = Self.spawnSelfTestProbeChild() {
-            defer { Self.terminateSelfTestProbeChild(jbProbePID) }
-            let beforeFlags = JITController.shared.codeSigningFlags(of: jbProbePID)
-            if let beforeFlags, JITSupport.isDebugged(csFlags: beforeFlags) {
-                test.jailbreakBridgeWorked = true
-                test.notes.append("Probe PID \(jbProbePID) already had CS_DEBUGGED under active jailbreak")
+            let helperPath = TrollStoreJIT.helperPath ?? "?"
+            test.notes.append("TrollStoreHelper located at \(helperPath)")
+            if let selfBundleID = Bundle.main.bundleIdentifier, !selfBundleID.isEmpty {
+                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID)
+                test.trollStoreHelperWorked = helperResult.succeeded
+                test.trollStoreHelperSummary = helperResult.summary
+                test.notes.append("TrollStoreHelper test (\(selfBundleID)): \(helperResult.summary)")
             } else {
-                let jbResult = JailbreakBridge.markDebugged(pid: jbProbePID)
-                usleep(50_000)
-                let afterDiag = JITController.shared.codeSigningFlagsComparison(of: jbProbePID)
-                let afterFlags = afterDiag.effective
-                test.jailbreakBridgeWorked = jbResult.succeeded && (afterFlags.map(JITSupport.isDebugged) ?? false)
-                var note = "JailbreakBridge probe: \(jbResult.detail)"
-                if let afterFlags {
-                    note += " [csops=0x\(String(afterFlags, radix: 16))"
-                    if afterDiag.hookMasked, let libc = afterDiag.libc {
-                        note += ", libc-masked=0x\(String(libc, radix: 16))"
-                    }
-                    note += "]"
-                }
-                test.notes.append(note)
+                test.trollStoreHelperSummary = "missing bundle identifier"
             }
-        } else if JailbreakBridge.isAvailable {
-            test.notes.append("JailbreakBridge probe skipped: probe child exited before check")
         }
 
         switch strategy {
@@ -1399,13 +1346,13 @@ struct OnDeviceJITAttacher {
         }
 
         guard test.hasPairing, test.endpoint != nil else {
-            let summaryLine = "\(test.verdict) | evidence=\(test.evidence)"
+            let summaryLine = "\(test.verdict) | evidence=\(test.evidence) | notes=\(test.notes.joined(separator: "; "))"
             OperationJournalRecorder.shared.note("jit-selftest", summaryLine)
             ServerActivityLog.shared.append(category: "jit", message: "self-test: " + summaryLine)
             return test
         }
 
-        // Spawn a fresh throwaway child for debugserver so JailbreakBridge probing never contaminates csops
+        // Spawn a fresh throwaway child so debugserver always attaches from cold state (no pre-existing attach).
         let probePID = Self.spawnSelfTestProbeChild() ?? 0
         if probePID > 0 {
             test.spawnedProbe = true
@@ -1440,7 +1387,7 @@ struct OnDeviceJITAttacher {
             } else if probePID > 0, let readFlags = JITController.shared.codeSigningFlags(of: probePID) {
                 test.probeDebugged = JITSupport.isDebugged(csFlags: readFlags)
             } else {
-                test.probeDebugged = outcome.wasAlreadyDebugged || (outcome.attachReply != nil)
+                test.probeDebugged = outcome.attachReply != nil
             }
 
         case .failure(let failure):

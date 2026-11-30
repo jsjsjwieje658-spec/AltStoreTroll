@@ -60,15 +60,29 @@ final class JITController {
         return result == 0 ? flags : nil
     }
 
-    /// `CS_OPS_STATUS` flags of another process (prefers unhooked `SYS_csops`, falls back to libc `csops`).
+    /// `CS_OPS_STATUS` flags of a process:
+    /// - For `self` (`pid == getpid()`), prefers libc `csops` so `isDebugged` reflects what userland
+    ///   inside the app observes (catching when `systemhook` strips `CS_DEBUGGED` because `Apps JIT` is off).
+    /// - For another process (`pid != getpid()`), prefers unhooked `ALTCSOpsRaw` (`SYS_csops`) so
+    ///   AltStore's own `systemhook` hook (which always clears `CS_DEBUGGED` for foreign PIDs) cannot hide kernel state.
     func codeSigningFlags(of pid: pid_t) -> UInt32? {
-        self.codeSigningFlagsRaw(of: pid) ?? self.codeSigningFlagsLibc(of: pid)
+        if pid == getpid() {
+            return self.codeSigningFlagsLibc(of: pid) ?? self.codeSigningFlagsRaw(of: pid)
+        }
+        return self.codeSigningFlagsRaw(of: pid) ?? self.codeSigningFlagsLibc(of: pid)
     }
 
     func codeSigningFlagsComparison(of pid: pid_t) -> CSOpsComparison {
         let raw = self.codeSigningFlagsRaw(of: pid)
         let libc = self.codeSigningFlagsLibc(of: pid)
-        return CSOpsComparison(effective: raw ?? libc, raw: raw, libc: libc)
+        let effective = pid == getpid() ? (libc ?? raw) : (raw ?? libc)
+        return CSOpsComparison(effective: effective, raw: raw, libc: libc)
+    }
+
+    var isSelfHookMasked: Bool {
+        let selfDiag = self.codeSigningFlagsComparison(of: getpid())
+        guard let raw = selfDiag.raw, let libc = selfDiag.libc else { return false }
+        return JITSupport.isDebugged(csFlags: raw) && !JITSupport.isDebugged(csFlags: libc)
     }
 
     var isDebugged: Bool {
@@ -104,14 +118,13 @@ final class JITController {
             isSandboxed: isSandboxed,
             isDebugged: self.isDebugged,
             isTrollStoreInstalled: environment.isInstalledByTrollStore || environment.trollStoreAppInstalled,
-            hasTrollStoreHelper: TrollStoreJIT.isAvailable,
-            hasJailbreakBridge: JailbreakBridge.isAvailable
+            hasTrollStoreHelper: TrollStoreJIT.isAvailable
         )
     }
 
-    // MARK: - Self-JIT via ordered ladder (JailbreakBridge / TrollStoreJIT / embedded debugserver)
+    // MARK: - Self-JIT via 2-mechanism ladder (TrollStoreJIT -> embedded debugserver)
 
-    /// Enables JIT on AltStore itself using the active pairing-free fast path or detached debugserver helper.
+    /// Enables JIT on AltStore itself using TrollStore Helper (Mechanism 1) or detached debugserver (Mechanism 2).
     /// Returns nil on success, or an actionable error message on failure.
     func enableJITThroughEmbeddedServer() -> String? {
         let result = OnDeviceJITAttacher.enableJIT(processName: "AltStore",
@@ -166,18 +179,22 @@ final class JITController {
 
     var evidence: [String: String] {
         let capability = self.makeCapability(checkEndpoint: false)
-        let flags = self.codeSigningFlags.map { "0x" + String($0, radix: 16) } ?? "unavailable"
+        let selfDiag = self.codeSigningFlagsComparison(of: getpid())
+        let flags = selfDiag.effective.map { "0x" + String($0, radix: 16) } ?? "unavailable"
+        let rawFlags = selfDiag.raw.map { "0x" + String($0, radix: 16) } ?? "unavailable"
+        let libcFlags = selfDiag.libc.map { "0x" + String($0, radix: 16) } ?? "unavailable"
 
         return [
             "jit.csops": flags,
+            "jit.csopsRaw": rawFlags,
+            "jit.csopsLibc": libcFlags,
+            "jit.selfHookMasked": String(self.isSelfHookMasked),
             "jit.debugged": String(capability.isDebugged),
             "jit.transport": capability.transportStrategy.rawValue,
             "jit.ddi": capability.ddiStrategy.identifier,
             "jit.ddiCached": String(capability.hasLocalDDI),
             "jit.trollStoreHelper": String(capability.hasTrollStoreHelper),
             "jit.trollStoreHelperPath": TrollStoreJIT.helperPath ?? "none",
-            "jit.jailbreakBridge": String(capability.hasJailbreakBridge),
-            "jit.jailbreakBridgeDetail": JailbreakBridge.summary,
             "jit.lockdownPairing": String(capability.hasLockdownPairing),
             "jit.rpPairing": String(capability.hasRPPairing),
             "jit.debugserverReady": String(capability.hasDebugserverReady),

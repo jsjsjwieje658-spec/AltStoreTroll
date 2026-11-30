@@ -108,7 +108,6 @@ SOURCES = [
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",
     "AltStore/JIT/TrollStoreJIT.swift",
-    "AltStore/JIT/JailbreakBridge.swift",
     "AltStore/JIT/JITPairingStore.swift",
     "AltStore/JIT/JITEndpointDiscovery.swift",
     "AltStore/JIT/DeveloperDiskImageService.swift",

@@ -86,8 +86,7 @@ final class TrollStoreHelperRunner {
     /// identifiers. The scan is cheap (one directory listing, one plist read per app) and
     /// runs only when an install needs it.
     static func locateHelper(fileManager: FileManager = .default) -> URL? {
-        let applicationBundlePaths = self.trollStoreApplicationBundlePaths(fileManager: fileManager)
-        let candidates = TrollStoreHelperPlan.candidateHelperPaths(applicationBundlePaths: applicationBundlePaths)
+        let candidates = self.candidateHelperPaths(fileManager: fileManager)
 
         for path in candidates where fileManager.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
@@ -97,17 +96,20 @@ final class TrollStoreHelperRunner {
     }
 
     static func candidateHelperPaths(fileManager: FileManager = .default) -> [String] {
-        TrollStoreHelperPlan.candidateHelperPaths(
-            applicationBundlePaths: self.trollStoreApplicationBundlePaths(fileManager: fileManager)
+        let discovery = self.trollStoreDiscoveryPaths(fileManager: fileManager)
+        return TrollStoreHelperPlan.allCandidateHelperPaths(
+            applicationBundlePaths: discovery.bundlePaths,
+            roothideRootPaths: discovery.roothideRootPaths
         )
     }
 
-    /// TrollStore.app / TrollStoreLite.app bundles discovered in container roots or
-    /// jailbreak roots (`.jbroot-<16hex>/Applications/`, `JB_ROOT_PATH`, `/var/jb/Applications`
-    /// is already in `TrollStoreHelperPlan.wellKnownApplicationPaths`).
-    private static func trollStoreApplicationBundlePaths(fileManager: FileManager) -> [String] {
+    /// TrollStore.app / TrollStoreLite.app bundles and Dopamine-roothide jailbreak roots
+    /// discovered in container roots or jailbreak env vars.
+    private static func trollStoreDiscoveryPaths(fileManager: FileManager) -> (bundlePaths: [String], roothideRootPaths: [String]) {
         var paths: [String] = []
+        var roothideRoots: [String] = []
         var seen = Set<String>()
+        var seenRoots = Set<String>()
 
         func considerBundleDirectory(_ bundlePath: String) {
             guard !seen.contains(bundlePath),
@@ -119,10 +121,17 @@ final class TrollStoreHelperRunner {
             paths.append(bundlePath)
         }
 
+        func recordRoothideRoot(_ rootPath: String) {
+            guard !rootPath.isEmpty, !seenRoots.contains(rootPath) else { return }
+            seenRoots.insert(rootPath)
+            roothideRoots.append(rootPath)
+        }
+
         // Check env-provided roothide / rootless root paths first when present.
         let env = ProcessInfo.processInfo.environment
         for key in ["JB_ROOT_PATH", "JBROOT", "JailbreakRoot"] {
             if let jbRoot = env[key], !jbRoot.isEmpty {
+                recordRoothideRoot(jbRoot)
                 let appsDir = (jbRoot as NSString).appendingPathComponent("Applications")
                 if let items = try? fileManager.contentsOfDirectory(atPath: appsDir) {
                     for item in items.sorted() where item.hasSuffix(".app") {
@@ -138,6 +147,7 @@ final class TrollStoreHelperRunner {
                 let containerPath = root + "/" + container
 
                 if TrollStoreHelperPlan.isRoothideJailbreakRootDirectoryName(container) {
+                    recordRoothideRoot(containerPath)
                     let appsDir = containerPath + "/Applications"
                     if let apps = try? fileManager.contentsOfDirectory(atPath: appsDir) {
                         for item in apps.sorted() where item.hasSuffix(".app") {
@@ -154,7 +164,7 @@ final class TrollStoreHelperRunner {
             }
         }
 
-        return paths
+        return (paths, roothideRoots)
     }
 
     private static func infoPlist(at bundlePath: String, fileManager: FileManager) -> [String: Any]? {

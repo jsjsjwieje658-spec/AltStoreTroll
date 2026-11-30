@@ -120,6 +120,23 @@ final class TrollStoreHelperPlanTests: XCTestCase {
         ])
     }
 
+    func testAllCandidatesIncludeTrollStoreHelperLiteAndRoothideCLI() {
+        let candidates = TrollStoreHelperPlan.allCandidateHelperPaths(
+            applicationBundlePaths: ["/var/containers/Bundle/Application/.jbroot-0123456789abcdef/Applications/TrollStoreLite.app"],
+            roothideRootPaths: ["/var/containers/Bundle/Application/.jbroot-0123456789abcdef"]
+        )
+
+        XCTAssertEqual(
+            candidates.first,
+            "/var/containers/Bundle/Application/.jbroot-0123456789abcdef/Applications/TrollStoreLite.app/trollstorehelper"
+        )
+        XCTAssertTrue(candidates.contains("/var/containers/Bundle/Application/.jbroot-0123456789abcdef/Applications/TrollStoreLite.app/trollstorehelper_lite"))
+        XCTAssertTrue(candidates.contains("/usr/local/bin/trollstorehelper_lite"))
+        XCTAssertTrue(candidates.contains("/var/jb/usr/local/bin/trollstorehelper_lite"))
+        XCTAssertTrue(candidates.contains("/var/containers/Bundle/Application/.jbroot-0123456789abcdef/usr/local/bin/trollstorehelper_lite"))
+        XCTAssertEqual(Set(candidates).count, candidates.count)
+    }
+
     func testTrollStoreDetectionFromInfoPlist() {
         XCTAssertTrue(TrollStoreHelperPlan.isTrollStoreApp(
             infoPlist: ["CFBundleIdentifier": "com.opa334.TrollStore"]

@@ -114,6 +114,16 @@ public struct TrollStoreHelperPlan: Equatable, Sendable {
     /// copies `trollstorehelper` into `TrollStore.app/`).
     public static let helperFileName = "trollstorehelper"
 
+    /// Standalone RootHelper binary name built when `TROLLSTORE_LITE` is enabled.
+    public static let liteHelperFileName = "trollstorehelper_lite"
+
+    /// CLI fallback paths where `trollstorehelper_lite` can be installed when not copied
+    /// inside `TrollStoreLite.app` as `trollstorehelper`.
+    public static let wellKnownCLIHelperPaths = [
+        "/usr/local/bin/trollstorehelper_lite",
+        "/var/jb/usr/local/bin/trollstorehelper_lite"
+    ]
+
     /// Bundle identifiers of TrollStore itself (Shared/TSUtil.h).
     public static let bundleIdentifiers = TrollStoreEnvironment.trollStoreBundleIdentifiers
 
@@ -194,6 +204,39 @@ public struct TrollStoreHelperPlan: Equatable, Sendable {
 
             if !paths.contains(candidate) {
                 paths.append(candidate)
+            }
+        }
+
+        return paths
+    }
+
+    /// Extended discovery list including `trollstorehelper_lite` inside app bundles and CLI
+    /// `usr/local/bin` prefixes (preserving `candidateHelperPaths` order first).
+    public static func allCandidateHelperPaths(applicationBundlePaths: [String],
+                                               roothideRootPaths: [String] = []) -> [String] {
+        var paths = self.candidateHelperPaths(applicationBundlePaths: applicationBundlePaths)
+
+        for bundlePath in applicationBundlePaths + self.wellKnownApplicationPaths {
+            let candidate = URL(fileURLWithPath: bundlePath, isDirectory: true)
+                .appendingPathComponent(self.liteHelperFileName)
+                .path
+            if !paths.contains(candidate) {
+                paths.append(candidate)
+            }
+        }
+
+        for cliPath in self.wellKnownCLIHelperPaths {
+            if !paths.contains(cliPath) {
+                paths.append(cliPath)
+            }
+        }
+
+        for root in roothideRootPaths where !root.isEmpty {
+            let cliPath = URL(fileURLWithPath: root, isDirectory: true)
+                .appendingPathComponent("usr/local/bin/\(self.liteHelperFileName)")
+                .path
+            if !paths.contains(cliPath) {
+                paths.append(cliPath)
             }
         }
 
