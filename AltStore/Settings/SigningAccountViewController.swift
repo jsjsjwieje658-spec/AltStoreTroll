@@ -286,6 +286,11 @@ final class SigningAccountViewController: UITableViewController
 
             if let error = firstError, !Self.isUserCancellation(error)
             {
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "fetchSigningAccount",
+                    stage: .authentication
+                )
                 // Numbers are still shown (Apple answered at least one list), so this is a
                 // banner-grade problem, not a blocking one.
                 self.onMain {
@@ -348,6 +353,11 @@ final class SigningAccountViewController: UITableViewController
                 self.renderMessage(error.localizedDescription)
             }
 
+            DiagnosisRecorder.shared.recordActionFailure(
+                error,
+                operation: "fetchSigningAccount",
+                stage: .authentication
+            )
             let toastView = ToastView(error: error)
             toastView.show(in: self)
         }
@@ -691,12 +701,24 @@ final class SigningAccountViewController: UITableViewController
                 if let error, !success
                 {
                     OperationJournalRecorder.shared.note("revokeCertificate", "failed: " + error.localizedDescription)
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "revokeCertificate",
+                        stage: .authentication,
+                        extraEvidence: [DiagnosisEvidence(key: "certificate.serial", value: certificate.shortSerialNumber)]
+                    )
                     let toastView = ToastView(error: error)
                     toastView.show(in: self)
                     return
                 }
 
                 OperationJournalRecorder.shared.note("revokeCertificate", "revoked " + certificate.shortSerialNumber)
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "revokeCertificate",
+                    title: "Revoked certificate \(certificate.displayName)",
+                    detail: "Serial \(certificate.shortSerialNumber) (wasActive=\(certificate.isActive))",
+                    stage: .authentication
+                )
                 self.forgetLocalCertificateIfNeeded(certificate)
                 self.refresh()
             }

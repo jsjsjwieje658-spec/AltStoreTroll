@@ -139,10 +139,10 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                     return
 
                 case .needsManualLaunch(let reason):
-                    // If a pairing-free TrollStore helper or the embedded debugserver engine is configured,
+                    // If a pairing-free Root JIT path or the embedded debugserver engine is configured,
                     // it can still find or launch the process even when local LaunchServices refused.
                     let capability = JITController.shared.makeCapability(checkEndpoint: false)
-                    if capability.hasTrollStoreHelper || capability.hasRequiredPairing
+                    if capability.hasRootJITReady || capability.hasRequiredPairing
                     {
                         OperationJournalRecorder.shared.note("enableJIT", "local launch skipped; trying embedded JIT path directly")
                         self.sendAttachRequest(server: server,
@@ -178,7 +178,7 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
     private func enableJITForThisProcess(name: String)
     {
         DispatchQueue.global(qos: .userInitiated).async {
-            let failure = JITController.shared.enableJITThroughEmbeddedServer()
+            let failure = JITController.shared.enableJITThroughEmbeddedServer(recordDiagnosis: false)
 
             DispatchQueue.main.async {
                 if let failure
@@ -197,9 +197,12 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
                     OperationJournalRecorder.shared.note("enableJIT", "self-jit ok")
                     ServerActivityLog.shared.append(category: "jit", message: "self-jit ok — CS_DEBUGGED set on AltStore")
 
+                    let body = JITController.shared.isSelfHookMasked
+                        ? NSLocalizedString("JIT is set in kernel, but Dopamine systemhook masks userland csops(getpid()). Enable Dopamine → Settings → Allow JIT in Apps if needed.", comment: "")
+                        : NSLocalizedString("JIT stays on until you quit the app.", comment: "")
                     self.postResultNotification(success: true,
                                                 title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), name),
-                                                body: NSLocalizedString("JIT stays on until you quit the app.", comment: ""))
+                                                body: body)
                     self.finish(.success(()))
                 }
             }
@@ -263,9 +266,13 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
 
                                 case .success(.enableUnsignedCodeExecution):
                                     Logger.altjit.notice("Successfully enabled JIT!")
+                                    let masked = JITAttachReportStore.shared.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
+                                    let body = masked
+                                        ? String(format: NSLocalizedString("JIT enabled in kernel, but Dopamine systemhook masks userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps and relaunch %@ if it still reports JIT off.", comment: ""), appName)
+                                        : NSLocalizedString("JIT stays on until you quit the app.", comment: "")
                                     self.postResultNotification(success: true,
                                                                 title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
-                                                                body: NSLocalizedString("JIT stays on until you quit the app.", comment: ""))
+                                                                body: body)
                                     self.finish(.success(()))
 
                                 case .success:

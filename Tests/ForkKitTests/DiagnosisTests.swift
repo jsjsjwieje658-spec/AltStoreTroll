@@ -137,6 +137,18 @@ final class DiagnosisRulesTests: XCTestCase {
         XCTAssertEqual(resolution.ruleID, "unknown.fallback")
         XCTAssertEqual(resolution.rootCause.severity, .error)
     }
+
+    func testJITRuleNamesAllowJITInAppsAndInAppRootJIT() {
+        let input = FailureInput(domain: DiagnosisRules.altServerErrorDomain,
+                                 code: 11,
+                                 localizedDescription: "JIT attach failed",
+                                 stage: .installation,
+                                 serverErrorCode: 11)
+        let resolution = DiagnosisRules.resolve(input)
+        XCTAssertEqual(resolution.ruleID, "altserver.jitNotAvailableInProcess")
+        XCTAssertTrue(resolution.rootCause.explanation.contains("--altstore-jit-helper"))
+        XCTAssertTrue(resolution.rootCause.remediation.contains { $0.contains("Allow JIT in Apps") })
+    }
 }
 
 final class DiagnosisEngineTests: XCTestCase {

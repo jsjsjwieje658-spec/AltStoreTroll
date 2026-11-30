@@ -33,7 +33,9 @@ enum EntitlementReader {
                 ReadinessEntitlements.installCoordination,
                 ReadinessEntitlements.noSandbox,
                 ReadinessEntitlements.authKitClient,
-                ReadinessEntitlements.getTaskAllow
+                ReadinessEntitlements.getTaskAllow,
+                ReadinessEntitlements.personaMgmt,
+                ReadinessEntitlements.taskForPIDAllow
             ]
 
             for name in names {

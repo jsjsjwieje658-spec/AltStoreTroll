@@ -85,7 +85,9 @@ public enum JITDDIStrategy: Equatable, Codable, Sendable {
 }
 
 public enum JITBackend: String, Codable, CaseIterable, Sendable {
-    /// Mechanism 1: pairing-free fast path via TrollStore / TrollStoreLite root helper (`trollstorehelper enable-jit`).
+    /// Mechanism 1a: pairing-free fast path via AltStore's own root helper child (persona 99, uid 0).
+    case inAppRootJIT
+    /// Mechanism 1b: pairing-free fast path via external TrollStore / TrollStoreLite root helper (`trollstorehelper enable-jit`).
     case trollStoreHelper
     /// Mechanism 2a: Embedded AltServer connects to iOS 17.4+ `remoted` via `RPPairing` + Local VPN/loopback.
     case remotePairingTunnel
@@ -96,11 +98,12 @@ public enum JITBackend: String, Codable, CaseIterable, Sendable {
     /// Self-JIT via a spawned helper child connecting through the embedded AltServer debugserver path
     /// so `AltStore` itself never deadlocks waiting on its own frozen threads.
     case selfDetachedHelper
-    /// Missing TrollStore helper, pairing file, or reachable endpoint on this device.
+    /// Missing root JIT / TrollStore helper, pairing file, or reachable endpoint on this device.
     case unavailable
 
     public var localizedTitle: String {
         switch self {
+        case .inAppRootJIT: return "In-app Root JIT (pairing-free)"
         case .trollStoreHelper: return "TrollStore Helper (pairing-free)"
         case .remotePairingTunnel: return "RemotePairing debugserver"
         case .coreDeviceProxy: return "CoreDeviceProxy debugserver"
@@ -120,9 +123,10 @@ public struct JITCapability: Equatable, Sendable {
     public var hasLocalDDI: Bool
     public var hasGetTaskAllow: Bool
     public var isSandboxed: Bool
-    /// `csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once debugserver attached & detached.
+    /// `csops(CS_OPS_STATUS) & CS_DEBUGGED` — true once debugserver or root ptrace attached & detached.
     public var isDebugged: Bool
     public var isTrollStoreInstalled: Bool
+    public var hasInAppRootJIT: Bool
     public var hasTrollStoreHelper: Bool
 
     public init(osMajorVersion: Int = 16,
@@ -135,6 +139,7 @@ public struct JITCapability: Equatable, Sendable {
                 isSandboxed: Bool = true,
                 isDebugged: Bool = false,
                 isTrollStoreInstalled: Bool = false,
+                hasInAppRootJIT: Bool = false,
                 hasTrollStoreHelper: Bool = false) {
         self.osMajorVersion = osMajorVersion
         self.osMinorVersion = osMinorVersion
@@ -146,6 +151,7 @@ public struct JITCapability: Equatable, Sendable {
         self.isSandboxed = isSandboxed
         self.isDebugged = isDebugged
         self.isTrollStoreInstalled = isTrollStoreInstalled
+        self.hasInAppRootJIT = hasInAppRootJIT
         self.hasTrollStoreHelper = hasTrollStoreHelper
     }
 
@@ -170,8 +176,15 @@ public struct JITCapability: Equatable, Sendable {
         self.hasRequiredPairing && self.hasReachableEndpoint
     }
 
+    public var hasRootJITReady: Bool {
+        self.hasInAppRootJIT || self.hasTrollStoreHelper
+    }
+
     public var availableBackends: [JITBackend] {
         var backends: [JITBackend] = []
+        if self.hasInAppRootJIT {
+            backends.append(.inAppRootJIT)
+        }
         if self.hasTrollStoreHelper {
             backends.append(.trollStoreHelper)
         }
@@ -260,6 +273,11 @@ public enum JITSupport {
     }
 
     // MARK: Self-JIT detached helper markers
+
+    /// CLI argument for AltStore's own TrollStore-style root JIT helper (`posix_spawn` persona 99 / uid 0).
+    public static let inAppRootJITArgument = "--altstore-jit-helper"
+    /// Exact Dopamine-roothide UI toggle name controlling `gFullyDebugged` / `markAppsAsDebugged`.
+    public static let dopamineAllowJITSettingName = "Allow JIT in Apps"
 
     /// Environment variable marking the short-lived child process spawned when AltStore enables
     /// JIT on its own PID via `debugserver`, preventing single-process self-attach deadlock.
@@ -370,7 +388,7 @@ public enum JITSupport {
         if capability.isDebugged {
             return "JIT is enabled in this process (CS_DEBUGGED)."
         }
-        if capability.hasTrollStoreHelper {
+        if capability.hasRootJITReady {
             let extra = capability.hasDebugserverReady ? "" : " (pairing-free)"
             return "Ready — \(capability.preferredBackend.localizedTitle)\(extra)."
         }
@@ -451,9 +469,9 @@ public enum JITSupport {
         case .remotePairing:
             lines.append("iOS 17.4+ requires an RPPairing file and a local loopback VPN (LocalDevVPN or StosVPN) so AltStore can reach remoted.")
         case .coreDeviceProxy:
-            lines.append("iOS 17.0–17.3.x debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching CoreDeviceProxy over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). TrollStore / TrollStoreLite helper needs no pairing.")
+            lines.append("iOS 17.0–17.3.x debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching CoreDeviceProxy over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). In-app Root JIT / TrollStore helper needs no pairing.")
         case .lockdownTCP:
-            lines.append("iOS 14–16 debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching lockdownd over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). TrollStore / TrollStoreLite helper needs no pairing.")
+            lines.append("iOS 14–16 debugserver uses a USB-generated Lockdown pairing file (.mobiledevicepairing) with Wi-Fi Sync enabled, reaching lockdownd over LocalDevVPN / StosVPN (10.7.0.1) or Wi-Fi (stock iOS rejects 127.0.0.1 and blocks TCP pairing). In-app Root JIT / TrollStore helper needs no pairing.")
         }
 
         lines.append("Developer Mode must be enabled on iOS 16+: Settings → Privacy & Security → Developer Mode → On.")
@@ -468,13 +486,16 @@ public enum JITSupport {
         + "need TXM Breakpoint Mode enabled so debugserver stays attached with heartbeat keepalive and prepares JIT memory pages."
 }
 
-/// Carries the real debugserver/pairing/DDI failure reason out-of-band alongside `ALTServerError`.
+/// Carries the real debugserver/pairing/DDI attach outcome or failure out-of-band alongside `ALTServerError`.
 public final class JITAttachReportStore: @unchecked Sendable {
 
     public static let shared = JITAttachReportStore()
 
     private let lock = NSLock()
     private var _lastFailure: String?
+    private var _lastSuccessSummary: String?
+    private var _lastSuccessEvidence: [String: String] = [:]
+    private var _lastSuccessSelfHookMasked: Bool = false
 
     public init() {}
 
@@ -484,9 +505,43 @@ public final class JITAttachReportStore: @unchecked Sendable {
         return self._lastFailure
     }
 
+    public var lastSuccessSummary: String? {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self._lastSuccessSummary
+    }
+
+    public var lastSuccessEvidence: [String: String] {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self._lastSuccessEvidence
+    }
+
+    public var lastSuccessSelfHookMasked: Bool {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self._lastSuccessSelfHookMasked
+    }
+
     public func record(failure: String?) {
         self.lock.lock()
         self._lastFailure = failure
+        if failure != nil {
+            self._lastSuccessSummary = nil
+            self._lastSuccessEvidence = [:]
+            self._lastSuccessSelfHookMasked = false
+        }
+        self.lock.unlock()
+    }
+
+    public func recordSuccess(summary: String,
+                              evidence: [String: String],
+                              selfHookMasked: Bool) {
+        self.lock.lock()
+        self._lastFailure = nil
+        self._lastSuccessSummary = summary
+        self._lastSuccessEvidence = evidence
+        self._lastSuccessSelfHookMasked = selfHookMasked
         self.lock.unlock()
     }
 }

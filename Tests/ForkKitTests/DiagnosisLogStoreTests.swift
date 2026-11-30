@@ -106,6 +106,33 @@ final class DiagnosisLogStoreTests: XCTestCase {
         for index in 0..<6 { try store.append(self.makeReport(description: "r\(index)")) }
         XCTAssertEqual(store.loadRecent(limit: 2).map { $0.rawDescription }, ["r4", "r5"])
     }
+
+    func testSuccessActionStagesRoundTripThroughStore() throws {
+        let fileURL = self.directory.appendingPathComponent("diagnosis.jsonl")
+        let store = DiagnosisLogStore(fileURL: fileURL)
+        for stage in [DiagnosisStage.jit, .sources, .settings] {
+            let cause = DiagnosisCause(id: "success.test",
+                                       title: "Succeeded (\(stage.rawValue))",
+                                       explanation: "Action completed cleanly.",
+                                       remediation: [],
+                                       severity: .info,
+                                       stage: stage)
+            let report = DiagnosisReport(operation: "test",
+                                         appName: "Demo",
+                                         appBundleIdentifier: "com.example.demo",
+                                         stage: stage,
+                                         domain: "io.altstore.Diagnosis.Success",
+                                         code: 0,
+                                         ruleID: "success.test",
+                                         summary: "Succeeded",
+                                         rootCause: cause,
+                                         rawDescription: "Succeeded")
+            try store.append(report)
+        }
+        let loaded = store.loadAll()
+        XCTAssertEqual(loaded.map(\.stage), [.jit, .sources, .settings])
+        XCTAssertTrue(loaded.allSatisfy { $0.code == 0 && $0.severity == .info })
+    }
 }
 
 final class DiagnosisRedactorTests: XCTestCase {

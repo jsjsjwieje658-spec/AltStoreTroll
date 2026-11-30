@@ -276,3 +276,43 @@ static inline int ALTCSOpsRaw(pid_t pid, uint32_t ops, void * _Nullable useraddr
     return (int)syscall(SYS_csops, pid, ops, useraddr, usersize);
 #pragma clang diagnostic pop
 }
+
+// In-app TrollStore-style root JIT helper support:
+// iPhoneOS SDK omits <sys/ptrace.h> and <libproc.h>, so constants are verified against
+// apple-oss-distributions/xnu (bsd/sys/ptrace.h) and symbols are resolved via dlsym.
+#import <errno.h>
+
+enum {
+    ALT_PT_DETACH = 11,
+    ALT_PT_ATTACHEXC = 14
+};
+
+static inline int ALTPtrace(int request, pid_t pid, void * _Nullable addr, int data, int * _Nullable outErrno)
+{
+    typedef int (*ALTPtraceFunction)(int, pid_t, void * _Nullable, int);
+    ALTPtraceFunction fn = (ALTPtraceFunction)dlsym(RTLD_DEFAULT, "ptrace");
+    if (fn == NULL)
+    {
+        if (outErrno != NULL) { *outErrno = ENOSYS; }
+        return -1;
+    }
+    errno = 0;
+    int rc = fn(request, pid, addr, data);
+    if (outErrno != NULL) { *outErrno = errno; }
+    return rc;
+}
+
+static inline int ALTProcPidPath(pid_t pid, char * _Nonnull buffer, uint32_t bufferSize, int * _Nullable outErrno)
+{
+    typedef int (*ALTProcPidPathFunction)(pid_t, void *, uint32_t);
+    ALTProcPidPathFunction fn = (ALTProcPidPathFunction)dlsym(RTLD_DEFAULT, "proc_pidpath");
+    if (fn == NULL)
+    {
+        if (outErrno != NULL) { *outErrno = ENOSYS; }
+        return -1;
+    }
+    errno = 0;
+    int len = fn(pid, buffer, bufferSize);
+    if (outErrno != NULL) { *outErrno = errno; }
+    return len;
+}

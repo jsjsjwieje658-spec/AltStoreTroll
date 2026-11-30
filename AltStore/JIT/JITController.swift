@@ -62,7 +62,7 @@ final class JITController {
 
     /// `CS_OPS_STATUS` flags of a process:
     /// - For `self` (`pid == getpid()`), prefers libc `csops` so `isDebugged` reflects what userland
-    ///   inside the app observes (catching when `systemhook` strips `CS_DEBUGGED` because `Apps JIT` is off).
+    ///   inside the app observes (catching when `systemhook` strips `CS_DEBUGGED` because `Allow JIT in Apps` is off).
     /// - For another process (`pid != getpid()`), prefers unhooked `ALTCSOpsRaw` (`SYS_csops`) so
     ///   AltStore's own `systemhook` hook (which always clears `CS_DEBUGGED` for foreign PIDs) cannot hide kernel state.
     func codeSigningFlags(of pid: pid_t) -> UInt32? {
@@ -118,21 +118,28 @@ final class JITController {
             isSandboxed: isSandboxed,
             isDebugged: self.isDebugged,
             isTrollStoreInstalled: environment.isInstalledByTrollStore || environment.trollStoreAppInstalled,
-            hasTrollStoreHelper: TrollStoreJIT.isAvailable
+            hasInAppRootJIT: TrollStoreJIT.canUseInAppRootHelper,
+            hasTrollStoreHelper: TrollStoreJIT.hasExternalHelper
         )
     }
 
-    // MARK: - Self-JIT via 2-mechanism ladder (TrollStoreJIT -> embedded debugserver)
+    // MARK: - Self-JIT via 2-mechanism ladder (In-app Root JIT / TrollStore -> embedded debugserver)
 
-    /// Enables JIT on AltStore itself using TrollStore Helper (Mechanism 1) or detached debugserver (Mechanism 2).
-    /// Returns nil on success, or an actionable error message on failure.
-    func enableJITThroughEmbeddedServer() -> String? {
+    /// Enables JIT on AltStore itself using In-app Root JIT / TrollStore Helper (Mechanism 1) or
+    /// detached debugserver (Mechanism 2). Returns nil on success, or an actionable error message on failure.
+    func enableJITThroughEmbeddedServer(recordDiagnosis: Bool = true) -> String? {
+        JITAttachReportStore.shared.record(failure: nil)
         let result = OnDeviceJITAttacher.enableJIT(processName: "AltStore",
                                                    processID: getpid(),
                                                    bundleIdentifier: Bundle.main.bundleIdentifier,
                                                    txmMode: false)
         switch result {
         case .success(let outcome):
+            JITAttachReportStore.shared.recordSuccess(
+                summary: "JIT enabled for AltStore via \(outcome.via)",
+                evidence: outcome.evidence,
+                selfHookMasked: outcome.selfHookMasked
+            )
             OperationJournalRecorder.shared.note(
                 "enableJIT",
                 "self-jit via \(outcome.via) flags=\(outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?")"
@@ -142,17 +149,58 @@ final class JITController {
                 message: "JIT on for AltStore (pid \(outcome.pid)) via \(outcome.via)"
                     + (outcome.endpoint.map { " [\($0)]" } ?? "")
             )
+            if outcome.selfHookMasked {
+                ServerActivityLog.shared.append(
+                    category: "jit",
+                    message: "WARNING: Dopamine systemhook masks userland csops(getpid()); turn on Dopamine → Settings → Allow JIT in Apps if apps report JIT off."
+                )
+            }
+            if recordDiagnosis {
+                let extra = outcome.evidence
+                    .sorted(by: { $0.key < $1.key })
+                    .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
+                let remediation = outcome.selfHookMasked
+                    ? ["Open Dopamine → Settings and enable \"Allow JIT in Apps\" (then relaunch target apps), or disable tweak injection for target apps."]
+                    : []
+                let detail = "JIT enabled on AltStore (pid \(outcome.pid)) via \(outcome.via)"
+                    + (outcome.selfHookMasked ? " — warning: Dopamine systemhook masks userland csops(getpid())." : ".")
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "enableJIT",
+                    title: outcome.selfHookMasked ? "Enabled JIT for AltStore (systemhook warning)" : "Enabled JIT for AltStore",
+                    detail: detail,
+                    appName: "AltStore",
+                    bundleIdentifier: Bundle.main.bundleIdentifier,
+                    stage: .jit,
+                    severity: outcome.selfHookMasked ? .warning : .info,
+                    remediation: remediation,
+                    extraEvidence: extra
+                )
+            }
             return nil
 
         case .failure(let failure):
             let reason = failure.errorDescription ?? "Could not enable JIT for AltStore."
+            JITAttachReportStore.shared.record(failure: reason)
             OperationJournalRecorder.shared.note("enableJIT", "self-jit failed: \(reason)")
             ServerActivityLog.shared.append(category: "jit", message: "Self-JIT failed: \(reason)")
+            if recordDiagnosis {
+                let extra = failure.evidence
+                    .sorted(by: { $0.key < $1.key })
+                    .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
+                DiagnosisRecorder.shared.recordActionFailure(
+                    failure,
+                    operation: "enableJIT",
+                    appName: "AltStore",
+                    bundleIdentifier: Bundle.main.bundleIdentifier,
+                    stage: .jit,
+                    extraEvidence: extra
+                )
+            }
             return reason
         }
     }
 
-    // MARK: - Early Child Process Entrypoints (called from AppDelegate before UIKit)
+    // MARK: - Early Child Process Entrypoints (called from AltStore/main.swift before UIKit)
 
     /// Runs inside the headless child copy of AltStore spawned when enabling JIT for AltStore itself.
     /// Connects to `debugserver` / `DebugProxy`, attaches + detaches from the parent PID, and exits.
@@ -170,9 +218,13 @@ final class JITController {
     static func performJITProbeIfNeeded() -> Bool {
         guard ProcessInfo.processInfo.environment[JITSupport.jitProbeMarker] == "1" else { return false }
 
-        while true {
+        for _ in 0..<30 {
+            if getppid() <= 1 {
+                _exit(0)
+            }
             sleep(1)
         }
+        _exit(0)
     }
 
     // MARK: - Reporting
@@ -193,6 +245,7 @@ final class JITController {
             "jit.transport": capability.transportStrategy.rawValue,
             "jit.ddi": capability.ddiStrategy.identifier,
             "jit.ddiCached": String(capability.hasLocalDDI),
+            "jit.inAppRootJIT": String(capability.hasInAppRootJIT),
             "jit.trollStoreHelper": String(capability.hasTrollStoreHelper),
             "jit.trollStoreHelperPath": TrollStoreJIT.helperPath ?? "none",
             "jit.lockdownPairing": String(capability.hasLockdownPairing),

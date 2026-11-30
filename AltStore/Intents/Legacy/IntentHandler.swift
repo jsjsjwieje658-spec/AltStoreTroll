@@ -47,6 +47,11 @@ class IntentHandler: NSObject, RefreshAllIntentHandling
             DatabaseManager.shared.start() { (error) in
                 if let error = error
                 {
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "shortcutsRefreshAll",
+                        stage: .database
+                    )
                     self.finish(intent, response: RefreshAllIntentResponse.failure(localizedDescription: error.localizedDescription))
                 }
                 else

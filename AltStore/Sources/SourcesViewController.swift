@@ -362,11 +362,23 @@ private extension SourcesViewController
                 case .failure(OperationError.cancelled): break
                     
                 case .failure(var error as SourceError):
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "addSourceDeepLink",
+                        stage: .sources,
+                        extraEvidence: [DiagnosisEvidence(key: "source.url", value: url.absoluteString)]
+                    )
                     let title = String(format: NSLocalizedString("“%@” could not be added to AltStore.", comment: ""), error.$source.name)
                     error.errorTitle = title
                     self.present(error)
                     
                 case .failure(let error as NSError):
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "addSourceDeepLink",
+                        stage: .sources,
+                        extraEvidence: [DiagnosisEvidence(key: "source.url", value: url.absoluteString)]
+                    )
                     self.present(error.withLocalizedTitle(NSLocalizedString("Unable to Add Source", comment: "")))
                 }
                 

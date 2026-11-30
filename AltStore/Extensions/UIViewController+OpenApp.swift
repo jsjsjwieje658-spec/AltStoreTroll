@@ -23,10 +23,39 @@ extension UIViewController
                 
         #else
 
+        var appName = ""
+        var bundleID = ""
+        if let moc = installedApp.managedObjectContext {
+            moc.performAndWait {
+                appName = installedApp.name
+                bundleID = installedApp.bundleIdentifier
+            }
+        } else {
+            appName = installedApp.name
+            bundleID = installedApp.bundleIdentifier
+        }
+
         UIApplication.shared.open(installedApp.openAppURL) { success in
-            guard !success else { return }
-            
-            let toastView = ToastView(error: OperationError.openAppFailed(name: installedApp.name))
+            if success {
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "openApp",
+                    title: "Opened \(appName)",
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: .installation
+                )
+                return
+            }
+
+            let error = OperationError.openAppFailed(name: appName)
+            DiagnosisRecorder.shared.recordActionFailure(
+                error,
+                operation: "openApp",
+                appName: appName,
+                bundleIdentifier: bundleID,
+                stage: .installation
+            )
+            let toastView = ToastView(error: error)
             toastView.show(in: self)
         }
 

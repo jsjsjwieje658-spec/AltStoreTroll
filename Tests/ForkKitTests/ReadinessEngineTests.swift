@@ -11,7 +11,9 @@ final class ReadinessEngineTests: XCTestCase {
                 ReadinessEntitlements.mobileInstallSPI: "Install,Uninstall,InstallLocalProvisioned",
                 ReadinessEntitlements.installCoordination: "true",
                 ReadinessEntitlements.noSandbox: "true",
-                ReadinessEntitlements.authKitClient: "true"
+                ReadinessEntitlements.authKitClient: "true",
+                ReadinessEntitlements.personaMgmt: "true",
+                ReadinessEntitlements.taskForPIDAllow: "true"
             ],
             osVersion: "16.7.2",
             isTrollStoreInstalled: true,
@@ -70,6 +72,17 @@ final class ReadinessEngineTests: XCTestCase {
         let report = self.engine.evaluate(environment)
         XCTAssertEqual(report.overall, .warning)
         XCTAssertTrue(report.warningItems.contains { $0.id == "entitlement.no-sandbox" })
+    }
+
+    func testMissingRootJITEntitlementsWarn() {
+        var environment = self.readyEnvironment()
+        environment.entitlements[ReadinessEntitlements.personaMgmt] = nil
+        environment.entitlements[ReadinessEntitlements.taskForPIDAllow] = nil
+
+        let report = self.engine.evaluate(environment)
+        XCTAssertEqual(report.overall, .warning)
+        XCTAssertTrue(report.warningItems.contains { $0.id == "entitlement.persona-mgmt" })
+        XCTAssertTrue(report.warningItems.contains { $0.id == "entitlement.task-for-pid" })
     }
 
     func testStoppedServerBlocks() {

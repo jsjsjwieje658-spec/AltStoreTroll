@@ -112,7 +112,7 @@ if command -v swiftc >/dev/null 2>&1 || [[ -x /home/user/.local/swift/usr/bin/sw
              "AltStore/Managing Apps/AppManager.swift" "AltStore/Managing Apps/AppTracker.swift" \
              AltStore/Server/Server.swift AltStore/Server/ServerManager.swift \
              AltStore/Operations/FindServerOperation.swift AltStore/Operations/SendAppOperation.swift \
-             AltStore/AppDelegate.swift AltStore/SceneDelegate.swift \
+             AltStore/main.swift AltStore/AppDelegate.swift AltStore/SceneDelegate.swift \
              AltStore/Settings/SettingsViewController.swift -name '*.swift' 2>/dev/null | sort)
   [[ "$parse_failures" -eq 0 ]] && ok "all patched/fork sources parse cleanly"
 else

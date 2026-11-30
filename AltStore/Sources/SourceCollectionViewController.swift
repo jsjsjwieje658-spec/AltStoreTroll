@@ -302,6 +302,12 @@ private extension SourceCollectionViewController
             catch
             {
                 Logger.main.error("Failed to add all sources in collection “\(self.sourceCollection.localizedTitle)”. \(error.localizedDescription, privacy: .public)")
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "addSourceCollection",
+                    appName: self.sourceCollection.localizedTitle,
+                    stage: .sources
+                )
             }
         }
     }

@@ -199,22 +199,59 @@ struct EmbeddedServerRequestHandler: RequestHandler {
 
             switch result {
             case .success(let outcome):
+                let beforeStr = outcome.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "?"
+                let afterStr = outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"
+
                 OperationJournalRecorder.shared.note("enableJIT",
                                                      "JIT enabled pid " + String(outcome.pid) + " ("
                                                      + outcome.processName + ") via " + outcome.via
-                                                     + ", csops "
-                                                     + (outcome.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "?")
-                                                     + " -> "
-                                                     + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
+                                                     + ", csops " + beforeStr + " -> " + afterStr)
 
                 ServerActivityLog.shared.append(category: "jit",
                                                 message: "JIT on for " + outcome.processName
                                                     + " (pid " + String(outcome.pid) + ") via " + outcome.via
                                                     + (outcome.endpoint.map { " [" + $0 + "]" } ?? "")
-                                                    + ", csops "
-                                                    + (outcome.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "?"))
+                                                    + ", csops " + afterStr)
 
-                JITAttachReportStore.shared.record(failure: nil)
+                if outcome.selfHookMasked {
+                    let warningText = "WARNING: Dopamine systemhook masks userland csops(getpid()); enable Dopamine → Settings → Allow JIT in Apps (and relaunch \(outcome.processName)) if \(outcome.processName) still reports JIT off."
+                    OperationJournalRecorder.shared.note("enableJIT", warningText)
+                    ServerActivityLog.shared.append(category: "jit", message: warningText)
+                }
+
+                JITAttachReportStore.shared.recordSuccess(
+                    summary: "JIT enabled for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)",
+                    evidence: outcome.evidence,
+                    selfHookMasked: outcome.selfHookMasked
+                )
+
+                // External AltKit clients (not in-app `AppManager.enableJIT` loopback) don't run
+                // through `AppManager`, so log their attach outcome here directly.
+                if !(connection is LoopbackConnection) {
+                    var extra = outcome.evidence
+                        .sorted(by: { $0.key < $1.key })
+                        .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
+                    if let name = processName {
+                        extra.append(DiagnosisEvidence(key: "jit.requestedProcess", value: name))
+                    }
+                    let remediation = outcome.selfHookMasked
+                        ? ["Open Dopamine → Settings and turn on \"Allow JIT in Apps\", then relaunch \(outcome.processName)."]
+                        : []
+                    let detail = "Enabled JIT for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via), csops \(beforeStr) -> \(afterStr)."
+                        + (outcome.selfHookMasked ? " Warning: Dopamine systemhook masks userland csops(getpid())." : "")
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "enableJIT",
+                        title: outcome.selfHookMasked ? "Enabled JIT for \(outcome.processName) (systemhook warning)" : "Enabled JIT for \(outcome.processName)",
+                        detail: detail,
+                        appName: outcome.processName,
+                        bundleIdentifier: bundleIdentifier,
+                        stage: .installation,
+                        severity: outcome.selfHookMasked ? .warning : .info,
+                        remediation: remediation,
+                        extraEvidence: extra
+                    )
+                }
+
                 completionHandler(.success(EnableUnsignedCodeExecutionResponse()))
 
             case .failure(let failure):
@@ -250,11 +287,15 @@ struct EmbeddedServerRequestHandler: RequestHandler {
                 }
 
                 let error = ALTServerError(errorCode)
-                DiagnosisRecorder.shared.record(error,
-                                                operation: "enableJIT",
-                                                app: nil,
-                                                stageOverride: .installation,
-                                                extraEvidence: evidence)
+                // Only record directly for external AltKit clients; internal `AppManager.enableJIT`
+                // records the authoritative diagnosis entry for in-app taps with app metadata.
+                if !(connection is LoopbackConnection) {
+                    DiagnosisRecorder.shared.record(error,
+                                                    operation: "enableJIT",
+                                                    app: nil,
+                                                    stageOverride: .installation,
+                                                    extraEvidence: evidence)
+                }
 
                 completionHandler(.failure(error))
             }

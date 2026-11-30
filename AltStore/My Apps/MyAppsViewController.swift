@@ -948,6 +948,7 @@ private extension MyAppsViewController
         {
             var fileURL: URL?
             var application: ALTApplication?
+            var didHandOffToInstallManager = false
             var installedApp: InstalledApp? {
                 didSet {
                     self.installedAppContext = self.installedApp?.managedObjectContext
@@ -1075,6 +1076,7 @@ private extension MyAppsViewController
                 
                 guard let application = context.application else { throw OperationError.invalidParameters }
                 
+                context.didHandOffToInstallManager = true
                 let group = AppManager.shared.installNonMarketplaceApp(application, presentingViewController: self) { (result) in
                     switch result
                     {
@@ -1112,6 +1114,15 @@ private extension MyAppsViewController
                     completion(.failure((OperationError.cancelled)))
                     
                 case .failure(let error):
+                    if !context.didHandOffToInstallManager {
+                        DiagnosisRecorder.shared.recordActionFailure(
+                            error,
+                            operation: "sideload",
+                            appName: context.application?.name,
+                            bundleIdentifier: context.application?.bundleIdentifier,
+                            stage: .download
+                        )
+                    }
                     let toastView = ToastView(error: error)
                     toastView.opensErrorLog = true
                     toastView.show(in: self)
@@ -1579,6 +1590,8 @@ private extension MyAppsViewController
             do
             {
                 let tempApp = context.object(with: installedApp.objectID) as! InstalledApp
+                let appName = tempApp.name
+                let bundleID = tempApp.bundleIdentifier
                 tempApp.needsResign = true
                 tempApp.hasAlternateIcon = (image != nil)
                 
@@ -1603,10 +1616,25 @@ private extension MyAppsViewController
                         self.refresh(installedApp)
                     }
                 }
+                else
+                {
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "changeAppIcon",
+                        title: image != nil ? "Updated custom icon for \(appName)" : "Reset custom icon for \(appName)",
+                        appName: appName,
+                        bundleIdentifier: bundleID,
+                        stage: .settings
+                    )
+                }
             }
             catch
             {
                 print("Failed to change app icon.", error)
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "changeAppIcon",
+                    stage: .settings
+                )
                 
                 DispatchQueue.main.async {
                     let toastView = ToastView(error: error)
@@ -1618,11 +1646,27 @@ private extension MyAppsViewController
     
     func enableJIT(for installedApp: InstalledApp)
     {
+        var appName = ""
+        if let moc = installedApp.managedObjectContext {
+            moc.performAndWait { appName = installedApp.name }
+        } else {
+            appName = installedApp.name
+        }
+
         AppManager.shared.enableJIT(for: installedApp) { result in
             DispatchQueue.main.async {
                 switch result
                 {
-                case .success: break
+                case .success:
+                    let masked = JITAttachReportStore.shared.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
+                    if masked {
+                        let toastView = ToastView(
+                            text: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
+                            detailText: NSLocalizedString("Dopamine → Allow JIT in Apps is OFF; target apps checking csops(getpid()) may still report JIT off.", comment: "")
+                        )
+                        toastView.opensErrorLog = true
+                        toastView.show(in: self)
+                    }
                 case .failure(let error):
                     let toastView = ToastView(error: error)
                     toastView.opensErrorLog = true
@@ -1689,11 +1733,17 @@ private extension MyAppsViewController
                 {
                     do
                     {
-                        let (_, context) = try await result
+                        let (sources, context) = try await result
                         
                         try await context.performAsync {
                             try context.save()
                         }
+
+                        DiagnosisRecorder.shared.recordActionSuccess(
+                            operation: "checkForUpdates",
+                            title: "Checked \(sources.count) source(s) for updates",
+                            stage: .sources
+                        )
                         
                         // Also update installed apps as fallback.
                         if #available(iOS 17.4, *)
@@ -1734,6 +1784,11 @@ private extension MyAppsViewController
             }
             catch let error as NSError
             {
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "checkForUpdates",
+                    stage: .sources
+                )
                 let toastView = ToastView(error: error.withLocalizedTitle(NSLocalizedString("Unable to Check for Updates", comment: "")))
                 toastView.addTarget(nil, action: #selector(TabBarController.presentSources), for: .touchUpInside)
                 toastView.show(in: self)

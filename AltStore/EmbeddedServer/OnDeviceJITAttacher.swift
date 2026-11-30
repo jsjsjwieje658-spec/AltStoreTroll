@@ -39,6 +39,7 @@ struct OnDeviceJITAttacher {
         var flagsBefore: UInt32?
         var flagsAfter: UInt32?
         var attachReply: String?
+        var selfHookMasked: Bool = JITController.shared.isSelfHookMasked
 
         var evidence: [String: String] {
             [
@@ -49,6 +50,7 @@ struct OnDeviceJITAttacher {
                 "jit.endpoint": self.endpoint ?? "none",
                 "jit.ddi": self.ddiStatus,
                 "jit.reply": self.attachReply ?? "none",
+                "jit.selfHookMasked": String(self.selfHookMasked),
                 "jit.csopsBefore": self.flagsBefore.map { "0x" + String($0, radix: 16) } ?? "unreadable",
                 "jit.csopsAfter": self.flagsAfter.map { "0x" + String($0, radix: 16) } ?? "unreadable"
             ]
@@ -229,19 +231,28 @@ struct OnDeviceJITAttacher {
         var fastPathNotes: [String] = []
 
         if !txmMode {
-            // Mechanism 1: Pairing-free TrollStore / TrollStoreLite helper (`trollstorehelper enable-jit`)
-            if TrollStoreJIT.isAvailable, let targetBundleID {
-                let beforeFlags = candidatePID.flatMap { controller.codeSigningFlags(of: $0) }
-                var helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: targetBundleID)
-                OperationJournalRecorder.shared.note("enableJIT", "mechanism1 trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
-                ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper (\(targetBundleID)): \(helperResult.summary)")
+            // Mechanism 1: Pairing-free Root JIT (in-app `--altstore-jit-helper` persona 99 / uid 0,
+            // falling back to external `trollstorehelper enable-jit` when installed)
+            let targetExecutableName = matchedLocal?.name ?? processName
+            if TrollStoreJIT.isAvailable,
+               (targetBundleID != nil || (candidatePID ?? 0) > 1 || (targetExecutableName?.isEmpty == false)) {
+                let beforeFlags = candidatePID.flatMap { controller.codeSigningFlagsRaw(of: $0) ?? controller.codeSigningFlags(of: $0) }
+                let primaryID = targetBundleID ?? ""
+                var helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: primaryID,
+                                                           targetPID: candidatePID,
+                                                           executableName: targetExecutableName)
+                let label = primaryID.isEmpty ? (targetExecutableName ?? "pid \(candidatePID ?? -1)") : primaryID
+                OperationJournalRecorder.shared.note("enableJIT", "mechanism1 rootJIT (\(label)): \(helperResult.summary)")
+                ServerActivityLog.shared.append(category: "jit", message: "rootJIT (\(label)): \(helperResult.summary)")
 
                 if !helperResult.succeeded,
                    let altBundleID = fallbackBundleID,
                    altBundleID != targetBundleID {
-                    let retryResult = TrollStoreJIT.enableJIT(bundleIdentifier: altBundleID)
-                    OperationJournalRecorder.shared.note("enableJIT", "mechanism1 trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
-                    ServerActivityLog.shared.append(category: "jit", message: "trollstoreHelper retry (\(altBundleID)): \(retryResult.summary)")
+                    let retryResult = TrollStoreJIT.enableJIT(bundleIdentifier: altBundleID,
+                                                              targetPID: candidatePID,
+                                                              executableName: targetExecutableName)
+                    OperationJournalRecorder.shared.note("enableJIT", "mechanism1 rootJIT retry (\(altBundleID)): \(retryResult.summary)")
+                    ServerActivityLog.shared.append(category: "jit", message: "rootJIT retry (\(altBundleID)): \(retryResult.summary)")
                     if retryResult.succeeded {
                         helperResult = retryResult
                     }
@@ -249,37 +260,42 @@ struct OnDeviceJITAttacher {
 
                 if helperResult.succeeded {
                     let verifyPID = candidatePID
-                        ?? JITSupport.matchProcess(name: matchedLocal?.name ?? processName,
+                        ?? JITSupport.matchProcess(name: targetExecutableName,
                                                    pid: nil,
                                                    candidates: self.runningProcesses())?.pid
                     if let verifyPID, verifyPID > 0 {
                         var afterFlags: UInt32?
                         for _ in 0..<4 {
-                            afterFlags = controller.codeSigningFlags(of: verifyPID)
+                            afterFlags = controller.codeSigningFlagsRaw(of: verifyPID) ?? controller.codeSigningFlags(of: verifyPID)
                             if let afterFlags, JITSupport.isDebugged(csFlags: afterFlags) {
-                                if controller.isSelfHookMasked {
+                                let masked = controller.isSelfHookMasked
+                                if masked {
                                     OperationJournalRecorder.shared.note(
                                         "enableJIT",
-                                        "note: Dopamine systemhook is masking userland csops(getpid()); Apps JIT may be disabled"
+                                        "note: Dopamine systemhook is masking userland csops(getpid()); Allow JIT in Apps may be off"
                                     )
                                 }
+                                let endpointLabel = helperResult.source == .inAppRootHelper
+                                    ? "in-app root helper (persona 99)"
+                                    : helperResult.helperPath
                                 return .success(Outcome(pid: verifyPID,
                                                         processName: displayName,
-                                                        via: "trollstoreHelper",
-                                                        endpoint: helperResult.helperPath,
+                                                        via: helperResult.source.rawValue,
+                                                        endpoint: endpointLabel,
                                                         ddiStatus: "not-needed",
                                                         flagsBefore: beforeFlags,
                                                         flagsAfter: afterFlags,
-                                                        attachReply: "exit=0"))
+                                                        attachReply: "exit=0",
+                                                        selfHookMasked: masked))
                             }
                             usleep(60_000)
                         }
-                        fastPathNotes.append("trollstoreHelper exited 0 but csops stayed \(afterFlags.map { "0x" + String($0, radix: 16) } ?? "nil")")
+                        fastPathNotes.append("\(helperResult.source.rawValue) exited 0 but csops stayed \(afterFlags.map { "0x" + String($0, radix: 16) } ?? "nil")")
                     } else {
-                        fastPathNotes.append("trollstoreHelper exited 0 but target PID not matched")
+                        fastPathNotes.append("\(helperResult.source.rawValue) exited 0 but target PID not matched")
                     }
                 } else {
-                    fastPathNotes.append("trollstoreHelper: \(helperResult.summary)")
+                    fastPathNotes.append("\(helperResult.source.rawValue): \(helperResult.summary)")
                 }
             }
         }
@@ -350,33 +366,41 @@ struct OnDeviceJITAttacher {
                                            txmMode: Bool) -> Result<Outcome, Failure> {
         let controller = JITController.shared
         let selfPID = getpid()
-        let before = controller.codeSigningFlags
+        let before = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlags
 
         if !txmMode {
-            // Mechanism 1: Pairing-free TrollStore / TrollStoreLite helper
-            if TrollStoreJIT.isAvailable, let selfBundleID = Bundle.main.bundleIdentifier {
-                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID)
-                OperationJournalRecorder.shared.note("enableJIT", "self mechanism1 trollstoreHelper (\(selfBundleID)): \(helperResult.summary)")
-                ServerActivityLog.shared.append(category: "jit", message: "self trollstoreHelper (\(selfBundleID)): \(helperResult.summary)")
+            // Mechanism 1: Pairing-free Root JIT (in-app root helper first, external `trollstorehelper` fallback)
+            if TrollStoreJIT.isAvailable {
+                let selfBundleID = Bundle.main.bundleIdentifier ?? ""
+                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID,
+                                                           targetPID: selfPID,
+                                                           executableName: "AltStore")
+                OperationJournalRecorder.shared.note("enableJIT", "self mechanism1 \(helperResult.source.rawValue): \(helperResult.summary)")
+                ServerActivityLog.shared.append(category: "jit", message: "self \(helperResult.source.rawValue): \(helperResult.summary)")
 
                 if helperResult.succeeded {
                     usleep(100_000)
                     let afterRawOrLibc = controller.codeSigningFlagsRaw(of: selfPID) ?? controller.codeSigningFlags
                     if let afterRawOrLibc, JITSupport.isDebugged(csFlags: afterRawOrLibc) {
-                        if controller.isSelfHookMasked {
+                        let masked = controller.isSelfHookMasked
+                        if masked {
                             OperationJournalRecorder.shared.note(
                                 "enableJIT",
-                                "self trollstoreHelper ok in kernel, but Dopamine systemhook masks libc csops(getpid())"
+                                "self rootJIT ok in kernel, but Dopamine systemhook masks libc csops(getpid())"
                             )
                         }
+                        let endpointLabel = helperResult.source == .inAppRootHelper
+                            ? "in-app root helper (persona 99)"
+                            : helperResult.helperPath
                         return .success(Outcome(pid: selfPID,
                                                 processName: "AltStore",
-                                                via: "trollstoreHelper",
-                                                endpoint: helperResult.helperPath,
+                                                via: helperResult.source.rawValue,
+                                                endpoint: endpointLabel,
                                                 ddiStatus: "not-needed",
                                                 flagsBefore: before,
                                                 flagsAfter: afterRawOrLibc,
-                                                attachReply: "exit=0"))
+                                                attachReply: "exit=0",
+                                                selfHookMasked: masked))
                     }
                 }
             }
@@ -1204,11 +1228,11 @@ struct OnDeviceJITAttacher {
         var verdict: String {
             var lines: [String] = []
             if !self.trollStoreHelperAvailable {
-                lines.append("TrollStoreHelper: not present")
+                lines.append("Root JIT (Mechanism 1): not present")
             } else if self.trollStoreHelperWorked {
-                lines.append("TrollStoreHelper: works (\(self.trollStoreHelperSummary ?? "exit=0"))")
+                lines.append("Root JIT (Mechanism 1): works (\(self.trollStoreHelperSummary ?? "exit=0"))")
             } else {
-                lines.append("TrollStoreHelper: present, failed (\(self.trollStoreHelperSummary ?? "did not verify"))")
+                lines.append("Root JIT (Mechanism 1): present, failed (\(self.trollStoreHelperSummary ?? "did not verify"))")
             }
 
             if !self.hasPairing {
@@ -1228,7 +1252,7 @@ struct OnDeviceJITAttacher {
             }
 
             if self.selfHookMasked {
-                lines.append("Note: Dopamine systemhook is masking userland csops(getpid()); enable Dopamine → Settings → Apps JIT if target apps still report JIT off.")
+                lines.append("Note: Dopamine systemhook is masking userland csops(getpid()); enable Dopamine → Settings → Allow JIT in Apps (and relaunch target apps) if target apps still report JIT off.")
             }
             return lines.joined(separator: "\n")
         }
@@ -1316,13 +1340,34 @@ struct OnDeviceJITAttacher {
                             notes: [])
 
         if test.trollStoreHelperAvailable {
-            let helperPath = TrollStoreJIT.helperPath ?? "?"
-            test.notes.append("TrollStoreHelper located at \(helperPath)")
-            if let selfBundleID = Bundle.main.bundleIdentifier, !selfBundleID.isEmpty {
+            let desc = TrollStoreJIT.canUseInAppRootHelper
+                ? "in-app root JIT" + (TrollStoreJIT.helperPath.map { " + \($0)" } ?? "")
+                : (TrollStoreJIT.helperPath ?? "?")
+            test.notes.append("Mechanism 1 available via \(desc)")
+
+            // Spawn a fresh throwaway cold probe child so Mechanism 1 proves real ptrace attach +
+            // CS_DEBUGGED verification without colliding with Mechanism 2's cold probe child.
+            let m1ProbePID = Self.spawnSelfTestProbeChild() ?? 0
+            defer { Self.terminateSelfTestProbeChild(m1ProbePID) }
+
+            let selfBundleID = Bundle.main.bundleIdentifier ?? ""
+            if m1ProbePID > 0 {
+                let beforeRaw = JITController.shared.codeSigningFlagsRaw(of: m1ProbePID)
+                let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID,
+                                                           targetPID: m1ProbePID,
+                                                           executableName: "AltStore")
+                let afterRaw = JITController.shared.codeSigningFlagsRaw(of: m1ProbePID)
+                let debuggedOK = afterRaw.map { JITSupport.isDebugged(csFlags: $0) } ?? false
+                test.trollStoreHelperWorked = helperResult.succeeded && debuggedOK
+                let beforeHex = beforeRaw.map { "0x" + String($0, radix: 16) } ?? "?"
+                let afterHex = afterRaw.map { "0x" + String($0, radix: 16) } ?? "?"
+                test.trollStoreHelperSummary = "\(helperResult.summary) [probe pid=\(m1ProbePID), csops \(beforeHex)->\(afterHex)]"
+                test.notes.append("Mechanism 1 cold probe: \(test.trollStoreHelperSummary ?? "?")")
+            } else if !selfBundleID.isEmpty {
                 let helperResult = TrollStoreJIT.enableJIT(bundleIdentifier: selfBundleID)
                 test.trollStoreHelperWorked = helperResult.succeeded
                 test.trollStoreHelperSummary = helperResult.summary
-                test.notes.append("TrollStoreHelper test (\(selfBundleID)): \(helperResult.summary)")
+                test.notes.append("Mechanism 1 self-bundle test (\(selfBundleID)): \(helperResult.summary)")
             } else {
                 test.trollStoreHelperSummary = "missing bundle identifier"
             }

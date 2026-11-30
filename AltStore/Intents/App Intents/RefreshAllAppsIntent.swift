@@ -130,6 +130,11 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
         }
         catch
         {
+            DiagnosisRecorder.shared.recordActionFailure(
+                error,
+                operation: "shortcutsRefreshAll",
+                stage: .installation
+            )
             let intentError = IntentError(error)
             throw intentError
         }

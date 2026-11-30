@@ -215,7 +215,15 @@ enum ForkBuildStamp {
     ///      plus `isSelfHookMasked` detection for Dopamine `systemhook`, raw `ALTCSOpsRaw` for targets),
     ///      captures detached self-JIT helper `stderr`, actually executes Mechanism 1 during
     ///      `runSelfTest()`, and removes the stale `afterFlags != tracerFlags` guard.
-    static let identifier = "2026-11-29-jit-two-mechanism-fix"
+    /// `inapp-root-jit-and-action-log`: adds pairing-free in-app root JIT (`--altstore-jit-helper`
+    ///   with pre-UIKit `AltStore/main.swift` dispatcher, 3-arg `posix_spawnattr_set_persona_np(&attr, 99, 1)`,
+    ///   `sysctl(KERN_PROC_ALL)`/`proc_pidpath` + `ALTPtrace(PT_ATTACHEXC)`/`PT_DETACH`), fixes the 6-arg
+    ///   persona ABI bug in `TrollStoreJIT`, tests Mechanism 1 and Mechanism 2 on isolated cold probe
+    ///   children in `runSelfTest()`, updates Dopamine wording to `Allow JIT in Apps` + surfaces
+    ///   `selfHookMasked` warnings when Dopamine masks userland `csops(getpid())`, and logs unified
+    ///   user-action successes and failures to `DiagnosisRecorder` while keeping `ServerActivityLog`
+    ///   embedded-server-only.
+    static let identifier = "2026-11-29-inapp-root-jit-and-action-log"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

@@ -156,6 +156,13 @@ enum SigningCertificateExporter
 
         guard let p12Data = keychain.signingCertificate else
         {
+            DiagnosisRecorder.shared.recordActionFailure(
+                NSError(domain: "io.altstore.SigningCertificateExporter",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "No signing certificate is stored in AltStore's keychain."]),
+                operation: "exportCertificate",
+                stage: .resigning
+            )
             let alert = UIAlertController(title: NSLocalizedString("No certificate yet", comment: ""),
                                           message: NSLocalizedString("AltStore has no signing certificate in its keychain. Sign in (Settings → Sign In) or install/refresh an app once, then try again.", comment: ""),
                                           preferredStyle: .alert)
@@ -176,6 +183,11 @@ enum SigningCertificateExporter
         }
         catch
         {
+            DiagnosisRecorder.shared.recordActionFailure(
+                error,
+                operation: "exportCertificate",
+                stage: .resigning
+            )
             let alert = UIAlertController(title: NSLocalizedString("Could not write the certificate", comment: ""),
                                           message: error.localizedDescription,
                                           preferredStyle: .alert)
@@ -190,6 +202,14 @@ enum SigningCertificateExporter
 
         OperationJournalRecorder.shared.note("exportCertificate",
                                              "wrote " + fileName + " handoff=" + (handoff.usesAppGroup ? "app-group" : "manual"))
+        DiagnosisRecorder.shared.recordActionSuccess(
+            operation: "exportCertificate",
+            title: "Exported signing certificate (\(fileName))",
+            detail: handoff.usesAppGroup
+                ? "Written to Documents and shared app group \(handoff.appGroupIdentifier ?? "")."
+                : "Written to Documents for manual import.",
+            stage: .resigning
+        )
 
         var message = NSLocalizedString("Certificate password: ", comment: "") + (password.isEmpty ? NSLocalizedString("(none)", comment: "") : password)
         message += "\n\n"

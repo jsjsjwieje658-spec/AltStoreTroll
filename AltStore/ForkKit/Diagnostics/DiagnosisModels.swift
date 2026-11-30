@@ -40,6 +40,9 @@ public enum DiagnosisStage: String, Codable, CaseIterable, Sendable {
     case provisioningProfile
     case installation
     case selfInstallation
+    case jit
+    case sources
+    case settings
     case database
     case unknown
 
@@ -55,6 +58,9 @@ public enum DiagnosisStage: String, Codable, CaseIterable, Sendable {
         case .provisioningProfile: return "Provisioning Profiles"
         case .installation: return "Installation (installd)"
         case .selfInstallation: return "AltStore Self-Install"
+        case .jit: return "JIT"
+        case .sources: return "Sources"
+        case .settings: return "Settings"
         case .database: return "Database"
         case .unknown: return "Unknown"
         }

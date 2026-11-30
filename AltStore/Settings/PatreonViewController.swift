@@ -227,7 +227,17 @@ private extension PatreonViewController
             do
             {
                 let account = try result.get()
+                var accountName = ""
+                account.managedObjectContext?.performAndWait {
+                    accountName = account.name
+                }
                 try account.managedObjectContext?.save()
+
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "linkPatreon",
+                    title: "Linked Patreon account (\(accountName))",
+                    stage: .settings
+                )
                 
                 // Update sources to show any Patreon-only apps.
                 AppManager.shared.fetchSources { result in
@@ -255,6 +265,11 @@ private extension PatreonViewController
             }
             catch
             {
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "linkPatreon",
+                    stage: .settings
+                )
                 DispatchQueue.main.async {
                     let toastView = ToastView(error: error)
                     toastView.show(in: self)
@@ -271,6 +286,11 @@ private extension PatreonViewController
                 do
                 {
                     try result.get()
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "unlinkPatreon",
+                        title: "Unlinked Patreon account",
+                        stage: .settings
+                    )
                     
                     DispatchQueue.main.async {
                         self.update()
@@ -278,6 +298,11 @@ private extension PatreonViewController
                 }
                 catch
                 {
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "unlinkPatreon",
+                        stage: .settings
+                    )
                     DispatchQueue.main.async {
                         let toastView = ToastView(error: error)
                         toastView.show(in: self)

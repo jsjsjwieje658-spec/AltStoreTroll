@@ -465,10 +465,22 @@ private extension SettingsViewController
                     break
                     
                 case .failure(let error):
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "signIn",
+                        stage: .authentication
+                    )
                     let toastView = ToastView(error: error)
+                    toastView.opensErrorLog = true
                     toastView.show(in: self)
                     
-                case .success: break
+                case .success(let (team, _, _)):
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "signIn",
+                        title: "Signed in to Apple ID",
+                        detail: "Team: \(team.name) (\(team.identifier))",
+                        stage: .authentication
+                    )
                 }
                 
                 self.update()
@@ -503,11 +515,22 @@ private extension SettingsViewController
                             }
                         }
                     }
+
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "signOut",
+                        title: "Signed out of Apple ID",
+                        stage: .authentication
+                    )
                     
                     #endif
                 }
                 catch
                 {
+                    DiagnosisRecorder.shared.recordActionFailure(
+                        error,
+                        operation: "signOut",
+                        stage: .authentication
+                    )
                     let toastView = ToastView(error: error)
                     toastView.show(in: self)
                 }
@@ -536,16 +559,32 @@ private extension SettingsViewController
         {
             UserDefaults.standard.activeAppsLimit = InstalledApp.freeAccountActiveAppsLimit
         }
+
+        DiagnosisRecorder.shared.recordActionSuccess(
+            operation: "updateSetting",
+            title: "Enforce 3-app limit: \(sender.isOn ? "On" : "Off")",
+            stage: .settings
+        )
     }
     
     @IBAction func toggleDisableResponseCaching(_ sender: UISwitch)
     {
         UserDefaults.standard.responseCachingDisabled = sender.isOn
+        DiagnosisRecorder.shared.recordActionSuccess(
+            operation: "updateSetting",
+            title: "Disable response caching: \(sender.isOn ? "On" : "Off")",
+            stage: .settings
+        )
     }
     
     @IBAction func toggleManageInstalledApps(_ sender: UISwitch)
     {
         UserDefaults.shared.shouldManageInstalledApps = sender.isOn
+        DiagnosisRecorder.shared.recordActionSuccess(
+            operation: "updateSetting",
+            title: "Manage installed apps: \(sender.isOn ? "On" : "Off")",
+            stage: .settings
+        )
     }
     
     func clearCache()

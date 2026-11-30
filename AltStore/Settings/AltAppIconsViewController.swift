@@ -225,6 +225,11 @@ extension AltAppIconsViewController
         UIApplication.shared.setAlternateIconName(imageName) { error in
             if let error
             {
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "changeAppIcon",
+                    stage: .settings
+                )
                 let alertController = UIAlertController(title: NSLocalizedString("Unable to Change App Icon", comment: ""),
                                                         message: error.localizedDescription,
                                                         preferredStyle: .alert)
@@ -235,6 +240,11 @@ extension AltAppIconsViewController
             }
             else
             {
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "changeAppIcon",
+                    title: "Changed AltStore icon to \(icon.name)",
+                    stage: .settings
+                )
                 NotificationCenter.default.post(name: UIApplication.didChangeAppIconNotification, object: icon)
             }
         }

@@ -115,7 +115,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         }
 
         let trollStoreHelperSummary: String
-        if let helperPath = TrollStoreJIT.helperPath {
+        if TrollStoreJIT.canUseInAppRootHelper, let helperPath = TrollStoreJIT.helperPath {
+            trollStoreHelperSummary = String(format: NSLocalizedString("Ready (in-app root JIT + %@)", comment: ""), helperPath)
+        } else if TrollStoreJIT.canUseInAppRootHelper {
+            trollStoreHelperSummary = NSLocalizedString("Ready (in-app root JIT, persona 99)", comment: "")
+        } else if let helperPath = TrollStoreJIT.helperPath {
             trollStoreHelperSummary = String(format: NSLocalizedString("Ready (%@)", comment: ""), helperPath)
         } else {
             trollStoreHelperSummary = NSLocalizedString("Not present", comment: "")
@@ -135,7 +139,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             .status(title: NSLocalizedString("JIT in this process", comment: ""),
                     detail: JITSupport.statusLine(capability: capability)),
             .status(title: NSLocalizedString("Code-signing flags (csops)", comment: ""), detail: flags),
-            .status(title: NSLocalizedString("Mechanism 1 — TrollStore Helper", comment: ""), detail: trollStoreHelperSummary),
+            .status(title: NSLocalizedString("Mechanism 1 — Root JIT / TrollStore", comment: ""), detail: trollStoreHelperSummary),
             .status(title: NSLocalizedString("Mechanism 2 — Debugserver", comment: ""), detail: debugserverDetail),
             .status(title: NSLocalizedString("Debugserver transport", comment: ""),
                     detail: capability.transportStrategy.localizedTitle)
@@ -143,7 +147,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         if controller.isSelfHookMasked {
             statusRows.append(.note(NSLocalizedString(
-                "Dopamine systemhook is masking CS_DEBUGGED in userland csops(getpid()). Turn on Dopamine → Settings → Apps JIT (or disable tweak injection for target apps) so apps checking csops(getpid()) see JIT.",
+                "Dopamine systemhook is masking CS_DEBUGGED in userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps (and relaunch target apps), or disable tweak injection for target apps, so apps checking csops(getpid()) see JIT.",
                 comment: ""
             )))
         }
@@ -172,7 +176,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         sections.append(Section(
             title: NSLocalizedString("THIS APP", comment: ""),
-            footer: NSLocalizedString("AltStore grants CS_DEBUGGED using two mechanisms: (1) TrollStore / TrollStoreLite Helper (pairing-free) when present, and (2) the embedded AltServer debugserver engine (via IDevice).", comment: ""),
+            footer: NSLocalizedString("AltStore grants CS_DEBUGGED using two mechanisms: (1) In-app Root JIT / TrollStore Helper (pairing-free) when available, and (2) the embedded AltServer debugserver engine (via IDevice).", comment: ""),
             rows: statusRows
         ))
 
@@ -288,11 +292,14 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         DispatchQueue.global(qos: .userInitiated).async {
             let failure = JITController.shared.enableJITThroughEmbeddedServer()
+            let masked = JITController.shared.isSelfHookMasked
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.dismissPresentedAlert(spinner) {
                     if let failure {
                         self.showAlert(message: failure)
+                    } else if masked {
+                        self.showAlert(message: NSLocalizedString("JIT enabled in kernel for AltStore, but Dopamine systemhook is masking userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps if needed.", comment: ""))
                     } else {
                         self.showAlert(message: NSLocalizedString("JIT enabled for AltStore (CS_DEBUGGED is now active until you quit).", comment: ""))
                     }
@@ -309,7 +316,12 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                 guard let self else { return }
                 switch result {
                 case .success:
-                    self.showAlert(message: String(format: NSLocalizedString("The embedded AltServer attached to %@ and enabled JIT. JIT stays active until the app is quit.", comment: ""), name))
+                    let masked = JITAttachReportStore.shared.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
+                    if masked {
+                        self.showAlert(message: String(format: NSLocalizedString("JIT enabled in kernel for %@, but Dopamine systemhook is masking userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps and relaunch %@ if it still reports JIT off.", comment: ""), name, name))
+                    } else {
+                        self.showAlert(message: String(format: NSLocalizedString("The embedded AltServer attached to %@ and enabled JIT. JIT stays active until the app is quit.", comment: ""), name))
+                    }
                 case .failure(let error):
                     self.showAlert(message: error.localizedDescription)
                 }
@@ -366,6 +378,12 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             case .pin(let code):
                 self.activePairingAlert?.message = String(format: NSLocalizedString("Pairing code: %@\nEnter or confirm this code if iOS prompts you.", comment: ""), code)
             case .succeeded(let name, let model):
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "jitPairDevice",
+                    title: "Paired device \(name) (\(model))",
+                    detail: "Saved on-device RPPairing file.",
+                    stage: .jit
+                )
                 let dismissTarget = self.activePairingAlert
                 self.activePairingSession = nil
                 self.activePairingAlert = nil
@@ -379,6 +397,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                     self.rebuild()
                 }
             case .failed(let message):
+                DiagnosisRecorder.shared.recordActionFailure(
+                    NSError(domain: "io.altstore.JIT.Pairing", code: -1, userInfo: [NSLocalizedDescriptionKey: message]),
+                    operation: "jitPairDevice",
+                    stage: .jit
+                )
                 let dismissTarget = self.activePairingAlert
                 self.activePairingSession = nil
                 self.activePairingAlert = nil
@@ -413,6 +436,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
             do {
                 try JITPairingStore.shared.pairLockdownOverTCP(host: host)
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "jitLockdownTCPPair",
+                    title: "Lockdown TCP pairing succeeded (\(host))",
+                    stage: .jit
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.dismissPresentedAlert(progress) {
@@ -422,6 +450,12 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                     }
                 }
             } catch {
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "jitLockdownTCPPair",
+                    stage: .jit,
+                    extraEvidence: [DiagnosisEvidence(key: "jit.host", value: host)]
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.dismissPresentedAlert(progress) {
@@ -448,10 +482,17 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         guard let url = urls.first else { return }
         do {
             let inspection = try JITPairingStore.shared.importPairingFile(at: url)
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "jitImportPairing",
+                title: "Imported \(inspection.kind.localizedTitle)",
+                detail: url.lastPathComponent,
+                stage: .jit
+            )
             self.showAlert(message: String(format: NSLocalizedString("Imported %@ successfully.", comment: ""), inspection.kind.localizedTitle))
             self.cachedEndpointReachable = nil
             self.rebuild(probeEndpoint: true)
         } catch {
+            DiagnosisRecorder.shared.recordActionFailure(error, operation: "jitImportPairing", stage: .jit)
             self.showAlert(message: error.localizedDescription)
         }
     }
@@ -475,14 +516,27 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         alert.addAction(UIAlertAction(title: NSLocalizedString("Save", comment: ""), style: .default) { [weak self] _ in
             let rawHost = alert.textFields?[0].text ?? ""
             let portText = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            JITPairingStore.shared.manualHost = EndpointDiscoveryPlanner.normalizeHost(rawHost)
-            JITPairingStore.shared.manualPort = UInt16(portText)
+            let normalizedHost = EndpointDiscoveryPlanner.normalizeHost(rawHost)
+            let parsedPort = UInt16(portText)
+            JITPairingStore.shared.manualHost = normalizedHost
+            JITPairingStore.shared.manualPort = parsedPort
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "jitEndpointOverride",
+                title: normalizedHost != nil ? "Saved JIT endpoint override" : "Cleared JIT endpoint override",
+                detail: normalizedHost.map { "\($0)\(parsedPort.map { ":\($0)" } ?? "")" } ?? "Auto discovery",
+                stage: .jit
+            )
             self?.cachedEndpointReachable = nil
             self?.rebuild(probeEndpoint: true)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("Reset to Auto", comment: ""), style: .destructive) { [weak self] _ in
             JITPairingStore.shared.manualHost = nil
             JITPairingStore.shared.manualPort = nil
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "jitEndpointOverride",
+                title: "Reset JIT endpoint to Auto",
+                stage: .jit
+            )
             self?.cachedEndpointReachable = nil
             self?.rebuild(probeEndpoint: true)
         })
@@ -510,6 +564,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                         }
                     }
                 )
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "jitDownloadDDI",
+                    title: "Downloaded \(manifest.strategy.localizedTitle)",
+                    stage: .jit
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.dismissPresentedAlert(alert) {
@@ -518,6 +577,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                     }
                 }
             } catch {
+                DiagnosisRecorder.shared.recordActionFailure(error, operation: "jitDownloadDDI", stage: .jit)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.dismissPresentedAlert(alert) {
@@ -532,7 +592,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
     private func runSelfTest() {
         let alert = UIAlertController(
             title: NSLocalizedString("Test JIT mechanism", comment: ""),
-            message: NSLocalizedString("Testing TrollStore Helper, pairing, endpoint, DDI, and debugserver…", comment: ""),
+            message: NSLocalizedString("Testing In-app Root JIT, TrollStore Helper, pairing, endpoint, DDI, and debugserver…", comment: ""),
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
@@ -540,6 +600,18 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         DispatchQueue.global(qos: .userInitiated).async {
             let test = OnDeviceJITAttacher.runSelfTest()
+            let evidence = test.evidence
+                .sorted(by: { $0.key < $1.key })
+                .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "jitSelfTest",
+                title: test.succeeded ? "JIT mechanism self-test passed" : "JIT mechanism self-test needs attention",
+                detail: test.verdict,
+                stage: .jit,
+                severity: test.succeeded ? (test.selfHookMasked ? .warning : .info) : .warning,
+                remediation: test.selfHookMasked ? ["Open Dopamine → Settings and enable \"Allow JIT in Apps\", then relaunch target apps."] : [],
+                extraEvidence: evidence
+            )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.dismissPresentedAlert(alert) {
@@ -560,6 +632,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
     @objc private func txmSwitchChanged(_ sender: UISwitch) {
         JITPairingStore.shared.txmModeEnabled = sender.isOn
+        DiagnosisRecorder.shared.recordActionSuccess(
+            operation: "jitToggleTXM",
+            title: "TXM Breakpoint Mode \(sender.isOn ? "enabled" : "disabled")",
+            stage: .jit
+        )
     }
 
     private func showAlert(message: String) {
@@ -652,7 +729,7 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
 
         case .selfTest:
             content.text = NSLocalizedString("Test JIT mechanism", comment: "")
-            content.secondaryText = NSLocalizedString("Tests TrollStore Helper, Jailbreak Bridge, pairing, endpoint, DDI, and debugserver end-to-end.", comment: "")
+            content.secondaryText = NSLocalizedString("Tests In-app Root JIT, TrollStore Helper, pairing, endpoint, DDI, and debugserver end-to-end.", comment: "")
             content.secondaryTextProperties.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -687,6 +764,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
             self.prepareDDI()
         case .clearPairing:
             JITPairingStore.shared.clearPairingFiles()
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "jitClearPairing",
+                title: "Cleared saved JIT pairing files",
+                stage: .jit
+            )
             self.cachedEndpointReachable = nil
             self.rebuild(probeEndpoint: true)
         case .enableSelf:

@@ -36,10 +36,10 @@ final class EmbeddedServerStatusViewController: UITableViewController {
         self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: NSLocalizedString("Self-Test", comment: ""),
                                                                  style: .plain,
                                                                  target: self,
-                                                                 action: #selector(runSelfTest))
+                                                                 action: #selector(runSelfTestTapped))
 
         self.reload()
-        self.runSelfTest()
+        self.runSelfTest(userInitiated: false)
     }
 
     // MARK: Actions
@@ -49,7 +49,11 @@ final class EmbeddedServerStatusViewController: UITableViewController {
         self.refreshControl?.endRefreshing()
     }
 
-    @objc private func runSelfTest() {
+    @objc private func runSelfTestTapped() {
+        self.runSelfTest(userInitiated: true)
+    }
+
+    private func runSelfTest(userInitiated: Bool) {
         guard !self.isRunningSelfTest else { return }
         self.isRunningSelfTest = true
         self.navigationItem.rightBarButtonItem?.isEnabled = false
@@ -61,12 +65,29 @@ final class EmbeddedServerStatusViewController: UITableViewController {
 
             self.report = report
             self.tableView.reloadData()
+
+            if userInitiated {
+                let severity: DiagnosisSeverity = report.overall == .ready ? .info : .warning
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "serverSelfTest",
+                    title: "Server readiness self-test: \(report.overall.localizedTitle)",
+                    detail: report.headline,
+                    stage: .environment,
+                    severity: severity
+                )
+            }
         }
     }
 
     @objc private func toggleServer() {
-        if EmbeddedServer.shared.isRunning {
+        let wasRunning = EmbeddedServer.shared.isRunning
+        if wasRunning {
             EmbeddedServer.shared.stop()
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "toggleServer",
+                title: "Stopped embedded AltServer",
+                stage: .environment
+            )
         } else {
             EmbeddedServer.shared.start()
         }
@@ -173,9 +194,17 @@ final class EmbeddedServerStatusViewController: UITableViewController {
 
             alertController.addAction(UIAlertAction(title: NSLocalizedString("Save UDID", comment: ""),
                                                     style: .default) { [weak self, weak alertController] _ in
-                DeviceIdentity.setOverride(alertController?.textFields?.first?.text)
+                let rawUDID = alertController?.textFields?.first?.text
+                DeviceIdentity.setOverride(rawUDID)
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "saveDeviceUDID",
+                    title: (rawUDID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                        ? "Cleared custom device UDID override"
+                        : "Saved custom device UDID override",
+                    stage: .environment
+                )
                 self?.reload()
-                self?.runSelfTest()
+                self?.runSelfTest(userInitiated: false)
             })
         }
 
@@ -194,8 +223,13 @@ final class EmbeddedServerStatusViewController: UITableViewController {
 
     private func resetAnisette() {
         LocalAnisetteProvider.shared.resetPreference()
+        DiagnosisRecorder.shared.recordActionSuccess(
+            operation: "resetAnisette",
+            title: "Reset anisette identity & fallback cache",
+            stage: .anisette
+        )
         self.reload()
-        self.runSelfTest()
+        self.runSelfTest(userInitiated: false)
     }
 
     private static func symbol(for status: ReadinessStatus) -> String {

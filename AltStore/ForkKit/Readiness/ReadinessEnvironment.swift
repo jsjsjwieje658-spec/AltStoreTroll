@@ -161,6 +161,8 @@ public enum ReadinessEntitlements {
     public static let noSandbox = "com.apple.private.security.no-sandbox"
     public static let authKitClient = "com.apple.authkit.client.private"
     public static let getTaskAllow = "get-task-allow"
+    public static let personaMgmt = "com.apple.private.persona-mgmt"
+    public static let taskForPIDAllow = "task_for_pid-allow"
 
     /// SPI names installd must allow for a local install/refresh.
     public static let requiredSPIs = ["Install", "Uninstall", "InstallLocalProvisioned"]

@@ -23,6 +23,9 @@ final class DiagnosisRecorder {
     /// Posted after a report is stored so the Settings header / log screen can refresh.
     static let didRecordReportNotification = Notification.Name("io.altstore.DiagnosisRecorder.didRecordReport")
 
+    static let successDomain = "io.altstore.Diagnosis.Success"
+    static let eventDomain = "io.altstore.Diagnosis.Event"
+
     private let engine = DiagnosisEngine()
     private let store: DiagnosisLogStore
     private let queue = DispatchQueue(label: "io.altstore.diagnosisRecorder", qos: .utility)
@@ -65,6 +68,100 @@ final class DiagnosisRecorder {
         return report
     }
 
+    static func isUserCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let nsError = error as NSError
+        if nsError.domain == CancellationError()._domain { return true }
+        if nsError.domain == "AltStore.OperationError", nsError.code == 1002 { return true }
+        if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError { return true }
+        if nsError.domain == "com.apple.AuthenticationServices.WebAuthenticationSession", nsError.code == 1 { return true }
+        return false
+    }
+
+    /// Thread-safe action failure recorder (accepts plain app metadata strings so Core Data
+    /// objects do not need to cross queues, and automatically skips user cancellations).
+    @discardableResult
+    func recordActionFailure(_ error: Error,
+                             operation: String,
+                             appName: String? = nil,
+                             bundleIdentifier: String? = nil,
+                             stage: DiagnosisStage? = nil,
+                             extraEvidence: [DiagnosisEvidence] = []) -> DiagnosisReport? {
+        guard !Self.isUserCancellation(error) else { return nil }
+
+        let nsError = error as NSError
+        let baseInput = Self.makeFailureInput(from: error,
+                                              operation: operation,
+                                              app: nil,
+                                              stageOverride: stage)
+        let input = FailureInput(domain: baseInput.domain,
+                                 code: baseInput.code,
+                                 localizedDescription: baseInput.localizedDescription,
+                                 failureReason: baseInput.failureReason ?? nsError.localizedFailureReason,
+                                 underlyingErrors: baseInput.underlyingErrors,
+                                 userInfo: baseInput.userInfo,
+                                 stage: baseInput.stage,
+                                 operation: operation,
+                                 appName: appName,
+                                 appBundleIdentifier: bundleIdentifier,
+                                 httpStatusCode: baseInput.httpStatusCode,
+                                 serverErrorCode: baseInput.serverErrorCode)
+        let report = self.engine.diagnose(input,
+                                          evidence: Self.makeEvidence(extra: extraEvidence),
+                                          environmentCauses: Self.environmentCauses())
+        self.persist(report)
+        return report
+    }
+
+    /// Records a successful (or warning-annotated) user action so Diagnosis Log tracks
+    /// both successes and failures across the app.
+    @discardableResult
+    func recordActionSuccess(operation: String,
+                             title: String,
+                             detail: String? = nil,
+                             appName: String? = nil,
+                             bundleIdentifier: String? = nil,
+                             stage: DiagnosisStage,
+                             severity: DiagnosisSeverity = .info,
+                             remediation: [String] = [],
+                             extraEvidence: [DiagnosisEvidence] = []) -> DiagnosisReport {
+        let explanation = detail ?? title
+        let summary: String
+        if let appName, !appName.isEmpty {
+            summary = "\(title) (\(appName))"
+        } else {
+            summary = title
+        }
+
+        var evidence = extraEvidence
+        if !evidence.contains(where: { $0.key == "action.result" }) {
+            evidence.insert(DiagnosisEvidence(key: "action.result",
+                                              value: severity == .warning ? "warning" : "success"),
+                            at: 0)
+        }
+
+        let cause = DiagnosisCause(id: "success.\(operation)",
+                                   title: title,
+                                   explanation: explanation,
+                                   remediation: remediation,
+                                   severity: severity,
+                                   stage: stage)
+        let report = DiagnosisReport(operation: operation,
+                                     appName: appName,
+                                     appBundleIdentifier: bundleIdentifier,
+                                     stage: stage,
+                                     domain: Self.successDomain,
+                                     code: 0,
+                                     ruleID: "success.\(operation)",
+                                     summary: summary,
+                                     rootCause: cause,
+                                     contributingCauses: [],
+                                     evidence: Self.makeEvidence(extra: evidence),
+                                     rawDescription: explanation)
+        self.persist(report)
+        return report
+    }
+
     /// Records a non-error milestone (server start/stop, self-test results) so the
     /// timeline in the log explains what the app was doing around a failure.
     @discardableResult
@@ -78,7 +175,7 @@ final class DiagnosisRecorder {
                                    severity: .info,
                                    stage: stage)
         let report = DiagnosisReport(stage: stage,
-                                     domain: "io.altstore.Diagnosis.Event",
+                                     domain: Self.eventDomain,
                                      code: 0,
                                      ruleID: "event.\(stage.rawValue)",
                                      summary: message,
@@ -195,7 +292,8 @@ final class DiagnosisRecorder {
     // MARK: Private
 
     private func persist(_ report: DiagnosisReport) {
-        os_log("Diagnosis: %{public}@", log: self.log, type: .error, report.summary)
+        let logType: OSLogType = report.severity == .info ? .info : .error
+        os_log("Diagnosis: %{public}@", log: self.log, type: logType, report.summary)
 
         self.queue.async {
             do {
@@ -294,6 +392,8 @@ final class DiagnosisRecorder {
         evidence.append(DiagnosisEvidence(key: "entitlements.platform-application", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.platformApplication) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "entitlements.no-sandbox", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.noSandbox) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "entitlements.mobileinstall", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.mobileInstallSPI) ? "present" : "absent"))
+        evidence.append(DiagnosisEvidence(key: "entitlements.persona-mgmt", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.personaMgmt) ? "present" : "absent"))
+        evidence.append(DiagnosisEvidence(key: "entitlements.task_for_pid-allow", value: EntitlementReader.hasEntitlement(ReadinessEntitlements.taskForPIDAllow) ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "profiles.directory", value: LocalAppInstaller.profilesDirectoryURL.path))
         let deviceResolution = DeviceIdentity.resolution()
         evidence.append(DiagnosisEvidence(key: "device.udid", value: deviceResolution.udid ?? "unavailable"))

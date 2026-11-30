@@ -318,6 +318,22 @@ extension AppManager
     {
         let clearAppCacheOperation = ClearAppCacheOperation()
         clearAppCacheOperation.resultHandler = { result in
+            switch result
+            {
+            case .success:
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "clearCache",
+                    title: "Cleared AltStore app cache",
+                    detail: "Removed temporary files and uninstalled app backups.",
+                    stage: .settings
+                )
+            case .failure(let error):
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "clearCache",
+                    stage: .settings
+                )
+            }
             completion(result)
         }
         
@@ -347,54 +363,102 @@ extension AppManager
     
     func add(@AsyncManaged _ source: Source, message: String? = NSLocalizedString("Make sure to only add sources that you trust.", comment: ""), showConfirmationAlert: Bool = true, presentingViewController: UIViewController) async throws
     {
-        let (sourceName, sourceURL) = await $source.perform { ($0.name, $0.sourceURL) }
+        let (sourceName, sourceID, sourceURL) = await $source.perform { ($0.name, $0.identifier, $0.sourceURL) }
         
-        let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
-        async let fetchedSource = try await self.fetchSource(sourceURL: sourceURL, managedObjectContext: context) // Fetch source async while showing alert.
-
-        if showConfirmationAlert
+        do
         {
-            let title = String(format: NSLocalizedString("Would you like to add the source “%@”?", comment: ""), sourceName)
-            let action = await UIAlertAction(title: NSLocalizedString("Add Source", comment: ""), style: .default)
-            try await presentingViewController.presentConfirmationAlert(title: title, message: message ?? "", primaryAction: action)
-        }
+            let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
+            async let fetchedSource = try await self.fetchSource(sourceURL: sourceURL, managedObjectContext: context) // Fetch source async while showing alert.
 
-        // Wait for fetch to finish before saving context to make
-        // sure there isn't already a source with this identifier.
-        let sourceExists = try await fetchedSource.isAdded
-        
-        // This is just a sanity check, so pass nil for existingSource to keep code simple.
-        guard !sourceExists else { throw SourceError.duplicate(source, existingSource: nil) }
-        
-        try await context.performAsync {
-            try context.save()
+            if showConfirmationAlert
+            {
+                let title = String(format: NSLocalizedString("Would you like to add the source “%@”?", comment: ""), sourceName)
+                let action = await UIAlertAction(title: NSLocalizedString("Add Source", comment: ""), style: .default)
+                try await presentingViewController.presentConfirmationAlert(title: title, message: message ?? "", primaryAction: action)
+            }
+
+            // Wait for fetch to finish before saving context to make
+            // sure there isn't already a source with this identifier.
+            let sourceExists = try await fetchedSource.isAdded
+            
+            // This is just a sanity check, so pass nil for existingSource to keep code simple.
+            guard !sourceExists else { throw SourceError.duplicate(source, existingSource: nil) }
+            
+            try await context.performAsync {
+                try context.save()
+            }
+
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "addSource",
+                title: "Added source \(sourceName)",
+                detail: sourceURL.absoluteString,
+                appName: sourceName,
+                bundleIdentifier: sourceID,
+                stage: .sources,
+                extraEvidence: [DiagnosisEvidence(key: "source.url", value: sourceURL.absoluteString)]
+            )
+            
+            NotificationCenter.default.post(name: AppManager.didAddSourceNotification, object: source)
         }
-        
-        NotificationCenter.default.post(name: AppManager.didAddSourceNotification, object: source)
+        catch
+        {
+            DiagnosisRecorder.shared.recordActionFailure(
+                error,
+                operation: "addSource",
+                appName: sourceName,
+                bundleIdentifier: sourceID,
+                stage: .sources,
+                extraEvidence: [DiagnosisEvidence(key: "source.url", value: sourceURL.absoluteString)]
+            )
+            throw error
+        }
     }
     
     func remove(@AsyncManaged _ source: Source, presentingViewController: UIViewController) async throws
     {
         let (sourceName, sourceID) = await $source.perform { ($0.name, $0.identifier) }
-        guard sourceID != Source.altStoreIdentifier else {
-            throw OperationError.forbidden(failureReason: NSLocalizedString("The default AltStore source cannot be removed.", comment: ""))
-        }
-        
-        let title = String(format: NSLocalizedString("Are you sure you want to remove the source “%@”?", comment: ""), sourceName)
-        let message = NSLocalizedString("Any apps you've installed from this source will remain, but they'll no longer receive any app updates.", comment: "")
-        let action = await UIAlertAction(title: NSLocalizedString("Remove Source", comment: ""), style: .destructive)
-        try await presentingViewController.presentConfirmationAlert(title: title, message: message, primaryAction: action)
-        
-        let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
-        try await context.performAsync {
-            let predicate = NSPredicate(format: "%K == %@", #keyPath(Source.identifier), sourceID)
-            guard let source = Source.first(satisfying: predicate, in: context) else { return } // Doesn't exist == success.
+        do
+        {
+            guard sourceID != Source.altStoreIdentifier else {
+                throw OperationError.forbidden(failureReason: NSLocalizedString("The default AltStore source cannot be removed.", comment: ""))
+            }
             
-            context.delete(source)
-            try context.save()
+            let title = String(format: NSLocalizedString("Are you sure you want to remove the source “%@”?", comment: ""), sourceName)
+            let message = NSLocalizedString("Any apps you've installed from this source will remain, but they'll no longer receive any app updates.", comment: "")
+            let action = await UIAlertAction(title: NSLocalizedString("Remove Source", comment: ""), style: .destructive)
+            try await presentingViewController.presentConfirmationAlert(title: title, message: message, primaryAction: action)
+            
+            let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
+            try await context.performAsync {
+                let predicate = NSPredicate(format: "%K == %@", #keyPath(Source.identifier), sourceID)
+                guard let source = Source.first(satisfying: predicate, in: context) else { return } // Doesn't exist == success.
+                
+                context.delete(source)
+                try context.save()
+            }
+
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "removeSource",
+                title: "Removed source \(sourceName)",
+                detail: "Source ID: \(sourceID)",
+                appName: sourceName,
+                bundleIdentifier: sourceID,
+                stage: .sources
+            )
+            
+            NotificationCenter.default.post(name: AppManager.didRemoveSourceNotification, object: source)
         }
-        
-        NotificationCenter.default.post(name: AppManager.didRemoveSourceNotification, object: source)
+        catch
+        {
+            DiagnosisRecorder.shared.recordActionFailure(
+                error,
+                operation: "removeSource",
+                appName: sourceName,
+                bundleIdentifier: sourceID,
+                stage: .sources
+            )
+            throw error
+        }
     }
     
     @discardableResult
@@ -741,8 +805,14 @@ extension AppManager
             {
                 do
                 {
-                    let (_, context) = try result.get()
+                    let (sources, context) = try result.get()
                     try context.save()
+
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "refreshSources",
+                        title: "Refreshed \(sources.count) source(s)",
+                        stage: .sources
+                    )
                     
                     DispatchQueue.main.async {
                         self.updateSourcesResult = .success(())
@@ -782,6 +852,12 @@ extension AppManager
                 {
                     error = error.withLocalizedTitle(NSLocalizedString("Unable to Refresh Store", comment: ""))
                 }
+
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "refreshSources",
+                    stage: .sources
+                )
                 
                 DispatchQueue.main.async {
                     self.updateSourcesResult = .failure(error)
@@ -893,11 +969,35 @@ extension AppManager
             // but the pre-iOS 13.5 deactivation method doesn't require
             // authentication, so we keep it separate.
             let context = OperationContext()
+            var legacyAppName = ""
+            var legacyBundleID = ""
+            if let appContext = installedApp.managedObjectContext {
+                appContext.performAndWait {
+                    legacyAppName = installedApp.name
+                    legacyBundleID = installedApp.bundleIdentifier
+                }
+            } else {
+                legacyAppName = installedApp.name
+                legacyBundleID = installedApp.bundleIdentifier
+            }
             
             let findServerOperation = self.findServer(context: context) { _ in }
             
             let deactivateAppOperation = DeactivateAppOperation(app: installedApp, context: context)
             deactivateAppOperation.resultHandler = { (result) in
+                switch result
+                {
+                case .success:
+                    DiagnosisRecorder.shared.recordActionSuccess(
+                        operation: "deactivate",
+                        title: "Deactivated \(legacyAppName)",
+                        appName: legacyAppName,
+                        bundleIdentifier: legacyBundleID,
+                        stage: .authentication
+                    )
+                case .failure(let error):
+                    self.log(error, operation: .deactivate, app: installedApp)
+                }
                 completionHandler(result)
             }
             deactivateAppOperation.addDependency(findServerOperation)
@@ -983,8 +1083,20 @@ extension AppManager
     
     func remove(_ installedApp: InstalledApp, completionHandler: @escaping (Result<Void, Error>) -> Void)
     {
+        var appName = ""
+        var bundleID = ""
+        if let moc = installedApp.managedObjectContext {
+            moc.performAndWait {
+                appName = installedApp.name
+                bundleID = installedApp.bundleIdentifier
+            }
+        } else {
+            appName = installedApp.name
+            bundleID = installedApp.bundleIdentifier
+        }
+
         let authenticationContext = AuthenticatedOperationContext()
-        let appContext = InstallAppOperationContext(bundleIdentifier: installedApp.bundleIdentifier, authenticatedContext: authenticationContext)
+        let appContext = InstallAppOperationContext(bundleIdentifier: bundleID, authenticatedContext: authenticationContext)
         appContext.installedApp = installedApp
 
         let removeAppOperation = RSTAsyncBlockOperation { (operation) in
@@ -1011,10 +1123,24 @@ extension AppManager
             // since that's the error we really care about.
             if let error = appContext.error
             {
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: "remove",
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: .installation
+                )
                 completionHandler(.failure(error))
             }
             else
             {
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "remove",
+                    title: "Removed \(appName) from AltStore",
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: .installation
+                )
                 completionHandler(.success(()))
             }
         }
@@ -1030,7 +1156,17 @@ extension AppManager
             var installedApp: InstalledApp?
         }
         
-        let appName = installedApp.name
+        var appName = ""
+        var bundleID = ""
+        if let moc = installedApp.managedObjectContext {
+            moc.performAndWait {
+                appName = installedApp.name
+                bundleID = installedApp.bundleIdentifier
+            }
+        } else {
+            appName = installedApp.name
+            bundleID = installedApp.bundleIdentifier
+        }
         
         let context = Context()
         context.installedApp = installedApp
@@ -1044,12 +1180,49 @@ extension AppManager
         enableJITOperation.resultHandler = { (result) in
             switch result
             {
-            case .success: completionHandler(.success(()))
+            case .success:
+                let store = JITAttachReportStore.shared
+                let masked = store.lastSuccessSelfHookMasked || JITController.shared.isSelfHookMasked
+                let extra = store.lastSuccessEvidence
+                    .sorted(by: { $0.key < $1.key })
+                    .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
+                let detail = store.lastSuccessSummary ?? "Enabled JIT for \(appName)."
+                let remediation = masked
+                    ? ["Dopamine systemhook masks userland csops(getpid()). Turn on Dopamine → Settings → Allow JIT in Apps and relaunch \(appName) if it still reports JIT off."]
+                    : []
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "enableJIT",
+                    title: masked ? "Enabled JIT for \(appName) (systemhook warning)" : "Enabled JIT for \(appName)",
+                    detail: detail + (masked ? " Warning: Dopamine systemhook masks userland csops(getpid())." : ""),
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: .installation,
+                    severity: masked ? .warning : .info,
+                    remediation: remediation,
+                    extraEvidence: extra
+                )
+                completionHandler(.success(()))
             case .failure(let nsError as NSError):
                 let localizedTitle = String(format: NSLocalizedString("Failed to Enable JIT for %@", comment: ""), appName)
                 let error = nsError.withLocalizedTitle(localizedTitle)
                 
-                self.log(error, operation: .enableJIT, app: installedApp)
+                var extra: [DiagnosisEvidence] = []
+                if let reason = JITAttachReportStore.shared.lastFailure {
+                    extra.append(DiagnosisEvidence(key: "jit.reason", value: reason))
+                }
+                if let audit = OnDeviceJITAttacher.lastAudit {
+                    for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key }) {
+                        extra.append(DiagnosisEvidence(key: key, value: value))
+                    }
+                }
+                DiagnosisRecorder.shared.recordActionFailure(
+                    error,
+                    operation: LoggedError.Operation.enableJIT.rawValue,
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: .installation,
+                    extraEvidence: extra
+                )
                 completionHandler(.failure(error))
             }
         }
@@ -2102,27 +2275,57 @@ private extension AppManager
         do
         {
             let installedApp = try result.get()
-            group.set(.success(installedApp), forAppWithBundleIdentifier: installedApp.bundleIdentifier)
+            var appName = ""
+            var bundleID = ""
+            if let moc = installedApp.managedObjectContext {
+                moc.performAndWait {
+                    appName = installedApp.name
+                    bundleID = installedApp.bundleIdentifier
+                }
+            } else {
+                appName = installedApp.name
+                bundleID = installedApp.bundleIdentifier
+            }
+            group.set(.success(installedApp), forAppWithBundleIdentifier: bundleID)
             
-            if installedApp.bundleIdentifier == StoreApp.altstoreAppID
+            if bundleID == StoreApp.altstoreAppID
             {
                 self.scheduleExpirationWarningLocalNotification(for: installedApp)
             }
             
             let event: AnalyticsManager.Event?
+            let actionTitle: String
             
             switch operation
             {
-            case .install: event = .installedApp(installedApp)
-            case .refresh: event = .refreshedApp(installedApp)
-            case .update where installedApp.bundleIdentifier == StoreApp.altstoreAppID:
+            case .install:
+                event = .installedApp(installedApp)
+                actionTitle = "Installed \(appName)"
+            case .refresh:
+                event = .refreshedApp(installedApp)
+                actionTitle = "Refreshed \(appName)"
+            case .update where bundleID == StoreApp.altstoreAppID:
                 // AltStore quits before update finishes, so we've preemptively logged this update event.
                 // In case AltStore doesn't quit, such as when update has a different bundle identifier,
                 // make sure we don't log this update event a second time.
                 event = nil
+                actionTitle = "Updated \(appName)"
                 
-            case .update: event = .updatedApp(installedApp)
-            case .activate, .deactivate, .backup, .restore: event = nil
+            case .update:
+                event = .updatedApp(installedApp)
+                actionTitle = "Updated \(appName)"
+            case .activate:
+                event = nil
+                actionTitle = "Activated \(appName)"
+            case .deactivate:
+                event = nil
+                actionTitle = "Deactivated \(appName)"
+            case .backup:
+                event = nil
+                actionTitle = "Backed up \(appName)"
+            case .restore:
+                event = nil
+                actionTitle = "Restored backup for \(appName)"
             }
             
             if let event = event
@@ -2135,6 +2338,13 @@ private extension AppManager
             do 
             {
                 try installedApp.managedObjectContext?.save()
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: operation.loggedErrorOperation.rawValue,
+                    title: actionTitle,
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: Self.diagnosisStage(for: operation.loggedErrorOperation)
+                )
             }
             catch
             {
@@ -2271,21 +2481,31 @@ internal extension AppManager
     
     func log(_ error: Error, operation: LoggedError.Operation, app: AppProtocol)
     {
-        switch error
-        {
-        case is CancellationError: return // Don't log CancellationErrors
-        case let nsError as NSError where nsError.domain == CancellationError()._domain: return
-        default: break
+        guard !DiagnosisRecorder.isUserCancellation(error) else { return }
+
+        var appName: String?
+        var bundleID: String?
+        if let managedApp = app as? NSManagedObject, let moc = managedApp.managedObjectContext {
+            moc.performAndWait {
+                appName = app.name
+                bundleID = app.bundleIdentifier
+            }
+        } else {
+            appName = app.name
+            bundleID = app.bundleIdentifier
         }
 
         // The old implementation persisted a raw NSError into Core Data and showed
         // it verbatim in the Error Log, which never answered "why". DiagnosisRecorder
         // classifies the failure (root cause + stage + remediation + evidence) and
         // redacts authentication material before writing.
-        DiagnosisRecorder.shared.record(error,
-                                        operation: operation.rawValue,
-                                        app: app,
-                                        stageOverride: Self.diagnosisStage(for: operation))
+        DiagnosisRecorder.shared.recordActionFailure(
+            error,
+            operation: operation.rawValue,
+            appName: appName,
+            bundleIdentifier: bundleID,
+            stage: Self.diagnosisStage(for: operation)
+        )
     }
 
     /// The pipeline stage is known at the call site, so pass it instead of letting

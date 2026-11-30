@@ -309,25 +309,58 @@ final class JITSupportTests: XCTestCase {
 
     // MARK: Failure reporting & concurrency
 
-    func testReportStoreIsThreadSafeUnderConcurrentUpdates() {
+    func testStoreIsThreadSafeUnderConcurrentUpdates() {
         let store = JITAttachReportStore()
         XCTAssertNil(store.lastFailure)
+        XCTAssertNil(store.lastSuccessSummary)
 
         DispatchQueue.concurrentPerform(iterations: 100) { idx in
-            store.record(failure: idx.isMultiple(of: 2) ? "Failure \(idx)" : nil)
+            if idx.isMultiple(of: 2) {
+                store.record(failure: "Failure \(idx)")
+            } else {
+                store.recordSuccess(summary: "OK \(idx)", evidence: ["jit.path": "inAppRootHelper"], selfHookMasked: false)
+            }
             _ = store.lastFailure
+            _ = store.lastSuccessSummary
         }
+
+        store.recordSuccess(summary: "JIT ok", evidence: ["jit.path": "inAppRootHelper"], selfHookMasked: true)
+        XCTAssertNil(store.lastFailure)
+        XCTAssertEqual(store.lastSuccessSummary, "JIT ok")
+        XCTAssertEqual(store.lastSuccessEvidence["jit.path"], "inAppRootHelper")
+        XCTAssertTrue(store.lastSuccessSelfHookMasked)
 
         store.record(failure: "No RPPairing file found")
         XCTAssertEqual(store.lastFailure, "No RPPairing file found")
+        XCTAssertNil(store.lastSuccessSummary)
+        XCTAssertTrue(store.lastSuccessEvidence.isEmpty)
+        XCTAssertFalse(store.lastSuccessSelfHookMasked)
 
         store.record(failure: nil)
         XCTAssertNil(store.lastFailure)
     }
 
-    // MARK: Two-Mechanism JIT Matrix (TrollStore Helper + Embedded Debugserver)
+    // MARK: Two-Mechanism JIT Matrix (In-App Root JIT / TrollStore Helper + Embedded Debugserver)
 
     func testTwoMechanismMatrixEnablesJITCorrectly() {
+        let inAppRootCap = JITCapability(osMajorVersion: 16,
+                                         osMinorVersion: 7,
+                                         hasLockdownPairing: false,
+                                         hasRPPairing: false,
+                                         hasReachableEndpoint: false,
+                                         isSandboxed: false,
+                                         isTrollStoreInstalled: true,
+                                         hasInAppRootJIT: true,
+                                         hasTrollStoreHelper: false)
+        XCTAssertTrue(inAppRootCap.isJITAvailable)
+        XCTAssertTrue(inAppRootCap.hasRootJITReady)
+        XCTAssertFalse(inAppRootCap.hasDebugserverReady)
+        XCTAssertEqual(inAppRootCap.preferredBackend, .inAppRootJIT)
+        XCTAssertEqual(inAppRootCap.availableBackends, [.inAppRootJIT])
+        XCTAssertNil(JITSupport.unavailableReason(capability: inAppRootCap))
+        XCTAssertEqual(JITSupport.inAppRootJITArgument, "--altstore-jit-helper")
+        XCTAssertEqual(JITSupport.dopamineAllowJITSettingName, "Allow JIT in Apps")
+
         let trollStoreCap = JITCapability(osMajorVersion: 16,
                                           osMinorVersion: 7,
                                           hasLockdownPairing: false,
@@ -335,6 +368,7 @@ final class JITSupportTests: XCTestCase {
                                           hasReachableEndpoint: false,
                                           isSandboxed: false,
                                           isTrollStoreInstalled: true,
+                                          hasInAppRootJIT: false,
                                           hasTrollStoreHelper: true)
         XCTAssertTrue(trollStoreCap.isJITAvailable)
         XCTAssertFalse(trollStoreCap.hasDebugserverReady)
@@ -351,10 +385,12 @@ final class JITSupportTests: XCTestCase {
                                         hasReachableEndpoint: true,
                                         isSandboxed: false,
                                         isTrollStoreInstalled: true,
+                                        hasInAppRootJIT: true,
                                         hasTrollStoreHelper: true)
         XCTAssertTrue(bothMechCap.hasDebugserverReady)
-        XCTAssertEqual(bothMechCap.preferredBackend, .trollStoreHelper)
+        XCTAssertEqual(bothMechCap.preferredBackend, .inAppRootJIT)
         XCTAssertEqual(bothMechCap.availableBackends, [
+            .inAppRootJIT,
             .trollStoreHelper,
             .lockdownDebugServer,
             .selfDetachedHelper,

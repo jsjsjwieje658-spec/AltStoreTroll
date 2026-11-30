@@ -36,7 +36,8 @@ extension AppDelegate
     static let searchDeepLinkQueryKey = "query"
 }
 
-@UIApplicationMain
+// Entry point lives in AltStore/main.swift so pre-UIKit helper children
+// (`--altstore-jit-helper`, self-JIT debugserver child, and self-test probe) exit before UIKit boots.
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
@@ -48,18 +49,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool
     {
-        // Early child-process entrypoints MUST run before OperationJournalRecorder.shared.start()
-        // so detached self-JIT helpers and mechanism self-test probe children never touch or
-        // interleave the main app's crash journal or stderr log.
-        if JITController.performSelfJITHelperIfNeeded()
-        {
-            return false
-        }
-
-        // Round 21: the target half of Settings → Enable JIT → "Test JIT mechanism". A copy of this
-        // app spawned with this variable set parks in `sleep` so the parent can attach to a process
-        // whose signature is known good; it never reaches UIKit.
-        if JITController.performJITProbeIfNeeded()
+        // Defensive fallback in case any test/alternate runner invokes AppDelegate directly without main.swift.
+        if JITController.performSelfJITHelperIfNeeded() || JITController.performJITProbeIfNeeded()
         {
             return false
         }

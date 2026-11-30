@@ -172,7 +172,21 @@ extension DiagnosisLogViewController {
 
         cell.dateLabel.text = self.timeFormatter.string(from: report.date)
         cell.errorFailureLabel.text = report.rootCause.title
-        cell.errorCodeLabel.text = "\(report.stage.localizedTitle) · \(report.domain) \(report.code)"
+        if report.code == 0 && (report.domain == DiagnosisRecorder.successDomain || report.domain == DiagnosisRecorder.eventDomain) {
+            if report.rootCause.severity == .warning {
+                cell.errorCodeLabel.text = "\(report.stage.localizedTitle) · Warning"
+                cell.errorCodeLabel.textColor = .systemOrange
+            } else if report.domain == DiagnosisRecorder.successDomain {
+                cell.errorCodeLabel.text = "\(report.stage.localizedTitle) · Success"
+                cell.errorCodeLabel.textColor = .systemGreen
+            } else {
+                cell.errorCodeLabel.text = "\(report.stage.localizedTitle) · Event"
+                cell.errorCodeLabel.textColor = .systemTeal
+            }
+        } else {
+            cell.errorCodeLabel.text = "\(report.stage.localizedTitle) · \(report.domain) \(report.code)"
+            cell.errorCodeLabel.textColor = (report.rootCause.severity == .critical) ? .systemRed : .secondaryLabel
+        }
 
         var description = report.rootCause.explanation
         if !report.rootCause.remediation.isEmpty {

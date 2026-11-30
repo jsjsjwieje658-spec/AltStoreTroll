@@ -604,6 +604,7 @@
 		F03D90160646E99AE023E178 /* DeveloperDiskImageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */; };
 		F085D290924FA257D0BA8F3C /* IDevice in Frameworks */ = {isa = PBXBuildFile; productRef = F0D39A8957BDF7E6D4AF8FC7 /* IDevice */; };
 		F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */; };
+		F0B45E4ED5D8833C633368E3 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A80C530733E284BB06ECFD /* main.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1384,6 +1385,7 @@
 		F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITEndpointDiscovery.swift; path = "AltStore/JIT/JITEndpointDiscovery.swift"; sourceTree = SOURCE_ROOT; };
 		F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeveloperDiskImageService.swift; path = "AltStore/JIT/DeveloperDiskImageService.swift"; sourceTree = SOURCE_ROOT; };
 		F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreJIT.swift; path = "AltStore/JIT/TrollStoreJIT.swift"; sourceTree = SOURCE_ROOT; };
+		F0A80C530733E284BB06ECFD /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = main.swift; path = "AltStore/main.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1504,6 +1506,7 @@
 		F06DB93B439396FD1551FA6F /* Fork Additions */ = {
 			isa = PBXGroup;
 			children = (
+				F0A80C530733E284BB06ECFD /* main.swift */,
 				F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */,
 				F0D4E0D611D8B066B2D4D776 /* EmbeddedServer.swift */,
 				F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */,
@@ -1579,6 +1582,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3712,6 +3716,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0B45E4ED5D8833C633368E3 /* main.swift in Sources */,
 				F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */,
 				F042D56FF4A8D36E4B1C6F0E /* JITProtocolSupport.swift in Sources */,
 				F0022AE67AC5B7959EB67537 /* JITPairingStore.swift in Sources */,
@@ -4632,7 +4637,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 97;
+				CURRENT_PROJECT_VERSION = 98;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4702,7 +4707,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 97;
+				CURRENT_PROJECT_VERSION = 98;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

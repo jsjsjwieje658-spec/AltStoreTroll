@@ -137,6 +137,26 @@ public struct ReadinessEngine: Sendable {
                                    : "Missing. Provisioning-profile installation will be denied by the sandbox.",
                                    remediation: hasNoSandbox ? [] : ["Sign with com.apple.private.security.no-sandbox (TrollStore build)."]))
 
+        let hasPersonaMgmt = entitlements[ReadinessEntitlements.personaMgmt] != nil
+        items.append(ReadinessItem(id: "entitlement.persona-mgmt",
+                                   title: "persona-mgmt",
+                                   category: .permissions,
+                                   status: hasPersonaMgmt ? .ready : .warning,
+                                   detail: hasPersonaMgmt
+                                   ? "Present. AltStore can spawn its in-app root JIT helper (persona 99 / uid 0)."
+                                   : "Missing. In-app root JIT spawning requires com.apple.private.persona-mgmt (TrollStore install).",
+                                   remediation: hasPersonaMgmt ? [] : ["Install via TrollStore with this fork's entitlements."]))
+
+        let hasTaskForPID = entitlements[ReadinessEntitlements.taskForPIDAllow] != nil
+        items.append(ReadinessItem(id: "entitlement.task-for-pid",
+                                   title: "task_for_pid-allow",
+                                   category: .permissions,
+                                   status: hasTaskForPID ? .ready : .warning,
+                                   detail: hasTaskForPID
+                                   ? "Present. Root JIT task access entitlement is present."
+                                   : "Missing. Direct task/ptrace helper diagnostics will be limited.",
+                                   remediation: hasTaskForPID ? [] : ["Install via TrollStore with this fork's entitlements."]))
+
         return items
     }
 

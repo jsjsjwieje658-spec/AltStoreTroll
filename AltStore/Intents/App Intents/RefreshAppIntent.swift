@@ -76,6 +76,14 @@ struct RefreshAppIntent: AppIntent
         {
             // Honest answer instead of a silent no-op: an app that only TrollStore installed has
             // no Apple provisioning profile, so there is nothing that expires.
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "shortcutsRefreshApp",
+                title: "Skipped Shortcuts refresh for \(self.app.name)",
+                detail: "App was not installed by AltStore, so it has no expiring profile to refresh.",
+                appName: self.app.name,
+                bundleIdentifier: bundleIdentifier,
+                stage: .installation
+            )
             return .result(dialog: "\(self.app.name) was not installed by AltStore, so it has no expiring profile to refresh.")
         }
 

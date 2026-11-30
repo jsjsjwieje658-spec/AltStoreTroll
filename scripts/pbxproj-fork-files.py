@@ -32,6 +32,7 @@ TARGET_NAME = "AltStore"
 GROUP_NAME = "Fork Additions"
 
 SOURCES = [
+    "AltStore/main.swift",
     "AltStore/Components/AltContentUnavailableView.swift",
     "AltStore/EmbeddedServer/EmbeddedServer.swift",
     "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift",
