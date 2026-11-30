@@ -1283,7 +1283,7 @@ int32_t ALTJITProbeInspectTargetPID(int32_t target_pid,
                     if (eobj != MACH_PORT_NULL) {
                         mach_port_deallocate(mach_task_self(), eobj);
                     }
-                    if ext_ok && (einfo.user_tag == 64u || einfo.user_tag == 63u) {
+                    if (ext_ok && (einfo.user_tag == 64u || einfo.user_tag == 63u)) {
                         outResult->vm_js_jit_regions++;
                     }
                     bool is_jit_capable = ((binfo.protection & VM_PROT_WRITE) != 0) ||
