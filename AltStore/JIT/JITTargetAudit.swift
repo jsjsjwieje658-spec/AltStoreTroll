@@ -216,7 +216,8 @@ enum JITTargetAudit {
                                bundleURL: URL?,
                                hasProvisioningProfile: Bool,
                                entitlements: [String]) -> JITTargetInstallOrigin {
-        if let bundleURL, TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL) {
+        if let bundleURL,
+           TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL, fileExists: { FileManager.default.fileExists(atPath: $0) }) {
             return .trollStore
         }
         if hasProvisioningProfile {
@@ -236,7 +237,7 @@ enum JITTargetAudit {
     }
 
     static func classifyOrigin(forBundleURL bundleURL: URL) -> JITTargetInstallOrigin {
-        if TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL) {
+        if TrollStoreEnvironment.isMarkedByTrollStore(bundleURL: bundleURL, fileExists: { FileManager.default.fileExists(atPath: $0) }) {
             return .trollStore
         }
         let provPath = bundleURL.appendingPathComponent("embedded.mobileprovision").path
