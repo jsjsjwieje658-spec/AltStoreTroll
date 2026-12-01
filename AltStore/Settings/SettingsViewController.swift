@@ -40,6 +40,23 @@ extension SettingsViewController
     /// `moreDetail` used to be called "Apple ID"; the user asked for the name "More detail",
     /// because the row is a summary (App IDs / certificates / devices) rather than the account
     /// itself — the account is edited in the section above.
+    /// The fork rows, **in the same order as the static cells in `Settings.storyboard`**.
+    ///
+    /// This table view is a *static* table: `UITableView` answers "how many rows?" from the
+    /// storyboard, and `numberOfRowsInSection` must agree with it exactly. It is wrapped in a
+    /// `UITableViewController`, so when a subclass overrides `numberOfRowsInSection` it also
+    /// inherits the default `heightForRowAt`, which forwards straight to UIKit's own static data
+    /// source. Advertising one row more than the storyboard has therefore does not produce a blank
+    /// row — it makes UIKit ask its data source for row 5 while it only holds 5 cells (0…4), and
+    /// `-[UITableViewDataSource tableView:heightForRowAtIndexPath:]` throws
+    /// `NSRangeException: index 5 beyond bounds [0 .. 4]`. That is exactly the abort in
+    /// AltStore-2026-12-01-142433 (SettingsViewController.tableView(_:heightForRowAt:) →
+    /// UITableView prefetch → main-thread SIGABRT).
+    ///
+    /// **Invariant:** `ForkRow.allCases.count == Settings.storyboard` fork-section <tableViewCell>
+    /// count. Round 26 added `kernelSandbox` to this enum but not a sixth cell to the storyboard,
+    /// which broke it; `forkRowCount` below is now derived from the storyboard so the two cannot
+    /// disagree again.
     enum ForkRow: Int, CaseIterable
     {
         case serverStatus
@@ -49,6 +66,25 @@ extension SettingsViewController
         case enableJIT
         /// Round 26: the kernel/sandbox gate + measured sandbox state + ESign status.
         case kernelSandbox
+    }
+
+    /// Number of rows the storyboard's fork section actually contains.
+    ///
+    /// Read from the table view's own data source instead of `ForkRow.allCases.count`, so a row
+    /// added to the enum without a matching static cell can never be advertised to UIKit. When the
+    /// table view is not loaded yet (`nil`), the enum count is a safe upper bound only for callers
+    /// that already know the cells exist; the table itself always has one by then.
+    private var forkRowCount: Int
+    {
+        let storyboardCount = self.tableView?.numberOfRows(inSection: Section.fork.rawValue) ?? ForkRow.allCases.count
+        let declaredCount = ForkRow.allCases.count
+        if storyboardCount != declaredCount
+        {
+            // Loud, once, in the log: the invariant above is broken and the *storyboard* wins,
+            // because UIKit is what would crash.
+            Logger.main.error("Settings fork section has \(storyboardCount) static cells but ForkRow declares \(declaredCount) rows; using the storyboard count. Add/remove a cell in Settings.storyboard to fix.")
+        }
+        return storyboardCount
     }
 
     
@@ -764,7 +800,7 @@ extension SettingsViewController
         {
         case _ where isSectionHidden(settingsSection): return 0
 
-        case .fork: return ForkRow.allCases.count
+        case .fork: return self.forkRowCount
 
         #if MARKETPLACE
         case .signIn: return (self.activeAccount == nil) ? 1 : 0
@@ -1138,7 +1174,7 @@ extension SettingsViewController
         // A static table can hand back a row index the enum does not have if the storyboard and
         // `ForkRow` ever drift; returning early leaves a blank row, which is survivable, where
         // `ForkRow.allCases[indexPath.row]` would trap and take the whole screen down.
-        guard indexPath.row < ForkRow.allCases.count else
+        guard indexPath.row < self.forkRowCount, indexPath.row < ForkRow.allCases.count else
         {
             Self.ensureChevron(on: cell)
             return
