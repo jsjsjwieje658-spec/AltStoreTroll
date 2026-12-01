@@ -88,8 +88,9 @@ final class JITController {
         return CSOpsComparison(effective: effective, raw: raw, libc: libc)
     }
 
-    /// True only when AltStore's own `getpid()` has `CS_DEBUGGED=1` in kernel `SYS_csops`,
-    /// while userland `libc csops(getpid())` omits `CS_DEBUGGED` (e.g. a systemhook `csops` hook).
+    /// True when two csops reads of AltStore's own pid disagree about CS_DEBUGGED. On a clean
+    /// system this never happens (XNU does not mask the bit); it indicates a csops interposer
+    /// in this process or a flag change between the two reads — NOT a normal "libc mask".
     var isSelfUserlandCSOpsMasked: Bool {
         let comp = self.codeSigningFlagsComparison(of: getpid())
         guard let raw = comp.raw, let libc = comp.libc else { return false }
@@ -107,7 +108,7 @@ final class JITController {
         }
         return String(
             format: NSLocalizedString(
-                "Kernel CS_DEBUGGED=1 and W^X JIT are active (raw=0x%x), but userland libc csops(getpid()) strips CS_DEBUGGED (libc=0x%x). Apps that read libc csops(getpid()) directly (such as PojavLauncher's 'Checking for JIT' screen) may still report JIT off unless userland csops masking is bypassed for that app or its 'Skip waiting for JIT' toggle is enabled.",
+                "Kernel SYS_csops reports CS_DEBUGGED=1 (raw=0x%x) but a second csops read returned 0x%x without it. On a clean system libc csops does NOT strip CS_DEBUGGED — XNU's csops_internal copies p_csflags straight out (apple/darwin-xnu kern_proc.c) — so a difference means either a csops interposer is loaded in this process (a jailbreak tweak) or the flag changed between the two reads. This concerns AltStore's own pid. If a TARGET app still reports JIT off, the cause is almost always that its current pid lacks CS_DEBUGGED because it relaunched (JIT is per-process): re-enable JIT, or keep AltStore open so JITLiveSession re-applies it to the live pid.",
                 comment: ""
             ),
             raw,

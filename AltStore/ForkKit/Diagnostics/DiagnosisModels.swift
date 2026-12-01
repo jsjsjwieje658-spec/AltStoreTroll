@@ -41,6 +41,11 @@ public enum DiagnosisStage: String, Codable, CaseIterable, Sendable {
     case installation
     case selfInstallation
     case jit
+    /// Opt-in ESign / ClearSword kernel privilege escalation (round 32). Kept as its
+    /// own stage so a kernel-write failure is never grouped with ordinary JIT errors:
+    /// the remediation for a probable panic ("reboot, re-verify offsets") is the
+    /// opposite of the remediation for a JIT attach failure ("retry").
+    case kernelExploit
     case sources
     case settings
     case database
@@ -59,6 +64,7 @@ public enum DiagnosisStage: String, Codable, CaseIterable, Sendable {
         case .installation: return "Installation (installd)"
         case .selfInstallation: return "AltStore Self-Install"
         case .jit: return "JIT"
+        case .kernelExploit: return "Kernel Exploit (privilege escalation)"
         case .sources: return "Sources"
         case .settings: return "Settings"
         case .database: return "Database"

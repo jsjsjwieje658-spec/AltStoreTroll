@@ -231,6 +231,10 @@ public enum JournalAnalysis {
         case "self-install":
             return .selfInstallation
         default:
+            // Kernel-escalation phases are written as "kexp.<stage>" by the exploit
+            // recorder. They are recognised by prefix so a new stage added later still
+            // lands in the right group without editing this switch.
+            if phase.hasPrefix("kexp.") { return .kernelExploit }
             return .unknown
         }
     }

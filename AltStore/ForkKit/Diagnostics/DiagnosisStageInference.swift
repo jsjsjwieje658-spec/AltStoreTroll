@@ -13,6 +13,15 @@ public enum DiagnosisStageInference {
     public static func infer(from domain: String, code: Int, text: String) -> DiagnosisStage {
         let lowered = text.lowercased()
 
+        // Kernel-escalation errors MUST be classified before anything else: their text
+        // contains "sandbox", "entitlement" and "signature", which the rules below would
+        // otherwise file as environment / resigning. The remediation differs completely.
+        if domain == DiagnosisRules.kernelExploitErrorDomain
+            || lowered.contains(DiagnosisRules.kernelExploitErrorDomain.lowercased())
+            || lowered.contains("kexp.") {
+            return .kernelExploit
+        }
+
         // Installation-layer errors carry their own domain.
         if domain == DiagnosisRules.miInstallerErrorDomain || domain == DiagnosisRules.ixErrorDomain {
             return .installation

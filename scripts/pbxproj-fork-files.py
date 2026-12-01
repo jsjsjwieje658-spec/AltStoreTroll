@@ -97,6 +97,23 @@ SOURCES = [
     "AltStore/ForkKit/Support/MainThread.swift",
     "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",
     "AltStore/ForkKit/Support/TrollStoreHelperPlan.swift",
+    # Round 31: platform-independent ClearSword per-version offset mirror + post-exploit
+    # pure logic (csflags/word math/fail-closed validation). Safe in the default build;
+    # the kernel exploit C + escalator stay opt-in (ALTSTORE_KERNEL_EXPLOIT).
+    "AltStore/ForkKit/KernelExploit/ClearSwordVersionOffsets.swift",
+    "AltStore/ForkKit/KernelExploit/KernelPostExploitLogic.swift",
+    # Round 32: exploit diagnosis/logging. Pure logic in ForkKit so `swift test` on Linux
+    # pins the safety properties (gate refusal != error, dangling kernel write == probable
+    # panic, jetsam != panic, losing a race never blames offsets). No kernel code here.
+    "AltStore/ForkKit/KernelExploit/KernelExploitTelemetry.swift",
+    "AltStore/ForkKit/KernelExploit/ExploitFailure.swift",
+    "AltStore/ForkKit/KernelExploit/ExploitRaceAnalyzer.swift",
+    "AltStore/ForkKit/KernelExploit/ExploitCrashForensics.swift",
+    "AltStore/ForkKit/KernelExploit/ExploitPreflight.swift",
+    # App-side bridge: fsync'd journal FIRST, then the live buffer, then the persisted
+    # report. Compiled unconditionally so a build that cannot start an escalation can
+    # still explain a previous run.
+    "AltStore/Diagnostics/KernelExploitDiagnostics.swift",
     "AltStore/Settings/SigningAccountViewController.swift",
     "AltStore/Settings/SigningCertificateExporter.swift",
     # Embedded AltServer debugserver JIT engine (IDevice):
@@ -117,6 +134,9 @@ SOURCES = [
     "AltStore/JIT/JITAppLauncher.swift",
     "AltStore/JIT/JITController.swift",
     "AltStore/JIT/JITViewController.swift",
+    # Round 30: keeps JIT attached to the app's LIVE pid across relaunches (CS_DEBUGGED is
+    # per-process). Self-heals the common "return to AltStore" flow; verify-live on the real pid.
+    "AltStore/JIT/JITLiveSession.swift",
     # Round 15, tasks 4 + 5: Shortcuts inventory (LaunchServices) and single-app refresh.
     "AltStore/Intents/DeviceApps.swift",
     "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift",

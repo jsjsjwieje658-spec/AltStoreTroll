@@ -64,6 +64,11 @@ public enum DiagnosisRules {
     public static let osStatusErrorDomain = "NSOSStatusErrorDomain"
     public static let miInstallerErrorDomain = "MIInstallerErrorDomain"
     public static let ixErrorDomain = "IXErrorDomain"
+    /// Errors thrown by the opt-in ESign / ClearSword escalation (round 32). Codes are
+    /// the explicit, frozen `ExploitFailure.code` values (gates 1xx, setup 2xx, race 3xx,
+    /// post-exploit 4xx, lifecycle 5xx) — never an `allCases` index, which would silently
+    /// change meaning if a case were ever reordered.
+    public static let kernelExploitErrorDomain = "AltStore.KernelExploitError"
     /// ALTAppleAPIErrorDomain in AltSign (NSError+ALTErrors.m).
     public static let altAppleAPIDomain = AltSignAppleAPIErrorCode.domain
 
@@ -77,6 +82,7 @@ public enum DiagnosisRules {
     /// Resolves the failure to a cause chain. Never returns nil: unknown
     /// failures fall back to a rule that still carries the whole error chain.
     public static func resolve(_ input: FailureInput) -> DiagnosisResolution {
+        if let resolution = resolveKernelExploitError(input) { return resolution }
         if let resolution = resolveSigningContextError(input) { return resolution }
         if let resolution = resolveSignerError(input) { return resolution }
         if let resolution = resolveDeviceIdentityError(input) { return resolution }
@@ -90,6 +96,85 @@ public enum DiagnosisRules {
         if let resolution = resolveTransportError(input) { return resolution }
         if let resolution = resolveOperationError(input) { return resolution }
         return fallback(input)
+    }
+
+    // MARK: Kernel exploit (opt-in escalation, round 32)
+
+    /// Runs FIRST, before every other rule, for two reasons:
+    ///  1. an exploit failure mentions "sandbox", "entitlement" and "signature", which
+    ///     later rules would happily mis-file as environment / resigning errors;
+    ///  2. the remediation is safety-critical and must not be diluted — "reboot and
+    ///     re-verify offsets" is the opposite of the generic "sign in again".
+    ///
+    /// A gate refusal is reported at `.info`, not `.error`: declining to run is the
+    /// intended behaviour, and flooding the log with red entries for it would train
+    /// the user to ignore real ones.
+    private static func resolveKernelExploitError(_ input: FailureInput) -> DiagnosisResolution? {
+        let text = input.searchableText
+        let isExploitError = input.domain == kernelExploitErrorDomain
+            || text.localizedCaseInsensitiveContains(kernelExploitErrorDomain)
+
+        guard isExploitError else { return nil }
+
+        // Prefer the explicit marker; fall back to the frozen numeric code.
+        let failure = input.userInfo["kexp.failure"]
+            .flatMap { ExploitFailure(rawValue: $0) }
+            ?? ExploitFailure.from(code: input.code)
+
+        guard let failure else {
+            return DiagnosisResolution(ruleID: "kexp.unknownCode",
+                                       rootCause: cause(
+                                        id: "kexp.unknownCode",
+                                        title: "The kernel escalation failed with an unrecognised code",
+                                        explanation: "The error came from the kernel escalation (domain \(kernelExploitErrorDomain)) but code \(input.code) is not in the frozen failure table. This usually means the report was written by a newer build. The raw description is preserved below; no remediation is guessed.",
+                                        remediation: ["Export this log and compare it with the failure table in ExploitFailure.swift."],
+                                        severity: .error,
+                                        stage: .kernelExploit),
+                                       stageOverride: .kernelExploit)
+        }
+
+        var contributing: [DiagnosisCause] = []
+
+        // If kernel memory may already be modified, that is a separate, louder cause:
+        // the user must know the device state is unknown even if the root cause reads
+        // like a simple offset problem.
+        if failure.mayHaveCorruptedKernel {
+            contributing.append(cause(
+                id: "kexp.kernelStateUnknown",
+                title: "Kernel memory may already be modified",
+                explanation: "This failure happened after the escalation began writing kernel memory. The device is in a partially modified state: socket structures, code-signing flags or credentials may have been changed without the matching cleanup. Continuing to write is unsafe.",
+                remediation: ["Reboot the device before any further attempt.",
+                              "Do not retry immediately in the same boot."],
+                severity: .critical,
+                stage: .kernelExploit))
+        }
+
+        // An inferred conclusion must be labelled as such in the report itself.
+        if failure.isInferred {
+            contributing.append(cause(
+                id: "kexp.inferredConclusion",
+                title: "This conclusion is inferred, not measured",
+                explanation: "No direct return code produced this diagnosis. It was reconstructed from indirect evidence (an unfinished journal phase, uptime, or a rights check that disagrees with the write). Treat it as the best available explanation, not a measurement.",
+                remediation: ["Check the timeline below for the stage that began without a result."],
+                severity: .warning,
+                stage: .kernelExploit))
+        }
+
+        if failure.isRetryable {
+            contributing.append(cause(
+                id: "kexp.probabilisticRace",
+                title: "The underlying race is probabilistic",
+                explanation: "CVE-2025-43520 is a timing window in the VFS contiguous-I/O path. Losing it repeatedly is expected behaviour on a busy device and does not by itself indicate a wrong offset. The attempt count in the evidence distinguishes 'never won' from 'won but no overlap'.",
+                remediation: ["Retry with less system load before concluding the offsets are wrong."],
+                severity: .info,
+                stage: .kernelExploit,
+                isTransient: true))
+        }
+
+        return DiagnosisResolution(ruleID: "kexp." + failure.rawValue,
+                                   rootCause: failure.cause,
+                                   contributingCauses: contributing,
+                                   stageOverride: .kernelExploit)
     }
 
     // MARK: Signing context (resign prerequisites)

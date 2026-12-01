@@ -61,6 +61,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         OperationJournalRecorder.shared.start()
         let recoveredSession = OperationJournalRecorder.shared.recoverPreviousSession()
 
+        // Round 32: if a previous kernel-escalation run began a kernel write and never
+        // reported a result, explain it now — distinguishing a probable panic (device
+        // rebooted mid-write) from a jetsam kill (no reboot) and from a userland crash.
+        // Inert when no escalation was ever attempted, and compiled in every build so a
+        // build that cannot start an escalation can still explain one.
+        KernelExploitDiagnostics.shared.reportPreviousRunAtLaunch()
+
         // Round 22: make the journal readable without Settings. Build 93's crash could not be
         // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the
         // screen that died, and no .ips was written. Documents is visible in Files/Filza.

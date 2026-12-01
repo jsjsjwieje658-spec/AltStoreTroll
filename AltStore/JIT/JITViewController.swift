@@ -596,6 +596,11 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
                                 evidence: outcome.evidence,
                                 verification: tv
                             )
+                            // Round 30: keep JIT on the app's LIVE pid across relaunches.
+                            JITLiveSession.shared.beginTracking(appName: target.name,
+                                                                bundleIdentifier: target.bundleIdentifier,
+                                                                executableName: target.executableName,
+                                                                pid: outcome.pid)
                             let extra = outcome.evidence
                                 .sorted(by: { $0.key < $1.key })
                                 .map { DiagnosisEvidence(key: $0.key, value: $0.value) }

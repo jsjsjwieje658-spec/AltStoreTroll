@@ -264,7 +264,21 @@ class EnableJITOperation<Context: EnableJITContext>: ResultOperation<Void>, @unc
 
                                 case .success(.enableUnsignedCodeExecution):
                                     Logger.altjit.notice("Successfully enabled JIT!")
-                                    let body = NSLocalizedString("JIT stays on until you quit the app.", comment: "")
+
+                                    // Round 30: JIT is per-process (CS_DEBUGGED is lost on relaunch).
+                                    // Keep watching the app's LIVE pid so a relaunch self-heals the next
+                                    // time AltStore is foreground, instead of silently going stale.
+                                    if let bundleIdentifier = bundleIdentifier {
+                                        let livePID = JITSupport.matchProcess(name: processName,
+                                                                              pid: nil,
+                                                                              candidates: OnDeviceJITAttacher.runningProcesses())?.pid ?? 0
+                                        JITLiveSession.shared.beginTracking(appName: appName,
+                                                                            bundleIdentifier: bundleIdentifier,
+                                                                            executableName: processName,
+                                                                            pid: livePID)
+                                    }
+
+                                    let body = NSLocalizedString("JIT is on for this launch. AltStore re-applies it if the app restarts while AltStore is open; if you fully quit the app, enable it again.", comment: "")
                                     self.postResultNotification(success: true,
                                                                 title: String(format: NSLocalizedString("Enabled JIT for %@", comment: ""), appName),
                                                                 body: body)
