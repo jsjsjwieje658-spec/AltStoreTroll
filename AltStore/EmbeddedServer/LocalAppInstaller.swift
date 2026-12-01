@@ -33,6 +33,9 @@
 //
 
 import Foundation
+// Round 26: the ESign path anchors its "Open in…" sheet to the foreground view controller,
+// so the installer needs UIKit for the presenter lookup only (no view code lives here).
+import UIKit
 
 import AltStoreCore
 import AltSign
@@ -91,15 +94,28 @@ final class LocalAppInstaller {
             // fake-signed because the environment probe said "TrollStore-capable", and the
             // Apple-signed bundle inside it was never offered to installd, so every install
             // ended at 0xe800801c. See ForkKit/Support/InstallStrategyPlan.swift.
+            //
+            // Round 26 adds the ESign path: ESign owns a certificate and an installer, so an
+            // .ipa handed to it can be installed on a device that has neither TrollStore nor a
+            // usable Apple signing identity (ForkKit/Install/ESignBridge.swift).
             let profile = Self.provisioningProfileKnowledge(inIPAAt: fileURL)
+            let eSignBundleIdentifier = ESignHandoff.shared.installedBundleIdentifier()
+            let eSignAction = ESignBridge.action(eSignInstalled: eSignBundleIdentifier != nil,
+                                                 handoffVerified: ESignHandoff.shared.hasVerifiedHandoff,
+                                                 selfInstalledByESign: ESignHandoff.shared.selfWasInstalledByESign)
             let plan = InstallStrategyPlan.plan(profile: profile,
                                                 helperAvailable: environment.canInstallViaTrollStoreHelper,
-                                                fakeSignAvailable: environment.fakesignToolAvailable)
+                                                fakeSignAvailable: environment.fakesignToolAvailable,
+                                                eSignInstalled: eSignAction != .unavailable,
+                                                eSignCanReceiveFiles: eSignAction == .automate,
+                                                alreadyInstalledWithSameTeam: Self.isInstalledWithSameTeam(bundleIdentifier: bundleIdentifier),
+                                                selfInstalledByESign: ESignHandoff.shared.selfWasInstalledByESign)
 
             OperationJournalRecorder.shared.note("install",
-                                                 "plan=" + plan.summary
+                                                 "plan=" + plan.attemptSummary
                                                  + " file=" + fileURL.lastPathComponent
-                                                 + " env=[" + environment.summary + "]")
+                                                 + " env=[" + environment.summary + "]"
+                                                 + " esign=[" + (eSignBundleIdentifier ?? "absent") + "/" + eSignAction.rawValue + "]")
             for note in plan.notes {
                 OperationJournalRecorder.shared.note("install", "plan: " + note)
             }
@@ -110,10 +126,10 @@ final class LocalAppInstaller {
                                          environment: environment,
                                          plan: plan)
 
-            guard !plan.isEmpty else {
+            guard !plan.attemptable.isEmpty else {
                 let error = NSError(domain: "io.altstore.embedded.InstallStrategy", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "There is no way to install this app on this device.",
-                    NSLocalizedFailureReasonErrorKey: "The .ipa has no embedded provisioning profile, TrollStore's helper is not installed and ldid is unavailable, so installd has nothing it would accept."
+                    NSLocalizedFailureReasonErrorKey: "The .ipa has no embedded provisioning profile, TrollStore's helper is not installed, ESign is not installed and ldid is unavailable, so installd has nothing it would accept."
                 ])
                 self.recordFinalFailure(error, attempts: [], context: context, completionHandler: completionHandler)
                 return
@@ -174,6 +190,16 @@ final class LocalAppInstaller {
                          context: InstallContext,
                          completionHandler: @escaping (Result<Void, Error>) -> Void) {
         switch strategy {
+        case .alreadyInstalled:
+            // Nothing to copy: the same bundle ID is installed and signed by the same team.
+            OperationJournalRecorder.shared.note("install",
+                                                 "already-installed: " + context.bundleIdentifier
+                                                 + " is present with the same signing team — skipping")
+            completionHandler(.success(()))
+
+        case .esignHandoff, .esignAutomation:
+            self.attemptESign(strategy: strategy, context: context, completionHandler: completionHandler)
+
         case .trollStoreHelper:
             guard let helperURL = TrollStoreHelperRunner.locateHelper() else {
                 let error = NSError(domain: TrollStoreHelperPlan.errorDomain,
@@ -221,6 +247,123 @@ final class LocalAppInstaller {
                                           strategy: strategy,
                                           completionHandler: completionHandler)
         }
+    }
+
+    /// Hands the .ipa to ESign, which signs it with its own certificate and installs it.
+    ///
+    /// Two shapes, both in `ESignHandoff`:
+    ///   * `.esignHandoff` — `UIDocumentInteractionController`; iOS copies the file into ESign's
+    ///     container, the user taps ESign's own "sign & install". Completing successfully means
+    ///     "ESign received the file", which is the only signal available.
+    ///   * `.esignAutomation` — ESign's import URL, only reachable once a handoff was verified.
+    ///
+    /// The install itself happens in ESign's process, so a success here is reported to the
+    /// caller as a *handoff*, not as a verified install; `ESignBridge.outcomeIsObservable` says
+    /// the same thing to the diagnosis engine.
+    private func attemptESign(strategy: InstallStrategy,
+                              context: InstallContext,
+                              completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        // The phase is closed in `finishESign`, not here: both ESign paths complete
+        // asynchronously (the sheet, then ESign's own import), so a `defer` would close the
+        // journal while the user is still looking at the sheet.
+        OperationJournalRecorder.shared.begin("esign-install", detail: context.bundleIdentifier)
+
+        OperationJournalRecorder.shared.note("esign-install",
+                                             "mode=" + strategy.journalMode
+                                             + " file=" + context.ipaURL.lastPathComponent)
+        OperationJournalRecorder.shared.note("esign-install", ESignBridge.explanation(for: strategy == .esignAutomation ? .automate : .handoff))
+
+        let dispatch = { [weak self] in
+            guard let self else { return }
+            if strategy == .esignAutomation {
+                ESignHandoff.shared.automate(ipaURL: context.ipaURL) { result in
+                    self.finishESign(result, context: context, completionHandler: completionHandler)
+                }
+                return
+            }
+
+            guard let presenter = Self.esignPresenter() else {
+                let error = NSError(domain: "io.altstore.embedded.ESignHandoff", code: 4, userInfo: [
+                    NSLocalizedDescriptionKey: "There is no view controller to present ESign from.",
+                    NSLocalizedFailureReasonErrorKey: "Bring AltStore to the foreground and retry; the ESign sheet needs a presenting view."
+                ])
+                self.finishESign(.failure(error), context: context, completionHandler: completionHandler)
+                return
+            }
+
+            ESignHandoff.shared.handOff(ipaURL: context.ipaURL, presenter: presenter) { result in
+                self.finishESign(result, context: context, completionHandler: completionHandler)
+            }
+        }
+
+        if Thread.isMainThread {
+            dispatch()
+        } else {
+            DispatchQueue.main.async(execute: dispatch)
+        }
+    }
+
+    /// Common tail for both ESign strategies: journal the outcome and translate ESign's own
+    /// error into something the diagnosis rules can classify.
+    private func finishESign(_ result: Result<Void, Error>,
+                             context: InstallContext,
+                             completionHandler: @escaping (Result<Void, Error>) -> Void) {
+        defer { OperationJournalRecorder.shared.end("esign-install") }
+
+        switch result {
+        case .success:
+            OperationJournalRecorder.shared.note("esign-install",
+                                                 "handed " + context.bundleIdentifier
+                                                 + " to ESign — ESign signs and installs it in its own process")
+            DiagnosisRecorder.shared.recordActionSuccess(
+                operation: "esignInstall",
+                title: "Handed \(context.bundleIdentifier) to ESign",
+                detail: "ESign received the .ipa. It signs the bundle with its own certificate and installs it; AltStore cannot observe ESign's progress, so this is a handoff, not a verified install.",
+                stage: .installation
+            )
+            completionHandler(.success(()))
+
+        case .failure(let error):
+            OperationJournalRecorder.shared.note("esign-install",
+                                                 "handoff failed: " + Self.describe(error))
+            let nsError = error as NSError
+            let translated = NSError(domain: "io.altstore.embedded.ESignHandoff",
+                                     code: nsError.code,
+                                     userInfo: nsError.userInfo)
+            completionHandler(.failure(translated))
+        }
+    }
+
+    /// The view controller ESign's sheet is anchored to. Main thread only.
+    private static func esignPresenter() -> UIViewController? {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        var top = (scene?.windows.first { $0.isKeyWindow } ?? UIApplication.shared.windows.first)?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+
+    /// True when LaunchServices already has this bundle ID installed *and* its Mach-O is signed
+    /// by the same team as ours. Used to short-circuit an install that would only re-copy the
+    /// same bundle (and, on the ESign path, would bounce the user to ESign for nothing).
+    static func isInstalledWithSameTeam(bundleIdentifier: String) -> Bool {
+        guard let workspaceClass = self.launchServicesWorkspaceClass() else { return false }
+        guard let proxies = workspaceClass.default.allInstalledApplications() as? [LSApplicationProxy] else { return false }
+
+        guard let proxy = proxies.first(where: {
+            $0.applicationIdentifier.map { JITSupport.bundleIdentifiersMatch($0, bundleIdentifier) } ?? false
+        }), let bundleURL = proxy.bundleURL else {
+            return false
+        }
+
+        let installedTeam = JITTargetAudit.teamIdentifier(forBundleURL: bundleURL)
+        let selfTeam = JITTargetAudit.teamIdentifier(forBundleURL: Bundle.main.bundleURL)
+
+        guard let installedTeam, let selfTeam else { return false }
+        return installedTeam == selfTeam
     }
 
     /// `-[LSApplicationWorkspace installApplication:withOptions:error:]`, with the Objective-C

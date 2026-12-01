@@ -53,6 +53,23 @@ SOURCES = [
     "AltStore/JIT/JITTargetAudit.swift",
     # The install ladder: TrollStore helper → Apple-signed bundle → in-process fakesign.
     "AltStore/ForkKit/Support/InstallStrategyPlan.swift",
+    # Round 26: install through ESign instead of TrollStore. `ForkKit/Install/ESignBridge.swift`
+    # holds the pure decision (bundle IDs, URL shape, handoff-vs-automation, the anti-loop rule);
+    # `AltStore/Install/ESignHandoff.swift` does the UI/LaunchServices half.
+    "AltStore/ForkKit/Install/ESignBridge.swift",
+    "AltStore/Install/ESignHandoff.swift",
+    # Round 26: measure the sandbox instead of inferring it, and gate CVE-2025-43520 by iOS
+    # version + MTE hardware. The exploit itself is deliberately NOT compiled in.
+    "AltStore/Install/SandboxEscapeProbe.swift",
+    "AltStore/ForkKit/JIT/KernelExploitEnvironment.swift",
+    # The second hard blocker next to the signature floor: the DarkSword/ClearSword socket
+    # primitive reads inp_gencnt from proc_pidfileportinfo at a hardcoded 0x110, which is a
+    # userspace-header layout (sizeof(proc_fileinfo) 0x18 + offsetof 0xF8), not a kernel offset.
+    "AltStore/ForkKit/JIT/KernelExploitABI.swift",
+    # Measures that layout on this device in three syscalls (socket + fileport_makeport +
+    # proc_info), harmlessly and idempotently.
+    "AltStore/Install/SocketABIProbe.swift",
+    "AltStore/Diagnostics/KernelSandboxViewController.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).
     "AltStore/EmbeddedServer/LdidCallGuard.cpp",
     "AltStore/EmbeddedServer/LocalAnisetteProvider.swift",

@@ -260,7 +260,52 @@ enum ForkBuildStamp {
     ///      a plain `userland libc csops(getpid())` explanation only when `getpid()`'s own raw
     ///      `SYS_csops` has `CS_DEBUGGED=1` while `libc csops(getpid())` omits it, and streamlines
     ///      `JITViewController` into compact tap-to-view 6/7-layer rows with collapsed `Advanced`.
-    static let identifier = "2026-11-30-jit-ui-filter-and-csops-clarity"
+    /// `esign-ladder-and-kernel-gate`: Build 102 — "install through ESign, no TrollStore required",
+    ///   and an honest gate for the kernel path that would replace TrollStore's install-time
+    ///   privileges.
+    ///   1. Install ladder (`InstallStrategyPlan`) gains two strategies and one short-circuit:
+    ///      `already-installed` (same bundle ID + same signing team → nothing to copy),
+    ///      `esign-handoff` (open the .ipa in ESign, which owns a certificate and an installer) and
+    ///      `esign-automation` (ESign's import URL, only after a handoff was verified on this
+    ///      device). The planner now appends *only* strategies that can run; everything skipped is
+    ///      explained in `install.plan` notes instead of costing a failed launch.
+    ///   2. `ForkKit/Install/ESignBridge.swift` (pure, unit tested) + `AltStore/Install/ESignHandoff.swift`
+    ///      (document interaction / import URL, persisted `handoff verified` and
+    ///      `this build came from ESign` flags). An AltStore installed by ESign never hands .ipas
+    ///      back to ESign: that would replace the running app.
+    ///   3. `ForkKit/JIT/KernelExploitEnvironment.swift`: the CVE-2025-43520 (DarkSword, reference
+    ///      port ClearSword) gate — patch-aware version window (18.7.1 vulnerable, 18.7.2 and 26.1
+    ///      fixed), MTE hardware exclusion (iPhone17,x / iPad17,x), and the rule that "inside the
+    ///      window" never implies "this process is privileged". The exploit itself is **not**
+    ///      compiled into the app; the gate, the report and the refusal are.
+    ///   4. `AltStore/Install/SandboxEscapeProbe.swift`: six measured probes (outside-container
+    ///      listing + write, raw disk open, euid, raw/libc csops) so `sandbox.state` is a measured
+    ///      fact instead of an entitlement name — device log 1796058834 shows a build that carries
+    ///      `no-sandbox` and still gets `EPERM` on `/var/MobileDevice/ProvisioningProfiles`.
+    ///   5. Settings → Kernel & Sandbox (`KernelSandboxViewController`): verdict, probe lines, the
+    ///      three ways an install can happen (TrollStore / Apple-signed / ESign), and a copyable
+    ///      gate report. Readiness gains the `kernel` category and an ESign row that only exists
+    ///      when ESign is installed.
+    ///   6. JIT wording fix: the `userlandCSOpsNote` numbers are AltStore's own flags and are now
+    ///      interpolated (it used to print a hard-coded `0x36003005` next to a target's `0x32003005`).
+    ///   7. Version-window correction (revision v2): the window is what the sources declare —
+    ///      iOS 15.0–18.7.1 and 26.0–26.0.1, per `Dopamine/Exploits/{ClearSword,DarkSword}/Info.plist`
+    ///      (`DPSupportedRanges`) and `darksword-kexploit`'s README. The old
+    ///      `earlierVersionNeedsPort` verdict for iOS 15–17 was wrong and is gone; versions inside
+    ///      the window that the reference table does not key are `supportedWithCaveat` and carry an
+    ///      `offsetSource` of `runtimeDerived`, which is how Dopamine's `libjailbreak/src/info.c`
+    ///      builds its offsets. New independent axis: `signatureClass` — a normal-certificate
+    ///      (ESign / free Apple ID) build cannot carry the restricted entitlements the exploit
+    ///      needs, so it is never eligible, whatever the iOS version.
+    ///   8. Second hard blocker, and it is measurable: the socket primitive harvests `inp_gencnt`
+    ///      from `proc_pidfileportinfo` at a hardcoded `0x110` (`ClearSword exploit/socket.c:68`),
+    ///      which is a userspace-header layout — `sizeof(proc_fileinfo) 0x18` +
+    ///      `offsetof(socket_info, insi_gencnt) 0xF8` — not a kernelcache offset. The XNU headers
+    ///      that ship iOS 16 … 26 are byte-identical here (8020.121.3 / 10002.1.13 / 11215.1.10 /
+    ///      12377.1.9), and `KernelExploitABI` + `SocketABIProbe` check it on-device in three
+    ///      syscalls. `KernelExploitPreconditions` names every precondition and keeps the one that
+    ///      cannot be measured (winning the race) separate from the ones that can.
+    static let identifier = "2026-11-30-abi-contract-and-preconditions"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

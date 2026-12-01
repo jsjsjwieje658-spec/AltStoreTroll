@@ -45,6 +45,8 @@ public struct ReadinessEngine: Sendable {
         items.append(contentsOf: self.accountChecks(environment, now: now))
         items.append(self.storageCheck(environment))
         items.append(contentsOf: self.runtimeChecks(environment))
+        // Round 26: the kernel/sandbox/ESign rows last — they qualify every row above.
+        items.append(contentsOf: self.privilegeChecks(environment))
 
         return ReadinessReport(generatedAt: now, items: items)
     }
@@ -444,4 +446,138 @@ public struct ReadinessEngine: Sendable {
         formatter.timeStyle = .short
         return formatter
     }()
+
+    // MARK: Privilege (ESign, sandbox, kernel gate)
+
+    /// Three rows that answer "how is this build allowed to install anything?":
+    ///
+    /// * `install.esign` — ESign is installed, so the fork can hand .ipas to it instead of
+    ///   needing TrollStore or its own Apple signing identity.
+    /// * `sandbox.state` — *measured*, not inferred: did any outside-container probe succeed?
+    /// * `kernel.gate` — is CVE-2025-43520 even applicable here (iOS window + hardware)?
+    ///
+    /// The three are deliberately separate. A device can be inside the kernel window and still
+    /// sandboxed (nothing has run the exploit), and a TrollStore build can be outside the sandbox
+    /// with a patched kernel. Collapsing them into one "privileged: yes/no" row is exactly the
+    /// mistake that makes an install fail three screens later with 0xE800801C.
+    private func privilegeChecks(_ environment: ReadinessEnvironment) -> [ReadinessItem] {
+        var items: [ReadinessItem] = []
+
+        // ESign
+        //
+        // Absent ESign is *not* a problem, and a row that can only ever say "not installed" is
+        // noise (the same reasoning that removed the profiles-directory row in round 15): the
+        // Apple-signed and TrollStore paths need nothing from ESign. The row therefore exists
+        // only when ESign is installed — and then it reports whether a handoff has been proven.
+        if let bundleIdentifier = environment.eSignBundleIdentifier, !bundleIdentifier.isEmpty {
+            let status: ReadinessStatus
+            let detail: String
+            let remediation: [String]
+
+            if environment.selfInstalledByESign {
+                status = .warning
+                detail = "ESign (\(bundleIdentifier)) is installed, but this AltStore build was itself installed by ESign, so it is never used as an install target for other apps."
+                remediation = ["Use ESign directly for this app, or install AltStore through TrollStore / a signed profile if you want AltStore to drive installs."]
+            } else if environment.eSignHandoffVerified {
+                status = .ready
+                detail = "ESign (\(bundleIdentifier)) is installed and has accepted a file handoff on this device, so installs are handed to it through its import URL; ESign signs with its own certificate and installs the result."
+                remediation = []
+            } else {
+                status = .unknown
+                detail = "ESign (\(bundleIdentifier)) is installed. The first ESign install opens the .ipa in ESign (its own sign → install flow); after that handoff is verified on this device, later installs use ESign's import URL."
+                remediation = ["Nothing to configure: ESign is used automatically when the TrollStore helper and a signed profile are both unavailable."]
+            }
+
+            items.append(ReadinessItem(id: "install.esign",
+                                       title: "ESign signing & installing",
+                                       category: .installation,
+                                       status: status,
+                                       detail: detail,
+                                       remediation: remediation))
+        }
+
+        // Sandbox — measured, never inferred.
+        //
+        // "Sandboxed" is the *normal* state for a build installed by ESign or a free Apple ID,
+        // and installs still work through a signer installd trusts. It is therefore only a
+        // warning when nothing in the ladder could sign anything, which is the case where the
+        // measure actually costs the user something.
+        let anySignerAvailable = environment.hasSigningIdentity
+            || (environment.eSignBundleIdentifier?.isEmpty == false)
+            || environment.entitlements[ReadinessEntitlements.mobileInstallSPI] != nil
+
+        switch environment.sandboxEscaped {
+        case .some(true):
+            let uidText = environment.sandboxEffectiveUID.map { " (euid \($0))" } ?? ""
+            items.append(ReadinessItem(id: "sandbox.state",
+                                       title: "Sandbox",
+                                       category: .kernel,
+                                       status: .ready,
+                                       detail: "Measured on this device: access outside the app container succeeded\(uidText), so the paths that need a non-sandboxed process can be used.",
+                                       remediation: []))
+        case .some(false):
+            items.append(ReadinessItem(id: "sandbox.state",
+                                       title: "Sandbox",
+                                       category: .kernel,
+                                       status: anySignerAvailable ? .ready : .warning,
+                                       detail: anySignerAvailable
+                                       ? "Measured on this device: every outside-container probe was denied, so this process is sandboxed. That is fine — installs go through a signer installd trusts (TrollStore helper, an Apple-signed profile, or ESign), never through a privileged process."
+                                       : "Measured on this device: every outside-container probe was denied, and there is no signer to hand the .ipa to either — no Apple signing identity, no ESign, no mobile-install SPI.",
+                                       remediation: anySignerAvailable ? [] : [
+                                            "Sign in with an Apple ID so the .ipa can be signed and installed with its own profile.",
+                                            "Or install ESign and let it sign the bundle."
+                                       ]))
+        case .none:
+            items.append(ReadinessItem(id: "sandbox.state",
+                                       title: "Sandbox",
+                                       category: .kernel,
+                                       status: .unknown,
+                                       detail: "The sandbox probe has not run yet.",
+                                       remediation: ["Run the self-test."]))
+        }
+
+        // Kernel gate
+        switch environment.kernelSupport {
+        case .some(let support):
+            let inWindow = support.isInPublishedWindow
+            items.append(ReadinessItem(id: "kernel.gate",
+                                       title: "Kernel privilege gate (\(KernelExploitEnvironment.cve))",
+                                       category: .kernel,
+                                       status: inWindow ? .warning : .ready,
+                                       detail: inWindow
+                                       ? "iOS is inside the declared \(KernelExploitEnvironment.exploitName) window (\(KernelExploitEnvironment.declaredWindowDescription); \(KernelExploitEnvironment.patchedVersionsDescription) are patched). The kernel stage is not linked into this build: it needs a trust-cache-signed binary (a normal certificate cannot carry the entitlements it requires) and an offset set verified against this exact build, and it stays off the install ladder until a sandbox escape is measured on this device."
+                                       : "\(support.localizedTitle): \(KernelExploitEnvironment.exploitName) cannot be used on this device, and nothing in this build depends on it.",
+                                       remediation: inWindow ? [
+                                            "Use the ESign or Apple-signed path first — they need no kernel work at all.",
+                                            "Open Settings → Kernel & Sandbox for the full gate report (version window, hardware, measured sandbox state)."
+                                       ] : []))
+        case .none:
+            break
+        }
+
+        // Socket ABI: the one input the port hardcodes that can be measured in a syscall.
+        switch environment.kernelFileportABI {
+        case .some(let abi) where abi != .matches:
+            items.append(ReadinessItem(id: "kernel.abi",
+                                       title: "Socket ABI (proc_pidfileportinfo)",
+                                       category: .kernel,
+                                       status: .warning,
+                                       detail: abi == .drifted
+                                       ? "This build's inp_gencnt is NOT at 0x110, where the open-source port reads it. A port would have to re-derive the offset before the socket primitive could work, so nothing in this build relies on it."
+                                       : "The fileport ABI could not be measured on this device (\(abi.localizedTitle)), so the offset the port hardcodes is unverified here.",
+                                       remediation: ["Open Settings → Kernel & Sandbox for the derivation and the measured value."]))
+        case .some(KernelExploitABI.Verification.matches):
+            items.append(ReadinessItem(id: "kernel.abi",
+                                       title: "Socket ABI (proc_pidfileportinfo)",
+                                       category: .kernel,
+                                       status: .ready,
+                                       detail: "Measured: inp_gencnt is at 0x110, exactly where both the header derivation (0x18 + 0xF8) and the open-source port expect it. This removes one reason a port could be wrong — it does not make the kernel stage runnable.",
+                                       remediation: []))
+        case .some, .none:
+            break
+        }
+
+        return items
+    }
+
 }

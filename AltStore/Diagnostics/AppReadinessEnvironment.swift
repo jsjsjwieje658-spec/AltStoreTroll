@@ -21,6 +21,10 @@ enum AppReadinessEnvironment {
         let activeTeam = DatabaseManager.shared.activeTeam(in: context)
         let activeApps = InstalledApp.fetch(InstalledApp.activeAppsFetchRequest(), in: context)
 
+        // The sandbox probe touches the file system (one listing, one tiny write), so it only
+        // runs when the caller asked for probes. One run, two facts.
+        let sandboxProbe = includeProbes ? SandboxEscapeProbe.shared.run() : nil
+
         var environment = ReadinessEnvironment(
             entitlements: EntitlementReader.stringValues(),
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
@@ -40,6 +44,16 @@ enum AppReadinessEnvironment {
             // With fakesigning available the profile directory is not part of the install
             // path, so the readiness card must not flag it (see TrollStoreEnvironment).
             fakesignAvailable: LocalAppInstaller.trollStoreEnvironment.canInstallWithoutProvisioningProfile,
+            // Round 26: ESign, the measured sandbox state, and the kernel gate. These three are
+            // facts about how an install can happen, and they are collected here (not in the
+            // engine) so the engine stays pure and testable.
+            eSignBundleIdentifier: ESignHandoff.shared.installedBundleIdentifier(),
+            eSignHandoffVerified: ESignHandoff.shared.hasVerifiedHandoff,
+            selfInstalledByESign: ESignHandoff.shared.selfWasInstalledByESign,
+            sandboxEscaped: sandboxProbe?.isEscaped,
+            sandboxEffectiveUID: sandboxProbe?.effectiveUID,
+            kernelSupport: Self.kernelSupport(),
+            kernelFileportABI: includeProbes ? SocketABIProbe.shared.run().verification : nil,
             profilesDirectoryProbeError: LocalAppInstaller.lastProfilesProbeErrorDescription,
             anisetteLastResult: LocalAnisetteProvider.shared.lastResult,
             anisetteLastError: LocalAnisetteProvider.shared.lastErrorDescription,
@@ -74,6 +88,67 @@ enum AppReadinessEnvironment {
     }
 
     // MARK: Facts
+
+    /// `utsname.machine`, e.g. `iPhone12,1`.
+    static func hardwareIdentifier() -> String? {
+        var systemInfo = utsname()
+        guard uname(&systemInfo) == 0 else { return nil }
+        return withUnsafePointer(to: &systemInfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+    }
+
+    /// How *this* binary was signed, as far as the process can tell.
+    ///
+    /// The order matters: a TrollStore install also carries an `application-identifier` and may
+    /// look like a normal install from the inside, but it is the only class that can carry
+    /// `platform-application`, so it is tested first. Everything else falls back to "normal
+    /// certificate" because that is the conservative answer: it forbids the kernel stage.
+    static func signatureClass() -> KernelSignatureClass {
+        let trollStore = LocalAppInstaller.trollStoreEnvironment
+        if trollStore.isInstalledByTrollStore || trollStore.trollStoreAppInstalled {
+            return .trollStore
+        }
+        if UIDevice.current.isJailbroken { return .trollStore }
+        if ESignHandoff.shared.selfWasInstalledByESign { return .normalCertificate }
+        return EntitlementReader.hasEntitlement(ReadinessEntitlements.platformApplication)
+            ? .trollStore
+            : .normalCertificate
+    }
+
+    /// The kernel gate's verdict for this device (see ForkKit/JIT/KernelExploitEnvironment.swift).
+    ///
+    /// Note what is *not* passed: `sandboxAttested` stays `false`, because nothing in this build
+    /// runs a kernel stage. The verdict therefore only ever says "the window is open on this iOS
+    /// version" — never "this process is privileged".
+    static func kernelSupport() -> KernelExploitSupport {
+        Self.kernelEnvironment().support
+    }
+
+    /// The full gate input, built from real facts. Used by both the readiness engine and the
+    /// Settings screen so the two can never disagree.
+    static func kernelEnvironment(sandboxProbe: SandboxEscapeProbe.Result? = nil,
+                                  measureABI: Bool = true) -> KernelExploitEnvironment {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let signatureClass = Self.signatureClass()
+        // One syscall round-trip (socket + fileport + proc_info), cached after the first run.
+        let abi = measureABI ? SocketABIProbe.shared.run().verification : .notMeasured
+
+        return KernelExploitEnvironment(iosMajor: version.majorVersion,
+                                        iosMinor: version.minorVersion,
+                                        iosPatch: version.patchVersion,
+                                        hardwareIdentifier: Self.hardwareIdentifier(),
+                                        sandboxAttested: sandboxProbe?.isEscaped ?? false,
+                                        selfCSDebugged: sandboxProbe?.selfCSDebugged ?? false,
+                                        userlandCSOpsMasked: sandboxProbe?.userlandCSOpsMasked ?? false,
+                                        pageSize: getpagesize(),
+                                        signatureClass: signatureClass,
+                                        offsetSource: KernelExploitEnvironment.offsetSource(
+                                            major: version.majorVersion,
+                                            minor: version.minorVersion,
+                                            patch: version.patchVersion),
+                                        fileportABI: abi)
+    }
 
     private static func freeDiskBytes() -> Int64 {
         let url = URL(fileURLWithPath: NSHomeDirectory())

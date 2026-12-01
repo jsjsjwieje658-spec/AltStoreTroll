@@ -357,3 +357,78 @@ static inline int ALTProcPidPath(pid_t pid, char * _Nonnull buffer, uint32_t buf
     if (outErrno != NULL) { *outErrno = errno; }
     return len;
 }
+
+// ---------------------------------------------------------------------------------------------
+// fileport / proc_info ABI probe (ForkKit/JIT/KernelExploitABI.swift)
+//
+// The DarkSword/ClearSword socket primitive reads inp_gencnt from proc_pidfileportinfo at a
+// hardcoded 0x110, which is a *userspace header* layout (sizeof(proc_fileinfo) 0x18 +
+// offsetof(socket_info, insi_gencnt) 0xF8), not a kernelcache offset. Measuring it is the only
+// way to know whether that constant holds on a given build, so the fork measures it — in C,
+// because both symbols it needs are private:
+//
+//   * fileport_makeport() has no public declaration (ClearSword/darksword declare it themselves).
+//     Its prototype is stable: int fileport_makeport(int fd, mach_port_t *port).
+//   * __proc_info() is the syscall shim used by the ports; proc_info(2) is SYS_proc_info (336) and
+//     PROC_INFO_CALL_PIDFILEPORTINFO is 0x6, PROC_PIDFILEPORTSOCKETINFO is 3 (bsd/sys/proc_info.h).
+//
+// Nothing here is declared extern: the helpers return ENOSYS when the symbol is absent, so this
+// header stays compilable for the Simulator and for older SDKs. Three syscalls, no spray, no
+// mapping, no write outside the caller's buffer.
+#ifndef ALT_SYS_proc_info
+#define ALT_SYS_proc_info 336
+#endif
+
+#ifndef ALT_PROC_INFO_CALL_PIDFILEPORTINFO
+#define ALT_PROC_INFO_CALL_PIDFILEPORTINFO 0x6
+#endif
+
+#ifndef ALT_PROC_PIDFILEPORTSOCKETINFO
+#define ALT_PROC_PIDFILEPORTSOCKETINFO 3
+#endif
+
+typedef int (*ALTFileportMakeportFunction)(int, mach_port_t *);
+
+static inline int ALTFileportMakeport(int fd, mach_port_t * _Nonnull outPort, int * _Nullable outErrno)
+{
+    ALTFileportMakeportFunction fn = (ALTFileportMakeportFunction)dlsym(RTLD_DEFAULT, "fileport_makeport");
+    if (fn == NULL)
+    {
+        if (outErrno != NULL) { *outErrno = ENOSYS; }
+        return -1;
+    }
+    mach_port_t port = MACH_PORT_NULL;
+    errno = 0;
+    int rc = fn(fd, &port);
+    int savedErrno = errno;
+    if (rc != 0)
+    {
+        if (port != MACH_PORT_NULL) { mach_port_deallocate(mach_task_self(), port); }
+        if (outErrno != NULL) { *outErrno = savedErrno; }
+        return -1;
+    }
+    *outPort = port;
+    return 0;
+}
+
+/// Asks XNU for the socket_fdinfo of a socket fileport, in exactly the shape the ports use.
+/// Returns 0 only when the call succeeded *and* the kernel reported the full buffer size.
+static inline int ALTProcInfoFileportSocketInfo(mach_port_t port,
+                                               void * _Nonnull buffer,
+                                               int bufferSize,
+                                               int * _Nullable outErrno)
+{
+    errno = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    int rc = (int)syscall(ALT_SYS_proc_info,
+                          ALT_PROC_INFO_CALL_PIDFILEPORTINFO,
+                          getpid(),
+                          ALT_PROC_PIDFILEPORTSOCKETINFO,
+                          port,
+                          buffer,
+                          (size_t)bufferSize);
+#pragma clang diagnostic pop
+    if (outErrno != NULL) { *outErrno = errno; }
+    return rc;
+}

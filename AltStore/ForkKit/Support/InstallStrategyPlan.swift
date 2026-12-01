@@ -38,16 +38,44 @@
 //
 //  Ordering rule
 //  -------------
-//  1. `trollstore-helper` — when TrollStore.app/trollstorehelper exists. It signs with
+//  1. `already-installed` — the bundle ID is already installed on this device with exactly
+//     the same signing team. Nothing to do; installing again would only re-copy the same
+//     bundle. (Reported as success so a batch install does not fail on it.)
+//  2. `trollstore-helper` — when TrollStore.app/trollstorehelper exists. It signs with
 //     the CoreTrust bypass, so it accepts *any* .ipa, needs no Apple ID and never expires.
-//  2. `apple-signed` — when the .ipa carries `embedded.mobileprovision` (or when that could
+//  3. `apple-signed` — when the .ipa carries `embedded.mobileprovision` (or when that could
 //     not be determined: trying it costs one installd round-trip and its error code is the
 //     informative one). Installd verifies a real certificate chain, installs the profile
 //     from the bundle and the app runs under the ordinary developer trust.
-//  3. `trollstore-fakesign` — only as the last resort, for an .ipa without a profile and
+//  4. `esign-handoff` / `esign-automation` — "let ESign do the signing". ESign already holds
+//     a certificate and an installer of its own, so handing it the .ipa is the *supported*
+//     way to install without TrollStore and without the fork's own signing identity:
+//       * `esign-handoff` opens ESign with the .ipa (document open / share extension), so
+//         the user signs it once in ESign's UI. Always available when ESign is installed;
+//         it needs no entitlement of ours at all.
+//       * `esign-automation` then finishes the job with ESign's own import URL scheme, which
+//         only works when ESign accepts the file path; it is verified after a handoff, never
+//         assumed, and it is never chosen for the very first ESign attempt (see
+//         `ESignBridge`).
+//  5. `trollstore-fakesign` — only as the last resort, for an .ipa without a profile and
 //     only when TrollStore-style signing is available. On a device without the bypass this
 //     is *known* to fail with 0xe800801c; it stays in the plan so the report can say so
 //     instead of silently giving up.
+//
+//  Two kinds of strategy
+//  ---------------------
+//  `InstallStrategyPlan.attemptable` drops the strategies that cannot change the outcome in
+//  the current environment (ESign paths when ESign is absent, the helper when it is missing).
+//  The *reason* they were dropped stays in `notes`, so a report explains the plan instead of
+//  listing attempts that were never going to run.
+//
+//  Anti-loop rule (round 26)
+//  -------------------------
+//  If AltStore was *itself* installed by ESign, the ESign strategies are not in the plan at
+//  all. AltStore cannot hand an .ipa to the installer that is about to replace it — ESign
+//  lives in the same container tree and its own install ends this process — and the user
+//  asked for the opposite direction anyway (AltStore installing through ESign, not the
+//  other way round).
 //
 
 import Foundation
@@ -66,12 +94,19 @@ public enum ProvisioningProfileKnowledge: String, Equatable, Sendable {
 
 /// One way of getting a bundle into installd.
 public enum InstallStrategy: String, Equatable, Sendable, CaseIterable {
+    /// The same bundle ID is already installed with the same signing team; nothing to do.
+    case alreadyInstalled = "already-installed"
     /// `TrollStore.app/trollstorehelper install <ipa>` — ldid + CoreTrust bypass + System
     /// registration, run by TrollStore's setuid root helper.
     case trollStoreHelper = "trollstore-helper"
     /// The .ipa as AltSign produced it, handed to `LSApplicationWorkspace` with
     /// `AllowInstallLocalProvisioned`.
     case appleSigned = "apple-signed"
+    /// Hand the .ipa to ESign (document open / share sheet), which owns a certificate and
+    /// an installer, so the app is signed and installed by ESign instead of by us.
+    case esignHandoff = "esign-handoff"
+    /// ESign's own import URL scheme, used after a successful handoff (see `ESignBridge`).
+    case esignAutomation = "esign-automation"
     /// ldid ad-hoc signing in-process, then `LSApplicationWorkspace` without the profile
     /// option. Only installd running under a CoreTrust bypass accepts this.
     case fakeSigned = "trollstore-fakesign"
@@ -85,12 +120,29 @@ public enum InstallStrategy: String, Equatable, Sendable, CaseIterable {
     /// True when the install options must carry `AllowInstallLocalProvisioned`.
     public var allowsLocalProvisionedInstall: Bool { self == .appleSigned }
 
+    /// True for the two strategies that go through ESign rather than through installd
+    /// directly. They are the only ones that do not consume AltStore's own signature.
+    public var isESignPath: Bool { self == .esignHandoff || self == .esignAutomation }
+
+    /// True when the strategy needs ESign.app to be installed.
+    public var requiresESign: Bool { self.isESignPath }
+
+    /// True when a successful run means "the app is already on the device", not "the bundle
+    /// was copied in". The caller completes without waiting for a later verification.
+    public var isNoopSuccess: Bool { self == .alreadyInstalled }
+
     public var title: String {
         switch self {
+        case .alreadyInstalled:
+            return "already installed (same bundle ID and signing team)"
         case .trollStoreHelper:
             return "TrollStore helper (ldid + CoreTrust bypass)"
         case .appleSigned:
             return "Apple-signed bundle with its embedded profile"
+        case .esignHandoff:
+            return "open ESign and let it sign & install this .ipa"
+        case .esignAutomation:
+            return "ESign import URL (ESign signs & installs on its own)"
         case .fakeSigned:
             return "in-process ldid fake signature"
         }
@@ -106,12 +158,17 @@ public struct InstallStrategyPlan: Equatable, Sendable {
     /// the decision without reading the code.
     public let notes: [String]
 
-    public init(strategies: [InstallStrategy], notes: [String] = []) {
-        self.strategies = strategies
-        self.notes = notes
-    }
-
     public var isEmpty: Bool { self.strategies.isEmpty }
+
+    /// The strategies that will actually be attempted, in order.
+    ///
+    /// The planner only ever appends a strategy that can run right now; everything it skipped is
+    /// explained in `notes` instead. Keep this as the single list the installer iterates — a
+    /// strategy that cannot run must never cost the user a failed launch or a modal sheet.
+    public var attemptable: [InstallStrategy] { self.strategies }
+
+    /// Same list, named for the journal call sites that say "attempt".
+    public var attemptSummary: String { self.summary }
 
     /// `"trollstore-helper,apple-signed,trollstore-fakesign"`
     public var summary: String {
@@ -119,17 +176,39 @@ public struct InstallStrategyPlan: Equatable, Sendable {
     }
 
     /// Builds the plan. Pure: every input is a fact the caller already observed.
+    ///
+    /// - Parameters:
+    ///   - profile: what the .ipa itself says about provisioning profiles.
+    ///   - helperAvailable: `TrollStore.app/trollstorehelper` was found.
+    ///   - fakeSignAvailable: ldid is resolvable in-process.
+    ///   - eSignInstalled: ESign (`com.nyasami.esign`) is installed on this device.
+    ///   - eSignCanReceiveFiles: a handoff to ESign succeeded before (document open / share),
+    ///     i.e. the ESign path is known to work on this device. `false` on the first attempt.
+    ///   - alreadyInstalledWithSameTeam: the bundle ID is installed and signed by the same team.
+    ///   - selfInstalledByESign: *this* build came from ESign, so ESign is not a target.
     public static func plan(profile: ProvisioningProfileKnowledge,
                             helperAvailable: Bool,
-                            fakeSignAvailable: Bool) -> InstallStrategyPlan {
+                            fakeSignAvailable: Bool,
+                            eSignInstalled: Bool = false,
+                            eSignCanReceiveFiles: Bool = false,
+                            alreadyInstalledWithSameTeam: Bool = false,
+                            selfInstalledByESign: Bool = false) -> InstallStrategyPlan {
         var strategies: [InstallStrategy] = []
         var notes: [String] = ["profile=\(profile.journalValue)",
                                "helper=" + (helperAvailable ? "present" : "missing"),
-                               "fakesign=" + (fakeSignAvailable ? "available" : "unavailable")]
+                               "fakesign=" + (fakeSignAvailable ? "available" : "unavailable"),
+                               "esign=" + (eSignInstalled ? (eSignCanReceiveFiles ? "present, handoff verified" : "present") : "absent")]
+
+        if alreadyInstalledWithSameTeam {
+            strategies.append(.alreadyInstalled)
+            notes.append("already-installed: LaunchServices reports this bundle ID signed by the same team — reinstalling would copy the same bundle again")
+        }
 
         if helperAvailable {
             strategies.append(.trollStoreHelper)
             notes.append("trollstore-helper: trollstorehelper found — CoreTrust bypass, no Apple ID needed")
+        } else {
+            notes.append("trollstore-helper: skipped — TrollStore.app/trollstorehelper was not found, so nothing can produce the signature installd accepts")
         }
 
         switch profile {
@@ -142,6 +221,25 @@ public struct InstallStrategyPlan: Equatable, Sendable {
             }
         case .absent:
             notes.append("apple-signed: skipped — the .ipa contains no embedded.mobileprovision, so installd has no profile to verify")
+        }
+
+        // ESign: the "install without TrollStore and without our own signing identity" path.
+        // It is placed *after* the Apple path on purpose — a bundle installd can verify needs no
+        // third-party installer — and before the fake signature, which cannot work on a stock
+        // device at all.
+        //
+        // Only the strategy that can actually run is appended; the other one — and the reason it
+        // is not there — stays in `notes`, so `strategies` remains "what will be attempted".
+        if selfInstalledByESign {
+            notes.append("esign: skipped — this AltStore build was itself installed by ESign, and handing an .ipa to the installer that owns this container would replace the running app")
+        } else if !eSignInstalled {
+            notes.append("esign: skipped — ESign is not installed, so it cannot sign anything")
+        } else if eSignCanReceiveFiles {
+            strategies.append(.esignAutomation)
+            notes.append("esign-automation: ESign accepted a file handoff before, so its import URL can be used directly")
+        } else {
+            strategies.append(.esignHandoff)
+            notes.append("esign-handoff: ESign is installed — the .ipa is opened in it so the user signs once there; the import URL is only used after a handoff has been verified")
         }
 
         if fakeSignAvailable {

@@ -105,9 +105,14 @@ final class JITController {
               !JITSupport.isDebugged(csFlags: libc) else {
             return nil
         }
+        // Round 26: the numbers in this sentence are AltStore's *own* flags, and the old wording
+        // hard-coded `0x36003005` next to them. Build 101's device log shows what that looked
+        // like: the target's kernel flags were `0x32003005` while the note claimed the tracer had
+        // `0x36003005`, which is right for AltStore (platform binary) but reads as if it described
+        // the *target*. Both values are now interpolated, and the sentence says whose they are.
         return String(
             format: NSLocalizedString(
-                "Kernel CS_DEBUGGED=1 and W^X JIT are active (raw=0x%x), but userland libc csops(getpid()) strips CS_DEBUGGED (libc=0x%x). Apps that read libc csops(getpid()) directly (such as PojavLauncher's 'Checking for JIT' screen) may still report JIT off unless userland csops masking is bypassed for that app or its 'Skip waiting for JIT' toggle is enabled.",
+                "In AltStore itself the kernel reports CS_DEBUGGED=1 (raw=0x%x) while userland libc csops(getpid()) omits it (libc=0x%x) — a systemhook-style csops hook in this process. Targets are unaffected: their kernel flags are read through SYS_csops per PID and are what Layer 3 shows. Apps that call libc csops(getpid()) on themselves (such as PojavLauncher's 'Checking for JIT' screen) may still display JIT off unless userland csops masking is bypassed for that app or its 'Skip waiting for JIT' toggle is enabled.",
                 comment: ""
             ),
             raw,

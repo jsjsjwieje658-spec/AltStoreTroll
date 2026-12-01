@@ -607,6 +607,13 @@
 		F0B45E4ED5D8833C633368E3 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A80C530733E284BB06ECFD /* main.swift */; };
 		F053D7EF47CE71CBC9DCC9BC /* JITVerification.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0228492457CC3408E0801FC /* JITVerification.swift */; };
 		F02AB70DE190CF0F9FE5C44A /* JITRuntimeProbe.c in Sources */ = {isa = PBXBuildFile; fileRef = F05137D04503516EBC3758F7 /* JITRuntimeProbe.c */; };
+		F0EF723ED5F52A9F0E5AC7EB /* ESignBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F056E7FB843F9021322CB89B /* ESignBridge.swift */; };
+		F02EC4C278C0522F37DF3291 /* ESignHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D384E9E66494EA2AFE18DD /* ESignHandoff.swift */; };
+		F0E3D1808B48AECC33818F6E /* SandboxEscapeProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AB2655836B9CA41FB328F8 /* SandboxEscapeProbe.swift */; };
+		F0D6D9EBD35054913E71C5A5 /* KernelExploitEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0EB69DB7D42B022B78647DA /* KernelExploitEnvironment.swift */; };
+		F05DBF64BF519AE96CCF6696 /* KernelSandboxViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D440C044BE51E5B9D2C0E7 /* KernelSandboxViewController.swift */; };
+		F0D990E07FD710E59115A57D /* KernelExploitABI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04FAAC2E6788E3ED98A6BD8 /* KernelExploitABI.swift */; };
+		F025D1AE6C1ECBD4CE63EA2F /* SocketABIProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09224DC8574B358055D9658 /* SocketABIProbe.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1390,6 +1397,13 @@
 		F0A80C530733E284BB06ECFD /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = main.swift; path = "AltStore/main.swift"; sourceTree = SOURCE_ROOT; };
 		F0228492457CC3408E0801FC /* JITVerification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITVerification.swift; path = "AltStore/ForkKit/JIT/JITVerification.swift"; sourceTree = SOURCE_ROOT; };
 		F05137D04503516EBC3758F7 /* JITRuntimeProbe.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = JITRuntimeProbe.c; path = "AltStore/JIT/JITRuntimeProbe.c"; sourceTree = SOURCE_ROOT; };
+		F056E7FB843F9021322CB89B /* ESignBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ESignBridge.swift; path = "AltStore/ForkKit/Install/ESignBridge.swift"; sourceTree = SOURCE_ROOT; };
+		F0D384E9E66494EA2AFE18DD /* ESignHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ESignHandoff.swift; path = "AltStore/Install/ESignHandoff.swift"; sourceTree = SOURCE_ROOT; };
+		F0AB2655836B9CA41FB328F8 /* SandboxEscapeProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SandboxEscapeProbe.swift; path = "AltStore/Install/SandboxEscapeProbe.swift"; sourceTree = SOURCE_ROOT; };
+		F0EB69DB7D42B022B78647DA /* KernelExploitEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitEnvironment.swift; path = "AltStore/ForkKit/JIT/KernelExploitEnvironment.swift"; sourceTree = SOURCE_ROOT; };
+		F0D440C044BE51E5B9D2C0E7 /* KernelSandboxViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelSandboxViewController.swift; path = "AltStore/Diagnostics/KernelSandboxViewController.swift"; sourceTree = SOURCE_ROOT; };
+		F04FAAC2E6788E3ED98A6BD8 /* KernelExploitABI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitABI.swift; path = "AltStore/ForkKit/JIT/KernelExploitABI.swift"; sourceTree = SOURCE_ROOT; };
+		F09224DC8574B358055D9658 /* SocketABIProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SocketABIProbe.swift; path = "AltStore/Install/SocketABIProbe.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1523,6 +1537,13 @@
 				F0A5D620194FED46C6DD7BA7 /* IPAZipIndex.swift */,
 				F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */,
 				F09CC6FC8673360E75B8F869 /* InstallStrategyPlan.swift */,
+				F056E7FB843F9021322CB89B /* ESignBridge.swift */,
+				F0D384E9E66494EA2AFE18DD /* ESignHandoff.swift */,
+				F0AB2655836B9CA41FB328F8 /* SandboxEscapeProbe.swift */,
+				F0EB69DB7D42B022B78647DA /* KernelExploitEnvironment.swift */,
+				F04FAAC2E6788E3ED98A6BD8 /* KernelExploitABI.swift */,
+				F09224DC8574B358055D9658 /* SocketABIProbe.swift */,
+				F0D440C044BE51E5B9D2C0E7 /* KernelSandboxViewController.swift */,
 				F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
 				F0916573AED0A5A95CBE5880 /* AnisetteV3Client.swift */,
@@ -1588,6 +1609,8 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 
 
@@ -3723,6 +3746,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0D990E07FD710E59115A57D /* KernelExploitABI.swift in Sources */,
+				F025D1AE6C1ECBD4CE63EA2F /* SocketABIProbe.swift in Sources */,
+				F0EF723ED5F52A9F0E5AC7EB /* ESignBridge.swift in Sources */,
+				F02EC4C278C0522F37DF3291 /* ESignHandoff.swift in Sources */,
+				F0E3D1808B48AECC33818F6E /* SandboxEscapeProbe.swift in Sources */,
+				F0D6D9EBD35054913E71C5A5 /* KernelExploitEnvironment.swift in Sources */,
+				F05DBF64BF519AE96CCF6696 /* KernelSandboxViewController.swift in Sources */,
 				F053D7EF47CE71CBC9DCC9BC /* JITVerification.swift in Sources */,
 				F02AB70DE190CF0F9FE5C44A /* JITRuntimeProbe.c in Sources */,
 				F0B45E4ED5D8833C633368E3 /* main.swift in Sources */,
@@ -4646,7 +4676,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 101;
+				CURRENT_PROJECT_VERSION = 103;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -4666,7 +4696,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 11.0;
-				MARKETING_VERSION = 2.3.12;
+				MARKETING_VERSION = 2.3.13;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -4716,7 +4746,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 101;
+				CURRENT_PROJECT_VERSION = 103;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -4730,7 +4760,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 11.0;
-				MARKETING_VERSION = 2.3.12;
+				MARKETING_VERSION = 2.3.13;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				OTHER_CPLUSPLUSFLAGS = (

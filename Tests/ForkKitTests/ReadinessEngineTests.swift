@@ -22,6 +22,11 @@ final class ReadinessEngineTests: XCTestCase {
             embeddedServerActiveConnections: 0,
             installSPIProbePassed: true,
             profilesDirectoryWritable: true,
+            // Round 26: the two new rows have inputs too. A measured "sandboxed" process is a
+            // *ready* state as long as something can sign; there is no ESign here, so no row.
+            sandboxEscaped: false,
+            sandboxEffectiveUID: 501,
+            kernelSupport: .patched,
             anisetteLastResult: .succeeded,
             deviceUDID: "00008110-0000000000000001",
             deviceUDIDMatchesHardware: true,

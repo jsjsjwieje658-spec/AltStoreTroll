@@ -100,8 +100,14 @@ final class InstallStrategyPlanTests: XCTestCase {
         XCTAssertFalse(InstallStrategy.trollStoreHelper.allowsLocalProvisionedInstall)
         XCTAssertFalse(InstallStrategy.trollStoreHelper.needsFakesign)
 
+        // Round 26 added the ESign pair and the "nothing to do" case. Order matters: it is the
+        // order the ladder is documented in (InstallStrategyPlan.swift).
         XCTAssertEqual(InstallStrategy.allCases.map(\.journalMode),
-                       ["trollstore-helper", "apple-signed", "trollstore-fakesign"])
+                       ["already-installed", "trollstore-helper", "apple-signed",
+                        "esign-handoff", "esign-automation", "trollstore-fakesign"])
+        XCTAssertFalse(InstallStrategy.alreadyInstalled.needsFakesign)
+        XCTAssertTrue(InstallStrategy.alreadyInstalled.isNoopSuccess)
+        XCTAssertFalse(InstallStrategy.alreadyInstalled.allowsLocalProvisionedInstall)
     }
 
     /// The signals the installer feeds into the plan are exactly the ones it journals.

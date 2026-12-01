@@ -43,6 +43,10 @@ public enum ReadinessCategory: String, Codable, CaseIterable, Sendable {
     case account
     case storage
     case runtime
+    /// Round 26: what the kernel side can and cannot do on this device (CVE-2025-43520), and
+    /// whether the sandbox was actually measured as escaped. Sits after `.runtime` because it
+    /// qualifies everything above it.
+    case kernel
 
     public var localizedTitle: String {
         switch self {
@@ -54,6 +58,7 @@ public enum ReadinessCategory: String, Codable, CaseIterable, Sendable {
         case .account: return "Account"
         case .storage: return "Storage"
         case .runtime: return "Runtime"
+        case .kernel: return "Kernel & Sandbox"
         }
     }
 
@@ -68,6 +73,7 @@ public enum ReadinessCategory: String, Codable, CaseIterable, Sendable {
         case .account: return 5
         case .storage: return 6
         case .runtime: return 7
+        case .kernel: return 8
         }
     }
 }

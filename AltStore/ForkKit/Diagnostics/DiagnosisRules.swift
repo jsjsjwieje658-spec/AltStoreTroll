@@ -674,6 +674,50 @@ public enum DiagnosisRules {
         ))
     }
 
+    // MARK: Install via ESign
+
+    /// Failures of the ESign handoff (`io.altstore.embedded.ESignHandoff`, see
+    /// `AltStore/Install/ESignHandoff.swift`). The domain is ours, so the report can explain
+    /// the *mechanism* — ESign installs in its own process and AltStore never sees the result —
+    /// instead of leaving a bare "the sheet closed".
+    private static func resolveESignHandoffError(_ input: FailureInput) -> DiagnosisResolution? {
+        guard input.domain == "io.altstore.embedded.ESignHandoff" else { return nil }
+
+        let text = input.searchableText
+        let isDismissed = text.localizedCaseInsensitiveContains("dismiss")
+            || text.localizedCaseInsensitiveContains("cancelled")
+            || text.localizedCaseInsensitiveContains("canceled")
+
+        if isDismissed {
+            return DiagnosisResolution(ruleID: "install.esign.dismissed", rootCause: cause(
+                id: "install.esign.dismissed",
+                title: "The ESign sheet was closed before ESign took the file",
+                explanation: "AltStore put the .ipa in front of ESign with the standard \"Open in…\" sheet; iOS only reports a handoff when the receiving app finishes importing, so closing the sheet is indistinguishable from a refusal. Nothing was installed, and the install ladder moved on to its next strategy.",
+                remediation: [
+                    "Retry the install and complete the flow inside ESign (its own \"sign → install\" steps).",
+                    "If ESign is present but never appears in the sheet, open ESign once so iOS registers its document types, then retry.",
+                    "If you do not want to sign anything by hand, install ESign's certificate once (ESign → Files → Import certificate) so a retry is a single tap."
+                ],
+                severity: .info,
+                stage: .installation,
+                isTransient: true
+            ))
+        }
+
+        return DiagnosisResolution(ruleID: "install.esign.unavailable", rootCause: cause(
+            id: "install.esign.unavailable",
+            title: "The .ipa could not be handed to ESign",
+            explanation: "Either ESign is not installed (so `esign-handoff` cannot run at all), iOS refused to build a document interaction controller for this file, or there was no foreground view controller to present the sheet from. `install.plan` in the evidence shows which strategies were in the ladder and which were dropped as unavailable; `esign=…` records whether ESign was found and whether a previous handoff had been verified.",
+            remediation: [
+                "Install ESign (esign.yyyue.xyz) and open it once, then retry — AltStore uses it only as a signing/installing service, it never touches its certificate.",
+                "Bring AltStore to the foreground when the install starts: the \"Open in…\" sheet needs a visible view.",
+                "If ESign is installed but the handoff never succeeds, use ESign directly once with the same .ipa; after that AltStore's ESign row turns green and later installs can use the import URL."
+            ],
+            severity: .error,
+            stage: .installation
+        ))
+    }
+
     // MARK: Install via TrollStore's helper
 
     /// Failures of `TrollStore.app/trollstorehelper install <ipa>` (see
@@ -735,6 +779,7 @@ public enum DiagnosisRules {
 
         if let resolution = resolveTrollStoreHelperError(input) { return resolution }
         if let resolution = resolveInstallStrategyError(input) { return resolution }
+        if let resolution = resolveESignHandoffError(input) { return resolution }
 
         // installd verified the profile and the signature but found an entitlement the
         // profile does not permit (0xE8008016, LibMISErrorNumber -402620394):

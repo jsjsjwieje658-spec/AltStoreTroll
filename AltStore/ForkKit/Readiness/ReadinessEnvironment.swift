@@ -62,6 +62,23 @@ public struct ReadinessEnvironment: Sendable {
     /// True when the bundled ldid entry point is usable, i.e. the app can fake-sign a
     /// bundle and install it without any provisioning profile (TrollStore path).
     public var fakesignAvailable: Bool
+
+    // MARK: Round 26 — ESign, sandbox, kernel
+
+    /// Bundle identifier ESign was found under in LaunchServices (`nil` when absent).
+    public var eSignBundleIdentifier: String?
+    /// True once a handoff reached ESign on this device (persisted, see `ESignHandoff`).
+    public var eSignHandoffVerified: Bool
+    /// True when *this* build was installed by ESign, which removes ESign from the install ladder.
+    public var selfInstalledByESign: Bool
+    /// Result of the last sandbox probe on this device; `nil` when it has not run.
+    public var sandboxEscaped: Bool?
+    /// Effective uid reported by the same probe.
+    public var sandboxEffectiveUID: UInt32?
+    /// Gate for CVE-2025-43520 on this device; `nil` means "not collected".
+    public var kernelSupport: KernelExploitSupport?
+    /// Measured `proc_pidfileportinfo` layout (see ForkKit/JIT/KernelExploitABI.swift).
+    public var kernelFileportABI: KernelExploitABI.Verification?
     /// Why the write probe failed, straight from Foundation (nil when writable).
     public var profilesDirectoryProbeError: String?
 
@@ -107,6 +124,13 @@ public struct ReadinessEnvironment: Sendable {
                 profilesDirectoryPath: String = "/var/MobileDevice/ProvisioningProfiles",
                 profilesDirectoryWritable: Bool = false,
                 fakesignAvailable: Bool = false,
+                eSignBundleIdentifier: String? = nil,
+                eSignHandoffVerified: Bool = false,
+                selfInstalledByESign: Bool = false,
+                sandboxEscaped: Bool? = nil,
+                sandboxEffectiveUID: UInt32? = nil,
+                kernelSupport: KernelExploitSupport? = nil,
+                kernelFileportABI: KernelExploitABI.Verification? = nil,
                 profilesDirectoryProbeError: String? = nil,
                 anisetteLastResult: AnisetteProbeResult = .unknown,
                 anisetteLastError: String? = nil,
@@ -135,6 +159,13 @@ public struct ReadinessEnvironment: Sendable {
         self.profilesDirectoryPath = profilesDirectoryPath
         self.profilesDirectoryWritable = profilesDirectoryWritable
         self.fakesignAvailable = fakesignAvailable
+        self.eSignBundleIdentifier = eSignBundleIdentifier
+        self.eSignHandoffVerified = eSignHandoffVerified
+        self.selfInstalledByESign = selfInstalledByESign
+        self.sandboxEscaped = sandboxEscaped
+        self.sandboxEffectiveUID = sandboxEffectiveUID
+        self.kernelSupport = kernelSupport
+        self.kernelFileportABI = kernelFileportABI
         self.profilesDirectoryProbeError = profilesDirectoryProbeError
         self.anisetteLastResult = anisetteLastResult
         self.anisetteLastError = anisetteLastError

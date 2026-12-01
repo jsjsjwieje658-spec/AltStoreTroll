@@ -47,6 +47,8 @@ extension SettingsViewController
         case certificates
         case exportCertificate
         case enableJIT
+        /// Round 26: the kernel/sandbox gate + measured sandbox state + ESign status.
+        case kernelSandbox
     }
 
     
@@ -1270,6 +1272,10 @@ extension SettingsViewController
 
         case .enableJIT:
             let viewController = JITViewController()
+            self.navigationController?.pushViewController(viewController, animated: true)
+
+        case .kernelSandbox:
+            let viewController = KernelSandboxViewController(style: .insetGrouped)
             self.navigationController?.pushViewController(viewController, animated: true)
         }
     }

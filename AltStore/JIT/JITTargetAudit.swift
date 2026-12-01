@@ -219,6 +219,39 @@ enum JITTargetAudit {
                       hasProvisioningProfile: hasProvision)
     }
 
+    /// Signing team of the app bundle at `bundleURL`, read from its Mach-O entitlements.
+    ///
+    /// Two sources, in order of authority:
+    ///   * `com.apple.developer.team-identifier` — written by every developer/App-Store signature;
+    ///   * `application-identifier` of the form `<TEAMID>.<bundle id>` — the only one present on
+    ///     older installers and on ad-hoc signatures produced by ldid with a full plist.
+    ///
+    /// Returns `nil` rather than guessing when neither is present (an ad-hoc, entitlement-less
+    /// binary has no team at all), because the caller uses this to decide whether two bundles
+    /// are the *same* install — and "unknown" must never match.
+    static func teamIdentifier(forBundleURL bundleURL: URL) -> String? {
+        guard let executableName = JITSupport.executableName(inBundleAt: bundleURL) else { return nil }
+        let executableURL = bundleURL.appendingPathComponent(executableName)
+
+        guard let data = try? MachOEntitlements.entitlements(inExecutableAt: executableURL),
+              !data.isEmpty,
+              let parsed = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+
+        if let team = parsed["com.apple.developer.team-identifier"] as? String, !team.isEmpty {
+            return team
+        }
+
+        if let identifier = parsed["application-identifier"] as? String,
+           let prefix = identifier.split(separator: ".").first,
+           prefix.count == 10 {
+            return String(prefix)
+        }
+
+        return nil
+    }
+
     static func hasStoreMetadata(bundleURL: URL) -> Bool {
         let fm = FileManager.default
         if fm.fileExists(atPath: bundleURL.appendingPathComponent("SC_Info").path) {
