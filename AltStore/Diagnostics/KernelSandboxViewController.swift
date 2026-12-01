@@ -35,6 +35,9 @@ final class KernelSandboxViewController: UITableViewController {
         case value(title: String, detail: String, badge: String?)
         case paragraph(String)
         case probe(title: String, detail: String)
+        /// A row that exists to be tapped. Its own case, so the tap handler never has to compare
+        /// localised strings to know what it is looking at.
+        case copyReport
     }
 
     private var sections: [Section] = []
@@ -56,6 +59,7 @@ final class KernelSandboxViewController: UITableViewController {
         super.viewDidLoad()
 
         self.tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Cell")
+        self.title = NSLocalizedString("Kernel & Sandbox", comment: "")
 
         self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: NSLocalizedString("Probe", comment: ""),
                                                                  style: .plain,
@@ -198,9 +202,7 @@ final class KernelSandboxViewController: UITableViewController {
             sections.append(Section(
                 title: nil,
                 footer: nil,
-                rows: [.value(title: NSLocalizedString("Copy report", comment: ""),
-                              detail: NSLocalizedString("Puts the gate report and every probe line on the clipboard.", comment: ""),
-                              badge: nil)]))
+                rows: [.copyReport]))
         }
 
         self.sections = sections
@@ -247,7 +249,11 @@ final class KernelSandboxViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let row = self.sections[indexPath.section].rows[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "Cell", for: indexPath)
+        // Built directly rather than dequeued: this screen has no storyboard and does not register
+        // a reuse identifier, so `dequeueReusableCell(withIdentifier:)` would trap at runtime with
+        // "unable to dequeue a cell". `UITableViewCell(style:reuseIdentifier:)` is the same cell
+        // UIKit would hand back.
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         var content = cell.defaultContentConfiguration()
 
         switch row {
@@ -262,6 +268,10 @@ final class KernelSandboxViewController: UITableViewController {
         case .paragraph(let text):
             content.text = nil
             content.secondaryText = text
+
+        case .copyReport:
+            content.text = NSLocalizedString("Copy report", comment: "")
+            content.secondaryText = NSLocalizedString("Puts the gate report and every probe line on the clipboard.", comment: "")
         }
 
         content.secondaryTextProperties.numberOfLines = 0
@@ -276,7 +286,10 @@ final class KernelSandboxViewController: UITableViewController {
 
         guard let environment = self.environment else { return }
         let row = self.sections[indexPath.section].rows[indexPath.row]
-        if case .value(let title, _, _) = row, title == NSLocalizedString("Copy report", comment: "") {
+        // The copy row is identified by its row kind, not by comparing localised strings: a
+        // string comparison breaks the moment the title is localised, and `.value` alone does not
+        // distinguish it from every other row on the screen.
+        if case .copyReport = row {
             UIPasteboard.general.string = environment.reportText
                 + "\n\n--- probes ---\n"
                 + (self.probeResult?.lines.joined(separator: "\n") ?? "not run")

@@ -1179,6 +1179,13 @@ extension SettingsViewController
         case .enableJIT:
             label?.attributedText = Self.forkTitle(symbol: "bolt.horizontal.fill",
                                                    title: NSLocalizedString("Enable JIT", comment: ""))
+
+        case .kernelSandbox:
+            // Same construction as every other fork row: an attributed title, so this row cannot
+            // change how the storyboard cell is unarchived (see the comment at the top of this
+            // method). The dump glyph matches the report-and-diagnostics nature of the screen.
+            label?.attributedText = Self.forkTitle(symbol: "doc.text.magnifyingglass",
+                                                   title: NSLocalizedString("Kernel & Sandbox", comment: ""))
         }
 
         Self.ensureChevron(on: cell)
@@ -1275,7 +1282,11 @@ extension SettingsViewController
             self.navigationController?.pushViewController(viewController, animated: true)
 
         case .kernelSandbox:
-            let viewController = KernelSandboxViewController(style: .insetGrouped)
+            // KernelSandboxViewController exposes `init()` (the default initialiser is
+            // unavailable and the coder path fatalErrors), and that init applies
+            // `super.init(style: .insetGrouped)` itself. `UITableViewController()` takes no
+            // arguments, so passing a style here is a compile error.
+            let viewController = KernelSandboxViewController()
             self.navigationController?.pushViewController(viewController, animated: true)
         }
     }

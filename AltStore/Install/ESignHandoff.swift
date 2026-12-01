@@ -99,6 +99,9 @@ final class ESignHandoff: NSObject {
 
     private func proxy(matching predicate: (LSApplicationProxy) -> Bool) -> LSApplicationProxy? {
         guard let workspaceClass = LocalAppInstaller.launchServicesWorkspaceClass() else { return nil }
+        // `defaultWorkspace` is an Objective-C class property, so Swift imports it as
+        // `LSApplicationWorkspace.default` — a property, not a call. Calling it with `()` is
+        // "argument passed to call that takes no arguments" at compile time.
         guard let proxies = workspaceClass.default.allInstalledApplications() as? [LSApplicationProxy] else { return nil }
         return proxies.first(where: predicate)
     }
@@ -121,7 +124,9 @@ final class ESignHandoff: NSObject {
             options: []
         )) ?? []
 
-        let eSignIsOurSibling = siblings.contains { url in
+        // NB: the guard's exit is `return false` (the closure's value), not `return` — a
+        // non-void closure cannot exit through a bare return.
+        let eSignIsOurSibling = siblings.contains { url -> Bool in
             guard url.pathExtension.caseInsensitiveCompare("app") == .orderedSame else { return false }
             let identifier = Bundle(url: url)?.bundleIdentifier
                 ?? url.appendingPathComponent("Info.plist").path // fall through to the name check
