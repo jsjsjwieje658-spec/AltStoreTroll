@@ -24,6 +24,21 @@ jobs:
       - name: swift test
         run: swift test --parallel
 
+      # The app-side diagnostics bridge is a member of the Xcode app target only, so
+      # `swift test` never compiles it. Round 32 shipped a call to a method that did not
+      # exist; the Linux job was green and the macOS job failed 11 minutes later on one
+      # line. This type-checks the bridge against the real ForkKit sources (same module
+      # arrangement as the app) so that class of error fails here, in seconds.
+      # No `|| true`: a type error must fail the job.
+      - name: App bridge type-check
+        run: |
+          # The swift image does not guarantee python3; install it if absent. The
+          # type-check itself is the last command, so its exit status is the step's.
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+          fi
+          python3 scripts/app-bridge-typecheck.py
+
   # ---------------------------------------------------------------- iOS compile
   # Compiles the real AltStore app target (UIKit, storyboards, SPM deps,
   # submodules) exactly as Xcode would. Signing is disabled: this job proves the
