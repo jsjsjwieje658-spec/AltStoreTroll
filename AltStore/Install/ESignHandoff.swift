@@ -183,11 +183,11 @@ final class ESignHandoff: NSObject {
                                              "esign-handoff: opening " + ipaURL.lastPathComponent
                                              + " in " + bundleIdentifier)
 
-        guard let controller = UIDocumentInteractionController(url: ipaURL) else {
-            completion(.failure(HandoffError.controllerUnavailable))
-            return
-        }
-
+        // `UIDocumentInteractionController(url:)` is a non-failable initializer (it only returns
+        // nil when the URL is not a file URL, which cannot happen here because the caller has
+        // already staged the file), so there is nothing to unwrap. Unavailability is detected
+        // below through `presentOpenInMenu` returning false — that is the real signal.
+        let controller = UIDocumentInteractionController(url: ipaURL)
         controller.delegate = self
         controller.uti = ESignBridge.contentType
         controller.name = ipaURL.lastPathComponent
