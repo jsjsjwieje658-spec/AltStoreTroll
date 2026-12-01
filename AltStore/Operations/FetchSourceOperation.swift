@@ -438,6 +438,16 @@ private extension FetchSourceOperation
                 
                 completion(.success(()))
             }
+            catch iCloudAPI.CloudKitError.unavailable
+            {
+                // Not an error: this build or this device has no usable iCloud account, which is
+                // the normal state for a sideloaded/TrollStore install. The source itself is
+                // valid; only the optional Fediverse metadata cannot be fetched. Reporting it as
+                // a failure used to make an otherwise successful refresh look broken, and the
+                // failure path is what surfaced the CloudKit abort in the 2026-12-01 report.
+                Logger.main.info("Skipped Fediverse metadata for source \(sourceID, privacy: .public): iCloud is unavailable to this build.")
+                completion(.success(()))
+            }
             catch
             {
                 Logger.main.info("Failed to update Fediverse metadata for source \(sourceID, privacy: .public) in \(CFAbsoluteTimeGetCurrent() - startTime) seconds. \(error.localizedDescription, privacy: .public)")

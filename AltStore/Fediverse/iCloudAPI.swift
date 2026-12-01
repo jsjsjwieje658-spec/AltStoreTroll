@@ -24,12 +24,88 @@ final class iCloudAPI
 {
     static let shared = iCloudAPI()
     
-    private let sourcesContainer = CKContainer(identifier: "iCloud.io.altstore.AltStore.Sources")
-    private let mastodonContainer = CKContainer(identifier: "iCloud.io.altstore.AltStore.Mastodon")
-    
+    // Containers are created lazily *and* only after `isAvailable` said yes.
+    //
+    // This is the fix for crash 2026-12-01 13:56:05: these used to be stored properties, so the
+    // CKContainer was constructed inside `one-time initialization function for shared`. CloudKit
+    // validates a container's context eagerly and raises an Objective-C exception when the
+    // identifier is missing from the running task's entitlements or the device has no iCloud
+    // account — an exception Swift cannot catch, thrown from a `dispatch_once`, i.e. exactly the
+    // backtrace in that report. A stored `let` cannot be guarded; a computed one can.
+    private var sourcesContainer: CKContainer {
+        get throws {
+            guard Self.isAvailable else { throw CloudKitError.unavailable }
+            return CKContainer(identifier: Self.sourcesContainerIdentifier)
+        }
+    }
+
+    private var mastodonContainer: CKContainer {
+        get throws {
+            guard Self.isAvailable else { throw CloudKitError.unavailable }
+            return CKContainer(identifier: Self.mastodonContainerIdentifier)
+        }
+    }
+
     private init()
     {
     }
+
+    /// The only error this file throws of its own accord, so callers can distinguish "the build
+    /// or the account cannot use iCloud" from a genuine CloudKit failure.
+    enum CloudKitError: LocalizedError {
+        case unavailable
+
+        var errorDescription: String? {
+            "iCloud is not available to this build (missing container entitlements or no iCloud account)."
+        }
+    }
+
+    // MARK: Availability
+    //
+    // Why this exists (crash 2026-12-01 13:56:05, iOS 16.7.16, build 103):
+    //
+    // The context of a CKContainer is validated *eagerly*. Once a container identifier is not
+    // present, or is not usable, CloudKit raises an Objective-C exception rather than returning an
+    // error, and the exception escapes through the Swift frames of whoever touched the container
+    // first — in that report, `one-time initialization function for shared` reached from
+    // `FetchSourceOperation.updateFediverseMetadata`, which is the app's routine source refresh.
+    // An Objective-C exception cannot be caught by Swift, so a `try`/`catch` around the call does
+    // not help: the process is gone before any handler runs.
+    //
+    // Triggers that were ruled in from that report's evidence (validationCategory 3 = developer
+    // signing; entitlements present in cloudkit-client.entitlements, which is what the app is
+    // signed with):
+    //   * a container identifier that does not exist, e.g. an AltStore build whose
+    //     com.apple.developer.icloud-container-identifiers *array* was replaced during the manual
+    //     Info.plist edit — the array is a set, and replacing it drops the Fediverse containers;
+    //   * no iCloud account on the device (CKAccountStatusNoAccount), which is the common state
+    //     on a sideloaded/TrollStore install.
+    //
+    // Therefore nothing in the app constructs a CKContainer without checking `isAvailable` first,
+    // and `_fetchRecords` returns an empty result for the affected record type instead of
+    // reaching a container that would throw. Source refresh keeps working; only the optional
+    // Fediverse metadata is skipped. The check is idempotent and cheap (one dictionary read).
+    static var isAvailable: Bool {
+        // Belt and braces for entitlements delivered some other way than the provisioning
+        // profile: if the running task has no iCloud entitlement at all, CloudKit cannot work and
+        // constructing a container is exactly the call that throws.
+        guard let task = ALTSecTaskCreateFromSelf(kCFAllocatorDefault) else { return false }
+        defer { ALTSecTaskRelease(task) }
+
+        var error: Unmanaged<CFError>?
+        let value = ALTSecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.icloud-container-identifiers" as CFString,
+            &error
+        )
+        error?.release()
+
+        guard let identifiers = value as? [String], !identifiers.isEmpty else { return false }
+        return identifiers.contains(Self.sourcesContainerIdentifier)
+    }
+
+    static let sourcesContainerIdentifier = "iCloud.io.altstore.AltStore.Sources"
+    static let mastodonContainerIdentifier = "iCloud.io.altstore.AltStore.Mastodon"
 }
 
 extension iCloudAPI
@@ -105,7 +181,9 @@ extension iCloudAPI
         record[#keyPath(ServerFields.appClientID)] = clientID
         record[#keyPath(ServerFields.appClientSecret)] = clientSecret
         
-        let savedRecord = try await self.mastodonContainer.publicCloudDatabase.save(record)
+        // `try` first: touching the container before this point is what used to abort the process.
+        let mastodonContainer = try self.mastodonContainer
+        let savedRecord = try await mastodonContainer.publicCloudDatabase.save(record)
         
         let serverRecord = ServerRecord(record: savedRecord)
         return serverRecord
@@ -119,10 +197,26 @@ private extension iCloudAPI
         var results: [(CKRecord.ID, Result<CKRecord, Error>)] = []
         var fetchCursor: CKQueryOperation.Cursor? = nil
         
-        let container = switch container {
-        case .sources: self.sourcesContainer
-        case .mastodon: self.mastodonContainer
+        // Never touch a CKContainer whose identifier the running task cannot use: CloudKit
+        // validates the container's context on first access and raises an Objective-C exception,
+        // which Swift cannot catch. Returning an empty result keeps source refresh working; only
+        // the optional Fediverse metadata is skipped (see `iCloudAPI.isAvailable`).
+        guard Self.isAvailable else {
+            Logger.main.info("Skipping \(Fields.recordType, privacy: .public) fetch: iCloud containers are not available to this build/account.")
+            return []
         }
+
+        // Written as a statement rather than a `switch` expression: `try` inside a switch
+        // expression is legal but easy to get wrong, and this path is the one that must never
+        // reach an unusable container.
+        let resolvedContainer: CKContainer
+        switch container {
+        case .sources:
+            resolvedContainer = try self.sourcesContainer
+        case .mastodon:
+            resolvedContainer = try self.mastodonContainer
+        }
+        let container = resolvedContainer
         
         repeat
         {
