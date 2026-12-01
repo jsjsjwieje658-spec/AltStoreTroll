@@ -141,7 +141,7 @@ enum AppReadinessEnvironment {
                                         sandboxAttested: sandboxProbe?.isEscaped ?? false,
                                         selfCSDebugged: sandboxProbe?.selfCSDebugged ?? false,
                                         userlandCSOpsMasked: sandboxProbe?.userlandCSOpsMasked ?? false,
-                                        pageSize: getpagesize(),
+                                        pageSize: Int(getpagesize()),
                                         signatureClass: signatureClass,
                                         offsetSource: KernelExploitEnvironment.offsetSource(
                                             major: version.majorVersion,
