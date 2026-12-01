@@ -55,6 +55,10 @@ jobs:
           python3 scripts/gen-corecrypto-tbd.py --check
           python3 scripts/audit-appgroup-unwraps.py
           python3 scripts/audit-ldid-usage.py
+          # Settings is a static table view: a row enum with more cases than the storyboard
+          # has <tableViewCell> entries makes UIKit throw NSRangeException from
+          # heightForRowAt and abort (crash 2026-12-01-142433).
+          python3 scripts/settings-static-table-audit.py
           bash scripts/verify-fork-targets.sh
 
       - name: Resolve Swift packages

@@ -305,7 +305,7 @@ enum ForkBuildStamp {
     ///      12377.1.9), and `KernelExploitABI` + `SocketABIProbe` check it on-device in three
     ///      syscalls. `KernelExploitPreconditions` names every precondition and keeps the one that
     ///      cannot be measured (winning the race) separate from the ones that can.
-    static let identifier = "2026-11-30-abi-contract-and-preconditions"
+    static let identifier = "2026-12-01-static-table-and-cloudkit-fixes"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {
