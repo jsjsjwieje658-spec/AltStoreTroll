@@ -210,6 +210,7 @@ tự động + verify + lưu**, nên khi có đường ghi RO thì phần còn l
 | `3669455` | 46844675190 | ForkKit SUCCESS, **ios-build FAIL**, ipa skipped |
 | `956e1cc` | **46846503803** | **3/3 SUCCESS** |
 | `084928a` (docs) | 46850646105 | lần 1: device **cancelled**; sau re-run: **3/3 SUCCESS** |
+| `16c08b2` (docs) | **46857598678** | **3/3 SUCCESS** |
 
 Lỗi: `KernelExploitController.swift:485: invalid redeclaration of 'snapshot'` — tôi viết
 `var snapshot = snapshot` trong cùng scope, Swift không cho.
@@ -234,8 +235,9 @@ Trong lúc làm phát hiện và sửa 2 lỗi của chính stub:
 
 ### E.1 Kết quả CI thật
 
-**HEAD `084928a`, run 46850646105 (sau re-run): 3/3 SUCCESS.**
-Trước đó `956e1cc`, run 46846503803: cũng 3/3 SUCCESS.
+**Run mới nhất đã kiểm: `16c08b2` / 46857598678 — 3/3 SUCCESS.**
+Code của đợt 36 nằm ở `956e1cc` (run 46846503803, cũng 3/3 SUCCESS); các commit sau chỉ đổi
+tài liệu, không đổi binary.
 
 | Job | Kết quả |
 |---|---|
@@ -243,7 +245,8 @@ Trước đó `956e1cc`, run 46846503803: cũng 3/3 SUCCESS.
 | iOS build (AltStore target) | **success** |
 | TrollStore .ipa (device, unsigned) | **success** |
 
-Đã tải log job device và kiểm tra trực tiếp, không suy từ màu xanh:
+Đã tải log job device của **cả ba** run xanh và kiểm tra trực tiếp, không suy từ màu xanh
+(kết quả giống nhau ở cả ba):
 
 - **0 dòng `error:`** trong toàn bộ log device.
 - **10 file C** của engine biên dịch cho arm64 thật: `ke_glue.c`, `kmem.c`, `krw.c`,
