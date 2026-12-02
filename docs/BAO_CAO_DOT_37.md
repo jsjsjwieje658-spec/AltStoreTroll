@@ -284,8 +284,14 @@ Còn vì sao XNU vẫn ghi được qua `phystokv(pa)`: physical aperture là **
 truyền cứng `hasPhysicalWrite: false` (`KernelExploitController.swift:672`).
 
 **Kết luận:** `KE_ERR_READONLY` là **đúng đắn**, không phải bug. Muốn thoát sandbox trên
-16.7.16/A11 cần **giữ một primitive ghi vật lý sống sót qua `pe()`** rồi ghi qua
-`phystokv`. Đó là việc thật, chưa làm, và tôi không tuyên bố đã làm.
+16.7.16/A11 cần ghi qua `phystokv`. Đó là việc thật, chưa làm, và tôi không tuyên bố đã làm.
+
+> **ĐÃ SỬA Ở ĐỢT 38 — xem `BAO_CAO_DOT_38.md`.** Câu gốc ở đây viết rằng cần *"giữ một
+> primitive ghi vật lý sống sót qua `pe()`"*. **Nửa đó SAI.** Aperture alias là một địa chỉ
+> ảo *khác* của cùng trang và vẫn ghi được, nên primitive socket hiện có (ghi tới VA bất kỳ)
+> đã đủ — không cần primitive vật lý sống qua `pe()`. Cái thiếu là **một phép dịch địa chỉ**,
+> không phải một khả năng ghi mới. Phần "PTE bị hạ quyền thật, `KE_ERR_READONLY` đúng" vẫn
+> đúng nguyên.
 
 ---
 
@@ -325,11 +331,14 @@ chế) → `2 CHECK(S) FAILED` đúng tên. Khôi phục → ALL PASSED.
 
 ## F. Còn nợ
 
-1. **Thoát sandbox thật**: cần primitive ghi vật lý sống qua `pe()` + ghi qua `phystokv`.
-   Chưa làm. Đây là việc lớn, không phải vá vài dòng.
+1. **Thoát sandbox thật**: cần ghi qua `phystokv`. Chưa làm. Đây là việc lớn, không phải vá
+   vài dòng. *(Đợt 38 sửa: KHÔNG cần primitive vật lý sống qua `pe()` — xem
+   `BAO_CAO_DOT_38.md`; đã có toán dịch địa chỉ + 96 test, đường ghi vẫn đóng.)*
 2. **Push + CI**: chờ PAT.
 3. ~~`self_proc` làm ground truth~~ — **ĐÃ LÀM** (`06862e4`, mục B.4). Còn `selfTask` và
-   `selfPmap` chưa dùng tới; chúng chỉ cần khi làm việc với pmap/page table.
+   `selfPmap` chưa dùng tới; chúng chỉ cần khi làm việc với pmap/page table. *(Đợt 38 chỉ ra
+   chính xác chúng cần cho việc gì: `selfPmap` cho bias aperture, `selfTask` cho đường tới
+   `kernel_pmap`.)*
 4. **Nhánh XNU đúng**: máy bạn là `8796.142.1.703.8`, Apple chỉ công bố `8796.141.3`. Các
    prior vẫn từ nhánh khác. Không thể đối chiếu struct đúng nhánh bằng source; phải đo
    trên máy.

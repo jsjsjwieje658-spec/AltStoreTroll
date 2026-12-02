@@ -58,6 +58,16 @@ jobs:
           "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
             Tests/KernelExploitC/test_ke_kaddr.c -o /tmp/test_ke_kaddr
           /tmp/test_ke_kaddr
+          # Round 37. The read-only-zone wall is enforced in hardware (the PTE is rewritten
+          # to AP_RONA even without PPL), but XNU mutates those same objects through the
+          # physical aperture, which is a static mapping the protection does not cover.
+          # ke_physmap.h is the translation math for that route. A wrong translation that
+          # gets written to is a panic, so the refusal paths are pinned here: bad magic,
+          # wrong page size, out-of-range PA, non-table descriptor, and above all an alias
+          # that is not PROVEN by a matching read-back.
+          "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
+            Tests/KernelExploitC/test_ke_physmap.c -o /tmp/test_ke_physmap
+          /tmp/test_ke_physmap
 
       # Round 35. The launch contract was reversed (auto-run is now required), so the
       # audit that guards it must run in CI, not just locally.
