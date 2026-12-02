@@ -446,3 +446,89 @@ extension KernelChainResolverTests {
         XCTAssertNil(r.resolve().chain, "pid 4321 != 1400 must never resolve")
     }
 }
+
+// MARK: - Round 37: ground truth from the engine's own self_proc
+//
+// The device log shows `self_proc 0xffffffdf0085a590 (source=engine offsets)` — the engine
+// had ALREADY recovered proc through its own validated walk, while the resolver was still
+// trying to re-derive it through five offsets. Re-deriving a known address through hops
+// that could each be wrong is strictly worse than starting from the known address.
+extension KernelChainResolverTests {
+
+    private func inv(_ k: FakeKernel, selfProc: UInt64) -> KernelChainInvariants {
+        KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                              rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7,
+                              selfProc: selfProc)
+    }
+
+    /// With ground truth, a wrong credential hop is repaired directly from proc.
+    func testGroundTruthRepairsCredentialHopsWithoutRewalkingTheChain() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roUcred: 0x28)
+        let r = KernelChainResolver(invariants: inv(k, selfProc: k.proc), memory: k)
+        guard let chain = r.resolve().chain else {
+            return XCTFail("ground truth must repair p_ucred; log: \(r.logLines())")
+        }
+        XCTAssertEqual(chain.procRoPUcred, 0x28)
+        XCTAssertEqual(chain.selfProc, k.proc)
+        XCTAssertTrue(r.logLines().joined(separator: "\n").contains("ground truth"),
+                      "the ground-truth path must be reported")
+    }
+
+    /// Ground truth is cheaper: it must not re-derive proc through the socket chain
+    /// while searching the credential hops.
+    func testGroundTruthIsCheaperThanBlindSearch() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roCSFlags: 0x24, roUcred: 0x28)
+        let blind = KernelChainResolver(invariants: inv(k, selfProc: 0), memory: k)
+        _ = blind.resolve()
+
+        let k2 = FakeKernel()
+        k2.populate(pid: 1400, uid: uid, csFlags: csFlags, roCSFlags: 0x24, roUcred: 0x28)
+        let grounded = KernelChainResolver(invariants: inv(k2, selfProc: k2.proc), memory: k2)
+        XCTAssertNotNil(grounded.resolve().chain, "ground truth must resolve the shared shift")
+        XCTAssertLessThan(grounded.readsPerformed, blind.readsPerformed,
+                          "starting from a known proc must cost fewer reads than re-deriving it")
+    }
+
+    /// Ground truth must make the resolver STRICTER, never looser: a chain that reaches a
+    /// different proc than the engine's must be rejected even if pid happens to match.
+    func testGroundTruthRejectsAChainThatReachesTheWrongProc() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags)
+        // Ask for a proc the chain does not reach.
+        let wrong = k.proc &+ 0x1000
+        let r = KernelChainResolver(invariants: inv(k, selfProc: wrong), memory: k)
+        XCTAssertNil(r.resolve().chain,
+                     "a chain reaching 0x\(String(k.proc, radix: 16)) must not satisfy self_proc 0x\(String(wrong, radix: 16))")
+    }
+
+    /// A wrong pid is still fatal even when ground truth matches.
+    func testGroundTruthStillRequiresThePidToMatch() {
+        let k = FakeKernel()
+        k.populate(pid: 4321, uid: uid, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: inv(k, selfProc: k.proc), memory: k)
+        XCTAssertNil(r.resolve().chain, "pid 4321 != 1400 must never resolve")
+    }
+
+    /// selfProc = 0 means "engine did not establish it" and must not constrain anything.
+    func testZeroGroundTruthIsIgnored() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: inv(k, selfProc: 0), memory: k)
+        XCTAssertNotNil(r.resolve().chain, "an absent ground truth must not block resolution")
+    }
+
+    /// The read budget still governs the ground-truth search.
+    func testGroundTruthRespectsTheReadBudget() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roCSFlags: 0x24, roUcred: 0x28)
+        let budget = 40
+        let i = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                      rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7,
+                                      selfProc: k.proc, readBudget: budget)
+        let r = KernelChainResolver(invariants: i, memory: k)
+        _ = r.resolve()
+        XCTAssertLessThanOrEqual(r.readsPerformed, budget, "discovery must never exceed its budget")
+    }
+}
