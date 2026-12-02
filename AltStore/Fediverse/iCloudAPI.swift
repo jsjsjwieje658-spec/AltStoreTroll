@@ -85,7 +85,9 @@ final class iCloudAPI
             throw iCloudAPIError.containerUnavailable(identifier: identifier, verdict: verdict)
         }
 
-        let guarded = ALTObjCExceptionGuard.catchingBlock { CKContainer(identifier: identifier) }
+        // `catching`, not `catchingBlock`: the ObjC selector is pinned with
+        // NS_SWIFT_NAME(catching(_:)) because the importer prunes the redundant "Block".
+        let guarded = ALTObjCExceptionGuard.catching { CKContainer(identifier: identifier) }
 
         if guarded.didThrow
         {

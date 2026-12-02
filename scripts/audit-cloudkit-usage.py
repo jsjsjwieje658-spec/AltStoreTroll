@@ -30,7 +30,15 @@ import sys
 
 ROOTS = ["AltStore", "AltStoreCore", "AltBackup"]
 ALLOWED_FILE = "AltStore/Fediverse/iCloudAPI.swift"
-GUARD_CALL = "ALTObjCExceptionGuard.catchingBlock"
+GUARD_HEADER = "AltStore/Fediverse/ALTObjCExceptionGuard.h"
+
+# The Swift spelling is pinned by NS_SWIFT_NAME in the header. Matched with a regex, not
+# a substring: "ALTObjCExceptionGuard.catching" is a prefix of the *wrong* spelling
+# "…catchingBlock", so a plain `in` test would let the broken call pass.
+GUARD_CALL = re.compile(r"ALTObjCExceptionGuard\s*\.\s*catching\s*[({]")
+SWIFT_NAME_PIN = "NS_SWIFT_NAME(catching(_:))"
+# The ObjC selector spelling, which the clang importer marks obsoleted in Swift 3.
+OBSOLETE_SWIFT_CALL = re.compile(r"ALTObjCExceptionGuard\s*\.\s*catchingBlock\b")
 
 # A stored property or a global initialised directly from CKContainer — the exact shape
 # that put CloudKit inside a dispatch_once.
@@ -70,8 +78,20 @@ def main() -> int:
 
             if path != ALLOWED_FILE:
                 problems.append(f"{path}:{number}: CKContainer constructed outside {ALLOWED_FILE}")
-            elif GUARD_CALL not in line:
-                problems.append(f"{path}:{number}: CKContainer constructed without {GUARD_CALL}")
+            elif not GUARD_CALL.search(line):
+                problems.append(f"{path}:{number}: CKContainer constructed without "
+                                f"ALTObjCExceptionGuard.catching {{ … }}")
+
+        # The ObjC selector name must never be used from Swift: the importer prunes the
+        # trailing "Block" and marks the old spelling obsoleted in Swift 3 (a hard error,
+        # which is what failed CI run 46816118671).
+        for number, line in enumerate(lines, start=1):
+            if line.strip().startswith("//"):
+                continue
+            if OBSOLETE_SWIFT_CALL.search(line):
+                problems.append(f"{path}:{number}: 'catchingBlock' is obsoleted in Swift; "
+                                f"the importer renames it to 'catching(_:)' — use "
+                                f"ALTObjCExceptionGuard.catching {{ … }}")
 
     # The guard itself must exist and be compiled, or the call above would not build.
     for required in ["AltStore/Fediverse/ALTObjCExceptionGuard.h",
@@ -88,6 +108,13 @@ def main() -> int:
         if "ALTObjCExceptionGuard.h" not in handle.read():
             problems.append("AltStore-Bridging-Header.h: ALTObjCExceptionGuard.h is not imported")
 
+    # The Swift name must be pinned, not left to the importer's heuristics: that is the
+    # difference between a name that survives a clang upgrade and one that silently moves.
+    with open(GUARD_HEADER, encoding="utf-8") as handle:
+        if SWIFT_NAME_PIN not in handle.read():
+            problems.append(f"{GUARD_HEADER}: the guard method must declare {SWIFT_NAME_PIN} "
+                            f"so the Swift spelling cannot drift with importer heuristics")
+
     # The gate logic must stay in ForkKit so `swift test` covers it.
     if not os.path.exists("AltStore/ForkKit/Support/CloudKitAvailability.swift"):
         problems.append("AltStore/ForkKit/Support/CloudKitAvailability.swift: missing")
@@ -99,7 +126,7 @@ def main() -> int:
         return 1
 
     print(f"audit-cloudkit-usage: OK — {len(constructions)} CKContainer construction(s), "
-          f"all behind {GUARD_CALL} in {ALLOWED_FILE}.")
+          f"all behind ALTObjCExceptionGuard.catching in {ALLOWED_FILE}.")
     return 0
 
 

@@ -161,3 +161,60 @@ property/global initializer. Nối vào CI, **không `|| true`**.
 Cài bản build mới. Fediverse (Mastodon/Bluesky metadata) sẽ **tắt** trên bản ký lại bằng
 team khác — đó là giới hạn của chữ ký, không phải lỗi. **Cài app và refresh vẫn hoạt động.**
 Nếu vẫn crash, gửi file `.ips` mới: lần này Diagnosis Log sẽ có mục `cloudkit.*` để đối chiếu.
+
+---
+
+## Phần G — Diễn biến CI và lỗi biên dịch đã sửa
+
+### Lần 1 — run `46816118671` (commit `da67705`): FAILURE
+
+| Job | Kết quả |
+|---|---|
+| ForkKit tests (Linux) — 437 test + app-bridge typecheck | success |
+| iOS build — Static fork checks (gồm `audit-cloudkit-usage`) | success |
+| iOS build — Build AltStore (iOS Simulator) | **failure** |
+| TrollStore .ipa | skipped |
+
+Lỗi **duy nhất**:
+
+```
+AltStore/Fediverse/iCloudAPI.swift:88:45: error:
+  'catchingBlock' has been renamed to 'catching(_:)'
+note: 'catchingBlock' was obsoleted in Swift 3
+  open class func catchingBlock(_ block: (() -> Any?)? = nil) -> ALTObjCExceptionGuardResult
+```
+
+**Phân tích (trước khi sửa).** Đây là luật **"omit needless words"** của bộ nhập khẩu
+Objective-C → Swift (Swift 3): khi phần cuối tên selector trùng với *loại* của tham số,
+bộ nhập khẩu cắt từ đó đi. Tham số là một **block**, nên hậu tố `Block` bị cắt:
+`catchingBlock:` → `catching(_:)`. Tên cũ bị đánh dấu **obsoleted in Swift 3** ⇒ lỗi cứng,
+không phải warning.
+
+Đây **không phải** lỗi logic của bản sửa crash: cơ chế 2 lớp vẫn đúng. Chỉ là **tên Swift
+của một method ObjC** bị dịch khác dự đoán. Đáng chú ý: compiler không báo lỗi/warning nào
+khác ở các file mới ⇒ phần `guarded.value as? CKContainer`, `.didThrow`, `.exceptionName`
+đều nhập khẩu đúng như thiết kế.
+
+**Vì sao sandbox không bắt được:** Linux không có Foundation/ObjC runtime nên không thể
+biên dịch `.m` hay kiểm tra việc nhập khẩu tên ObjC → Swift. `swiftc -parse` chỉ kiểm cú
+pháp. Đây là lớp lỗi chỉ lộ ra khi biên dịch bằng Xcode thật.
+
+### Sửa triệt để
+
+1. **Ghim tên tường minh** trong header:
+   `+ (…)catchingBlock:(…)block NS_SWIFT_NAME(catching(_:));`
+   Tên Swift giờ là khai báo, không còn phụ thuộc heuristic. Annotation này **trùng** với
+   tên bộ nhập khẩu tự chọn ⇒ hai đường không thể lệch nhau.
+2. Call site dùng `ALTObjCExceptionGuard.catching { … }`.
+3. `audit-cloudkit-usage.py` mở rộng, nối CI:
+   - cấm `ALTObjCExceptionGuard.catchingBlock` trong Swift (tên đã obsolete);
+   - bắt buộc header có `NS_SWIFT_NAME(catching(_:))`;
+   - khớp bằng **regex**, không dùng substring — vì `"…catching"` là *tiền tố* của
+     `"…catchingBlock"`, phép kiểm `in` sẽ cho lời gọi sai lọt qua.
+
+**Đã kiểm chứng chốt chặn bằng 2 negative test:**
+- tái tạo đúng lỗi CI (`catchingBlock`) → báo 2 lỗi, **exit 1**;
+- bỏ ghim `NS_SWIFT_NAME` → báo 1 lỗi, **exit 1**;
+- khôi phục → **exit 0**.
+
+Toàn bộ kiểm tra lại: 437 test pass, 8/8 audit OK, pbxproj 85 fork files, lint hợp lệ.

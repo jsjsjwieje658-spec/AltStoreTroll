@@ -49,7 +49,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Runs `block` inside @try/@catch and never lets an Objective-C exception escape.
 /// A nil block yields a result with value nil and didThrow NO.
-+ (ALTObjCExceptionGuardResult *)catchingBlock:(id _Nullable (^_Nullable)(void))block;
+///
+/// NS_SWIFT_NAME is deliberate, not decoration. The clang importer applies Swift 3's
+/// "omit needless words" rule and prunes the trailing "Block" because the parameter *is*
+/// a block: `catchingBlock:` imports as `catching(_:)`, and the old spelling is marked
+/// *obsoleted in Swift 3*, i.e. a hard error. CI run 46816118671 failed on exactly that:
+///
+///   iCloudAPI.swift:88:45: error: 'catchingBlock' has been renamed to 'catching(_:)'
+///
+/// Pinning the name here makes the Swift spelling explicit and independent of importer
+/// heuristics. It matches what the importer would choose anyway, so the annotation and
+/// the default can never disagree. Change both this and the call site together.
++ (ALTObjCExceptionGuardResult *)catchingBlock:(id _Nullable (^_Nullable)(void))block
+    NS_SWIFT_NAME(catching(_:));
 
 @end
 
