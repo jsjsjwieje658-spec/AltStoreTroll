@@ -640,6 +640,7 @@
 		F0EB576E7CD8EF2BD83C4AF8 /* KernelChainResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = F086268F5B7640F3F0667F64 /* KernelChainResolver.swift */; };
 		F08BDBB5D6015F48897E7248 /* KernelOffsetProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C4664E4D64B1D81DAA2B5A /* KernelOffsetProfileStore.swift */; };
 		F069B40F3C3DF027C8F79D4E /* KernelApertureProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F9594D4E50B91013336ACD /* KernelApertureProbe.swift */; };
+		F0287B69BAD9676CB147DC90 /* KernelProcRoIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1456,6 +1457,7 @@
 		F086268F5B7640F3F0667F64 /* KernelChainResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelChainResolver.swift; path = "AltStore/ForkKit/KernelExploit/KernelChainResolver.swift"; sourceTree = SOURCE_ROOT; };
 		F0C4664E4D64B1D81DAA2B5A /* KernelOffsetProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetProfileStore.swift; path = "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift"; sourceTree = SOURCE_ROOT; };
 		F0F9594D4E50B91013336ACD /* KernelApertureProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelApertureProbe.swift; path = "AltStore/ForkKit/KernelExploit/KernelApertureProbe.swift"; sourceTree = SOURCE_ROOT; };
+		F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelProcRoIdentity.swift; path = "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1668,6 +1670,7 @@
 				F04BD2F48BDE6C43983C6B97 /* KernelOffsetPriors.swift */,
 				F086268F5B7640F3F0667F64 /* KernelChainResolver.swift */,
 				F0F9594D4E50B91013336ACD /* KernelApertureProbe.swift */,
+				F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */,
 				F0C4664E4D64B1D81DAA2B5A /* KernelOffsetProfileStore.swift */,
 				F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */,
 				F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */,
@@ -1687,6 +1690,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3831,6 +3835,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0287B69BAD9676CB147DC90 /* KernelProcRoIdentity.swift in Sources */,
 				F069B40F3C3DF027C8F79D4E /* KernelApertureProbe.swift in Sources */,
 				F059C90CA20DD99968A98283 /* KernelOffsetPriors.swift in Sources */,
 				F0EB576E7CD8EF2BD83C4AF8 /* KernelChainResolver.swift in Sources */,

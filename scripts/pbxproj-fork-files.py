@@ -167,6 +167,7 @@ SOURCES = [
     "AltStore/ForkKit/KernelExploit/KernelOffsetPriors.swift",
     "AltStore/ForkKit/KernelExploit/KernelChainResolver.swift",
     "AltStore/ForkKit/KernelExploit/KernelApertureProbe.swift",
+    "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift",
     "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift",
     # Round 35: where the credential fields actually live (proc_ro, read-only zone) and
     # whether a plain kernel write can reach them. Prevents the write that would panic.
