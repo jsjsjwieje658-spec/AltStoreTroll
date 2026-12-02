@@ -1,7 +1,8 @@
 # Báo cáo đợt 42 — Quét hết các phép kiểm, và khoá một tiền đề tình cờ
 
-Ngày: 2026-12-02, trên `57cfc51`. Loại việc: **áp dụng bài học đợt 41 một cách hệ thống**,
-không thêm tính năng. Nguồn: `ClearSword/kmem.c`, `poc.c`, `socket.c`, `KernelChainResolver.swift`.
+Ngày: 2026-12-02. Commit **`8f482f9`**, trên `57cfc51`; đã push, CI xanh 3/3 ngay attempt 1
+(xem F.2). Loại việc: **áp dụng bài học đợt 41 một cách hệ thống**, không thêm tính năng.
+Nguồn: `ClearSword/kmem.c`, `poc.c`, `socket.c`, `KernelChainResolver.swift`.
 
 ---
 
@@ -116,6 +117,21 @@ Chèn 3 lỗi: (1) `find_self_proc` đi từ `rw_socket_pcb`; (2) `control_socke
 ```
 
 ⇒ khôi phục ⇒ ALL PASSED, 602/0.
+
+### F.2 CI
+
+Run **46935304883** — `8f482f9`. **Cả 3 job success ngay attempt 1**, không cần rerun:
+ForkKit tests (Linux), iOS build (AltStore target), TrollStore `.ipa`. Artifact
+`AltStore-trollstore-ipa` **51.2 MiB**.
+
+Đối chiếu các commit trước: `33380b9` xanh attempt 2, `fc8b14b` attempt 1, `8e6ea4f` attempt 2,
+`3d2ed0e` attempt 1, `5c42348` attempt 2, `4d14a03` attempt 1, `57cfc51` attempt 1. Ba lần phải
+rerun đều vì **hết runner macOS** — job `cancelled` với **0 step**, `runner_name` rỗng, sau
+đúng 15 phút chờ, tức chưa từng chạy. Không sửa code cho lỗi biên dịch không tồn tại.
+
+**CI xanh ≠ đúng trên máy thật.** Đợt này không đổi một dòng hành vi nào (+160/−0, chỉ
+comment, test, audit), nên CI xanh là điều mong đợi. Giá trị của nó nằm ở chỗ **audit sẽ vỡ**
+nếu ai thống nhất hai anchor — kể cả khi người đó không đọc comment.
 
 ---
 
