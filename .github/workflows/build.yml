@@ -46,9 +46,17 @@ jobs:
       # kernel text/zone-map addresses from the same log must still be accepted.
       - name: Kernel C safety tests
         run: |
-          cc -I AltStore/KernelExploit Tests/KernelExploitC/test_ke_math.c -o /tmp/test_ke_math
+          # The swift image has clang but no `cc`; pick whichever exists and export it so
+          # the audit step below uses the same compiler.
+          KE_CC="$(command -v cc || command -v clang || command -v gcc)"
+          if [ -z "$KE_CC" ]; then echo "no C compiler found"; exit 1; fi
+          echo "CC=$KE_CC" >> "$GITHUB_ENV"
+          echo "using $KE_CC"
+          "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
+            Tests/KernelExploitC/test_ke_math.c -o /tmp/test_ke_math
           /tmp/test_ke_math
-          cc -I AltStore/KernelExploit Tests/KernelExploitC/test_ke_kaddr.c -o /tmp/test_ke_kaddr
+          "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
+            Tests/KernelExploitC/test_ke_kaddr.c -o /tmp/test_ke_kaddr
           /tmp/test_ke_kaddr
 
       # Round 35. The launch contract was reversed (auto-run is now required), so the
