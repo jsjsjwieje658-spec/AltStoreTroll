@@ -207,7 +207,8 @@ tự động + verify + lưu**, nên khi có đường ghi RO thì phần còn l
 
 | Commit | Run | Kết quả |
 |---|---|---|
-| `3669455` | 46844675190 | ForkKit SUCCESS, **ios-build FAIL** |
+| `3669455` | 46844675190 | ForkKit SUCCESS, **ios-build FAIL**, ipa skipped |
+| `956e1cc` | **46846503803** | **3/3 SUCCESS** |
 
 Lỗi: `KernelExploitController.swift:485: invalid redeclaration of 'snapshot'` — tôi viết
 `var snapshot = snapshot` trong cùng scope, Swift không cho.
@@ -230,4 +231,52 @@ Trong lúc làm phát hiện và sửa 2 lỗi của chính stub:
 `CONTROLLER FAILED … invalid redeclaration of 'snapshot'` trong ~18 giây, thay vì 6 phút
 ở job macOS. Rồi khôi phục và xác nhận OK.
 
-Kết quả CI của commit sửa được ghi bên dưới sau khi push.
+### E.1 Kết quả CI thật của `956e1cc` (run 46846503803)
+
+| Job | Kết quả |
+|---|---|
+| ForkKit tests (Linux) | **success** — 534 XCTest, 90 C check, audit, + type-check controller mới |
+| iOS build (AltStore target) | **success** |
+| TrollStore .ipa (device, unsigned) | **success** |
+
+Đã tải log job device và kiểm tra trực tiếp, không suy từ màu xanh:
+
+- **0 dòng `error:`** trong toàn bộ log device.
+- **10 file C** của engine biên dịch cho arm64 thật: `ke_glue.c`, `kmem.c`, `krw.c`,
+  `phys_oob.c`, `poc.c`, `post_exploit.c`, `socket.c`, `surface.c`, `utils.c`, `free_thread.c`.
+- Cả 3 module mới (`KernelChainResolver`, `KernelOffsetPriors`, `KernelOffsetProfileStore`)
+  xuất hiện trong log build ⇒ **đã vào binary**, không bị loại khỏi target.
+
+Artifact:
+
+| Tên | Kích thước | Hết hạn |
+|---|---|---|
+| `AltStore-trollstore-ipa` | **51,2 MB** | 2026-12-16 |
+| `ios-build-log` | 0,2 MB | 2026-12-09 |
+| `ios-device-build-log` | 0,1 MB | 2026-12-09 |
+
+> **Điều CI xanh KHÔNG chứng minh:** nó chứng minh code biên dịch và logic thuần đúng trên
+> kernel giả. Nó **không** chứng minh resolver dò đúng trên iPhone10,5 thật — chỉ có log
+> từ máy bạn mới xác nhận được. Xem mục F.
+
+---
+
+## F. Việc cần bạn làm để xác nhận trên máy thật
+
+Cài bản `956e1cc` (stamp **`2026-12-02-kernel-exploit-auto-offsets`**), chạy exploit, rồi
+export log. Ba thứ tôi cần đọc, theo thứ tự quan trọng:
+
+1. **Không còn dòng `refusing kernel WRITE … not an aligned kernel address`** cho
+   `0x…de4` / `0x…514`. Nếu còn ⇒ bản cài chưa phải bản mới (so stamp).
+2. **`inp_socket` khác 0.** Đây là bằng chứng cờ fault không còn "dính" — tức sửa A.2 có
+   tác dụng thật trên máy bạn.
+3. **Các dòng `kexp.resolver.*`** trong log: resolver nhận anchor nào, Stage A có verify
+   được prior không, nếu phải sang Stage B thì hop nào lệch và nó tìm ra giá trị nào.
+
+Kỳ vọng trung thực: **kernel r/w giữ được và offset tự dò ra**. Còn `p_csflags`/`p_ucred`
+vẫn sẽ báo read-only trên 16.7.16/A11 — đó là mục D, không phải lỗi mới.
+
+Nếu resolver báo `.ambiguous` hoặc `.refused`, **đừng chạy lại liên tục**: gửi tôi log, vì
+điều đó nghĩa là có nhiều hơn một bộ offset thoả invariant và tôi cần dữ liệu thật để phân
+xử, không nên đoán. Circuit breaker vẫn persist trước khi chạm kernel nên auto-run không
+tự lặp vô hạn.
