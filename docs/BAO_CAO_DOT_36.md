@@ -203,6 +203,31 @@ tự động + verify + lưu**, nên khi có đường ghi RO thì phần còn l
 
 ---
 
-## E. CI
+## E. CI — và một lỗ hổng trong kiểm tra local đã bịt
 
-Cập nhật sau khi push.
+| Commit | Run | Kết quả |
+|---|---|---|
+| `3669455` | 46844675190 | ForkKit SUCCESS, **ios-build FAIL** |
+
+Lỗi: `KernelExploitController.swift:485: invalid redeclaration of 'snapshot'` — tôi viết
+`var snapshot = snapshot` trong cùng scope, Swift không cho.
+
+**Vì sao local không bắt được:** `swiftc -parse` chỉ **parse**, không phân tích ngữ nghĩa.
+Redeclaration là lỗi ngữ nghĩa. Đây là lần thứ hai chính file này làm hỏng CI (đợt 32 gọi
+method không tồn tại, đợt 36 redeclaration) — cả hai đều lọt qua `-parse`.
+
+**Đã bịt:** mở rộng `app-bridge-typecheck.py` để **type-check thật** cả
+`KernelExploitController.swift` và `KernelOffsetProfile.swift` trên Linux. Controller
+import UIKit nhưng **không dùng symbol UIKit nào**, nên bỏ dòng import đó là type-check
+được với source ForkKit thật + stub cho bề mặt app/C.
+
+Trong lúc làm phát hiện và sửa 2 lỗi của chính stub:
+- `ReadinessEntitlements` **đã có thật** trong ForkKit → stub trùng gây "ambiguous use of
+  operator '!='". Bỏ stub, dùng source thật.
+- `ke_log_set_callback` nhận closure **1 tham số**, stub viết 2.
+
+**Đã kiểm chứng check bắt được lỗi thật:** tạm đưa lại `var snapshot = snapshot` →
+`CONTROLLER FAILED … invalid redeclaration of 'snapshot'` trong ~18 giây, thay vì 6 phút
+ở job macOS. Rồi khôi phục và xác nhận OK.
+
+Kết quả CI của commit sửa được ghi bên dưới sau khi push.
