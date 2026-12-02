@@ -237,6 +237,34 @@ khác** (pid 1604, 06:46:30Z) trước log đầu tiên (pid 246, 06:46:41Z).
 
 ---
 
-## F. CI
+## F. CI — kết quả thật
 
-Sẽ cập nhật sau khi push (mục này được bổ sung khi có kết quả thật).
+| Commit | Run | Kết quả |
+|---|---|---|
+| `fb04d6e` | [46832355783](https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46832355783) | ForkKit **FAIL** — 495 test Swift pass, step C test mới chết `cc: not found` (exit 127) |
+| `2d3caa7` | [46832658751](https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46832658751) | **SUCCESS 3/3** |
+
+Lỗi `cc: not found`: image `swift:6.0` có `clang`/`gcc` nhưng **không có alias `cc`**.
+Đã sửa: workflow tự chọn compiler tồn tại rồi export `CC`; audit resolve bằng
+`shutil.which` và fallback khi `$CC` không dùng được. Cả 2 test C giờ build với
+`-Wall -Wextra -Werror`.
+
+### F.1 Job device xác nhận engine compile thật
+
+Job `TrollStore .ipa (device, unsigned)` — id 143297381102, log 2,2 MB:
+
+- `CompileC` đủ **9 file** engine: `poc.o`, `krw.o`, `kmem.o`, `phys_oob.o`,
+  `socket.o`, `free_thread.o`, `utils.o`, `post_exploit.o`, `ke_glue.o`
+- **`error:` = 0**
+- Warning duy nhất trong engine là `syscall deprecated` ở `ke_glue.c:122` — có sẵn từ
+  đợt 34 (csops raw syscall 169), không phải mới.
+
+Artifact **`AltStore-trollstore-ipa` 51,2 MB**, hết hạn 2026-12-16, tải tại trang run trên.
+
+### F.2 Tinh chỉnh sau đó
+
+`ke_offsets_valid` trước đây luôn đòi `proc_p_csflags`/`proc_p_ucred` inline non-zero —
+kể cả trên build split, nơi hai trường đó **không tồn tại**. Điều đó buộc caller điền
+giá trị bịa cho trường không có thật, mà bịa offset chính là thứ làm sập máy. Đã sửa
+thành **validate đúng đường sẽ dùng**: khi `proc_p_proc_ro != 0` thì bắt buộc
+`proc_ro_p_csflags` + `proc_ro_p_ucred`. `test_ke_math.c` **37 → 41 checks, 0 failures**.
