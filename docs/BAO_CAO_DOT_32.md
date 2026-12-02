@@ -174,5 +174,69 @@ probe* ⇒ `skipped`, **không** phải từ chối; `false` dứt khoát ⇒ t�
 Workflow `.github/workflows/build.yml`, 3 job: `forkkit-tests` (swift:6.0),
 `ios-build` (macos-26, static checks + xcodebuild Simulator), `trollstore-ipa` (Release device + IPA).
 
-Kết quả quan sát được ghi ở mục Request 32 trong `WORKLOG.md`. Nguyên tắc giữ nguyên:
-**không nuốt lỗi build** — không `|| true`, exit status của xcodebuild là exit status của job.
+Nguyên tắc giữ nguyên: **không nuốt lỗi build** — không `|| true`, exit status của xcodebuild
+là exit status của job.
+
+### Lần 1 — run `46771920899` (commit `27bc71c`): FAILURE
+
+| Job | Kết quả |
+|---|---|
+| ForkKit tests (Linux) | success |
+| iOS build (AltStore target) | **failure** |
+| TrollStore .ipa | skipped |
+
+Lỗi **duy nhất**:
+
+```
+KernelExploitDiagnostics.swift:104:18: error: value of type
+'KernelExploitDiagnostics' has no member 'record'
+```
+
+**Phân tích (trước khi sửa).** `recordPreflight()` nhận các event **đã dựng sẵn** từ
+`ExploitPreflight` — chúng mang outcome cuối, không có `started` riêng. Nhưng bridge chỉ
+expose `begin/succeed/fail/skip`, vốn **tự dựng** event bên trong. Vậy đây là **thiếu một
+API**, không phải gõ sai tên.
+
+**Vì sao không bị bắt sớm.** File bridge chỉ thuộc app target Xcode ⇒ `swift test` (ForkKit)
+không hề biên dịch nó. `swiftc -parse` PASS vì đây là lỗi **type**, không phải cú pháp. Kết
+quả: job Linux xanh, macOS đỏ sau 11 phút chỉ vì một dòng.
+
+### Sửa triệt để — commit `8f966ad`
+
+1. `ExploitRunRecorder.record(_:)` — append event dựng sẵn dưới lock, vẫn track
+   started/terminal để phát hiện panic khi replay từ journal.
+2. `KernelExploitDiagnostics.record(_:)` — định tuyến tới journal + live buffer + recorder,
+   dùng đúng format `ok` / `fail:` / `skip:` mà `reconstructReport` parse. **Không** tạo
+   report riêng cho từng gate: `endRun()` ghi **một** event info cho một refusal.
+3. +3 test cho đường event dựng sẵn ⇒ **423 XCTest pass**.
+4. **Chống tái diễn**: `scripts/app-bridge-typecheck.py` type-check bridge **cùng module**
+   với ForkKit (đúng cách app xếp), thay 2 class phụ thuộc UIKit bằng stub tối thiểu.
+   **Mọi API stub đều được assert còn tồn tại trong source thật** ⇒ lệch stub là fail, chứ
+   không đi xác nhận một thứ tưởng tượng. Đã **kiểm chứng bằng cách tái tạo bug**: script
+   báo đúng lỗi `:104:18 … no member 'record'` và exit 1; restore thì PASS.
+5. Nối step đó vào job Linux (không `|| true`) ⇒ lớp lỗi này fail trong vài giây thay vì
+   sau cả một lượt build macOS.
+
+### Lần 2 — run `46774119508` (commit `8f966ad`)
+
+| Job | Kết quả |
+|---|---|
+| ForkKit tests (Linux) — gồm step mới `App bridge type-check` | **success** |
+| iOS build (AltStore target) | **success** (step `Error summary` = skipped ⇒ không error) |
+| TrollStore .ipa (device, unsigned) | **success** |
+
+**`RUN_COMPLETED conclusion=success`** — cả 3 job xanh trên sha `8f966ad`.
+
+Artifact tạo ra: `AltStore-trollstore-ipa` **51.1 MB**, kèm `ios-build-log` và
+`ios-device-build-log`. Job IPA chạy đủ các bước: repack static libs → build Release
+device → embed entitlements + đóng gói → upload; step `Error summary` = skipped, tức
+không có lỗi nào bị bỏ qua.
+
+Kết quả đầy đủ theo thời gian ở mục Request 32 trong `WORKLOG.md`.
+
+### Điều vẫn CHƯA được chứng minh
+
+Build xanh nghĩa là **mã biên dịch và các test logic chạy đúng**, không phải exploit chạy
+được trên máy. Vẫn chưa có: chạy trên iOS thật, offset verified cho 16.7.16/A11, và xác
+minh IOSurface/`__proc_info` có bị sandbox chặn hay không. Preflight vì thế vẫn từ chối
+chạy trên mọi bản build stock — đó là hành vi đúng.
