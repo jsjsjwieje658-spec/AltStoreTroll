@@ -1,0 +1,276 @@
+# Báo cáo đợt 37 — Vì sao "exploit OK" mà vẫn không thoát sandbox
+
+Commit: `59671c8` ( trên `c255097` )
+Nguồn phân tích: `uploads/văn bản-3.txt`, `uploads/panic-full-2026-12-02-163817.000.ips.json`,
+`uploads/AltStore-Diagnosis-1796214331.txt`, mã nguồn XNU `xnu-8796.141.3`.
+
+---
+
+## A. Kết luận ngắn
+
+Tôi tìm ra **hai lỗi thật, cả hai đều do tôi tạo ra ở các đợt trước**, và cả hai đều có
+bằng chứng trực tiếp trong log của bạn. Đã sửa, đã có test tái hiện, đã kiểm chứng.
+
+Nhưng nói thẳng: **hai lỗi này KHÔNG phải nguyên nhân cuối cùng khiến bạn không thoát
+sandbox.** Chúng chặn đường *trước* đó. Nguyên nhân cuối cùng là một bức tường cứng của
+XNU, mục D giải thích bằng mã nguồn. Đợt 37 **chưa** làm bạn thoát sandbox.
+
+---
+
+## B. Hai lỗi thật đã sửa
+
+### B.1 — Resolver đi tìm sai chỗ (lỗi nặng nhất)
+
+Log của bạn:
+
+```
+resolver: prior chain failed at credential cross-check through proc_ro after 12 reads
+resolver: thread.t_ro: no candidate in ±0x40 verified
+resolver: socket.so_background_thread: no candidate in ±0x40 verified
+resolver: inpcb.inp_socket: no candidate in ±0x40 verified
+resolver: thread_ro.tr_proc: no candidate in ±0x40 verified
+resolver: proc.p_pid: no candidate in ±0x40 verified
+resolver: 275 reads, 0 refused
+```
+
+Đọc kỹ dòng đầu: engine **đã đi qua được** `inpcb → socket → thread → thread_ro → proc`
+và **pid khớp 1400**. Nghĩa là 5 hop đầu **ĐÃ ĐÚNG**. Chỗ gãy nằm ở phía sau:
+`proc.p_proc_ro → proc_ro.p_csflags → proc_ro.p_ucred → ucred.cr_uid`.
+
+Nhưng `hopOrder` của tôi chỉ liệt kê đúng 5 hop đầu. Tôi cho nó đi tìm lại 5 chỗ đã đúng,
+còn chỗ hỏng thì không nằm trong không gian tìm kiếm. **Bảo đảm thất bại**, không phải
+"xui". 275 lần đọc vô ích là hệ quả tất yếu.
+
+Tệ hơn: chuỗi `"credential cross-check through proc_ro"` là một **fall-through** — nó được
+trả về khi cả 5 hop PASS, và nó không gọi tên hop nào để bộ tìm kiếm hành động.
+
+**Đã sửa:**
+
+| Sửa | Nội dung |
+|---|---|
+| Gọi tên từng hop | Bỏ chuỗi mơ hồ, thay bằng `proc.p_proc_ro`, `proc_ro.p_csflags`, `proc_ro.p_ucred`, `ucred.cr_uid` |
+| Mở rộng không gian tìm | Thêm cả 4 hop credential vào `hopOrder` + `value(of:)` + 4 hàm `with()` |
+| Tìm hop hỏng TRƯỚC | Sắp xếp lại theo bằng chứng, không đoán |
+| Bước dò theo loại field | 4 byte cho field 32-bit (`p_pid`, `p_csflags`, `cr_uid`), 8 byte cho con trỏ |
+| Stage C | `p_csflags` và `p_ucred` là 2 field **kề nhau** của cùng `proc_ro_data`; khi struct này lớn lên giữa các build, chúng **dịch cùng nhau** → dò một delta chung (17 lần thử) |
+
+Về bước dò: với bước cố định 8, một prior `0x1c` chỉ tới được `0x14 / 0x24 / 0x0c…`,
+**không bao giờ tới `0x18` hay `0x20`**. Một nửa vị trí hợp lệ của field 32-bit là bất khả
+đạt. Đây là lỗi thứ hai nằm trong lỗi thứ nhất.
+
+### B.2 — Hai vòng lặp vô biên còn sót
+
+Ràng buộc của bạn là "mọi vòng lặp phải có biên". Tôi đã sót 2 chỗ:
+
+- `ClearSword/socket.c` — `while (true)` chờ corruption icmp6filter → nay **64 lần**, hết
+  thì báo lỗi và bỏ ứng viên đó.
+- `ClearSword/phys_oob.c` — `physical_oob_read_mo_with_retry` "retry until success" → nay
+  **32 lần**, hết thì trả buffer zero + bật cờ fault.
+
+Một lần thua race là app treo tới khi watchdog giết — bạn thấy nó như "đứng máy".
+
+### B.3 — Panic của bạn: đã giải thích được bằng mã nguồn
+
+Panic: `0xffffffdfeedcbde4 not in expected zone data.kalloc.32[33], but found in socket[489]`
+tại `zalloc.c:790`.
+
+Chuỗi nhân quả, đọc từ XNU:
+
+```
+rip6_detach()                              (raw_ip6.c:1024)
+  └─ kfree_type(struct icmp6_filter, inp->in6p_icmp6filt)
+       └─ zone_require(kalloc.32, địa_chỉ_đó)   → PANIC nếu sai zone
+```
+
+Primitive hoạt động bằng cách trỏ `in6p_icmp6filt` vào một địa chỉ bất kỳ. Sau mỗi lần
+đọc/ghi, field đó giữ một con trỏ **ngoại lai**. Khi socket bị giải phóng, XNU đem con trỏ
+đó đi `kfree_type` → `zone_require` → panic.
+
+`0xffffffdfeedcbde4` chính là `socket + 0x22c` (`so_count`) — **đúng địa chỉ mà guard
+đợt 35 của tôi đã từ chối ghi** (`refusing kernel WRITE at 0xffffffdfeedcbde4`). Việc ghi
+refcount ở đó (`leak_forever`) không phải "dọn dẹp": nó là **thứ duy nhất** giữ socket
+không bị free, để `rip6_detach` không bao giờ chạy. Guard đợt 35 đòi align 8, địa chỉ này
+align 4 → từ chối → socket không được leak → panic lúc thoát.
+
+Đợt 36 đã nới về align 4 và log mới của bạn **không còn panic**. Đợt 37 bổ sung: **đọc lại
+kiểm tra** việc bump refcount có thật sự vào không, thay vì giả định.
+
+*Lưu ý trung thực:* file panic này khác boot với log mới (slide `0x13ad8000` vs
+`0x12e10000`, 09:38Z vs 12:24Z, pid 974 vs 1400). Cơ chế thì chứng minh được từ mã nguồn,
+nhưng tôi **không** khẳng định nó là cùng một lần chạy với log mới.
+
+---
+
+## C. Giải thích từng dòng UI bạn hỏi
+
+Đây là các dòng bạn trích. Chúng **không phải lỗi** — phần lớn là "chưa kiểm tra".
+
+### C.1 `ios 16.7.16 risk=offsets unverified for this device; may panic / unverifiedBranchAccepted=yes`
+
+Cổng **version ĐÃ QUA**. Bảng offset cho nhánh `< 17.1` có sẵn trong ClearSword upstream
+nhưng chưa từng được xác minh trên máy bạn. Vì bạn bật "chấp nhận nhánh chưa xác minh",
+nó cho chạy và **ghi lại rủi ro vào bằng chứng** để báo cáo không bao giờ nói quá.
+`unverifiedBranchAccepted=yes` = chính bạn đã chấp nhận. Đây là nhãn trung thực, không phải lỗi.
+
+### C.2 `Verified kernel offset profile → probe-only run: no post-exploit offsets required  mode=probe-only`
+
+**SKIPPED, không phải FAILED.** Ở chế độ **Probe**, app chỉ lấy kernel read/write rồi báo
+cáo, **không ghi vào bất kỳ field proc/ucred nào**. Không ghi qua offset thì không cần
+profile offset. Nên cổng này được bỏ qua — và cố tình báo SKIPPED chứ không báo "đạt",
+để bạn không nhầm là đã xác minh.
+
+### C.3 `Physically contiguous IOSurface (PurpleGfxMem) → IOSurface reachability not probed`
+
+**SKIPPED = chưa thăm dò.** Giá trị đầu vào là `nil` (chưa đo), không phải `false` (bị
+chặn). Preflight không tự đo khả năng này; nó chỉ ghi nhận nếu nơi khác đã đo. Thực tế
+exploit của bạn **đã dùng được IOSurface** (KRW LIVE), nên năng lực này có thật — chỉ là
+preflight không phải chỗ chứng minh nó.
+
+### C.4 `ICMPv6 socket spray + gencnt oracle → ICMPv6 socket capability not probed`
+
+Giống hệt C.3: `nil` = chưa thăm dò. Socket spray thực tế đã chạy được (tìm thấy control
+socket idx `0x3ae8` và `0x10fc`).
+
+> **Quy tắc đọc UI:** `SKIPPED` = chưa kiểm tra / không áp dụng. `FAILED` = đã kiểm tra và
+> bị chặn. Ba dòng C.2–C.4 đều là loại thứ nhất. Đừng đọc chúng như lỗi.
+
+### C.5 `Verified kernel offset profile → No verified kernel offsets for this device ios=16.7.16`
+### C.6 `A gate refuses this run: No verified kernel offsets for this device`
+
+**Đây mới là lỗi thật, và nó là hệ quả trực tiếp của B.1.** Chuỗi nhân quả:
+
+```
+Resolver thất bại (B.1 — tìm sai không gian)
+   └─ không có profile nào được lưu  → log: savedProfile none
+        └─ KernelOffsetProfile.current() == nil
+             └─ hasVerifiedOffsetProfile = false
+                  └─ chế độ Escalate cần profile (requiresPostExploit = true)
+                       └─ cổng gate.offsets FAILED (offsets-unavailable)
+                            └─ "A gate refuses this run: …"   ← bạn thấy 7 lần
+```
+
+Bạn bấm Escalate 7 lần, cả 7 lần đều bị chặn ở đúng cổng này, vì resolver chưa bao giờ
+tạo ra profile. Sửa B.1 là sửa đúng mắt xích đầu của chuỗi này.
+
+Cổng này **cố tình fail-closed**: một offset đoán sai là một lần panic. Thà từ chối còn
+hơn reboot máy bạn.
+
+---
+
+## D. Vì sao VẪN chưa thoát sandbox — bức tường cứng
+
+Đây là phần quan trọng nhất và tôi phải nói thẳng.
+
+Kể cả khi resolver thành công và có profile xác minh, việc ghi credential **vẫn bị từ
+chối**, vì `csflags` và `ucred` nằm trong **read-only zone**. Đã xác minh bằng mã nguồn:
+
+**1. Cả hai zone đều nằm trong dải RO** (`zalloc.h:1571–1588`):
+
+```
+ZONE_ID_THREAD_RO      = 3   ← ZONE_ID__FIRST_RO
+ZONE_ID_MAC_LABEL      = 4
+ZONE_ID_PROC_RO        = 5   ← p_csflags, p_ucred
+ZONE_ID_PROC_SIGACTS_RO= 6
+ZONE_ID_KAUTH_CRED     = 7   ← cr_uid, cr_label
+...
+ZONE_ID__LAST_RO       = 13
+```
+
+**2. RO submap bị đặt `VM_PROT_NONE`** (`zalloc.c:9808–9811`):
+
+```c
+if (idx == Z_SUBMAP_IDX_READ_ONLY) {
+    zone_info.zi_ro_range.min_address = submap_start;
+    zone_info.zi_ro_range.max_address = submap_end;
+    prot_max = prot = VM_PROT_NONE;
+}
+```
+
+**Điều này KHÔNG phụ thuộc PPL.** Máy bạn là A11 (T8015), không có PPL, nhưng
+`ZSECURITY_CONFIG_READ_ONLY` vẫn `ON` (chỉ tắt khi KASAN). Nên "A11 không có PPL thì ghi
+được" là **sai** — trang vẫn không có quyền ghi.
+
+**3. XNU ghi RO zone bằng cách đi qua aperture vật lý** (`pmap.c:11819–11836`):
+
+```c
+pmap_ro_zone_memcpy_internal(...) {
+    const pmap_paddr_t pa = kvtophys_nofail(va + offset);
+    pmap_ro_zone_validate_element(...);
+    pmap_ro_zone_lock_phy_page(pa, va, new_data_size);
+    memcpy((void*)phystokv(pa), (void*)new_data, new_data_size);   // ← alias VẬT LÝ
+    pmap_ro_zone_unlock_phy_page(pa, va, new_data_size);
+}
+```
+
+Tức là: muốn ghi RO zone, phải ghi qua **`phystokv(pa)`**, không qua địa chỉ ảo.
+
+**4. Primitive của ta ghi qua địa chỉ ảo, và primitive vật lý đã bị tháo.**
+`setsockopt(ICMP6_FILTER)` là một `memcpy` của kernel tới địa chỉ ảo → gặp trang
+`VM_PROT_NONE` là fault. Còn primitive OOB vật lý thì bị tháo ở cuối `pe()`
+(`poc.c:299–306`: `pthread_join`, `close(write_fd)`, `close(read_fd)`), và controller
+truyền cứng `hasPhysicalWrite: false` (`KernelExploitController.swift:672`).
+
+**Kết luận:** `KE_ERR_READONLY` là **đúng đắn**, không phải bug. Muốn thoát sandbox trên
+16.7.16/A11 cần **giữ một primitive ghi vật lý sống sót qua `pe()`** rồi ghi qua
+`phystokv`. Đó là việc thật, chưa làm, và tôi không tuyên bố đã làm.
+
+---
+
+## E. Kiểm chứng đã chạy thật
+
+| Hạng mục | Kết quả |
+|---|---|
+| XCTest ForkKit | **540/540**, 0 failure (534 cũ + **6 test mới**) |
+| C `test_ke_kaddr` | **49 checks, 0 failures** |
+| C `test_ke_math` | **41 checks, 0 failures** |
+| `kernel-exploit-check.py` | **ALL CHECKS PASSED**, gồm **19 kiểm tra mới đợt 37** |
+| `pbxproj-fork-files.py --verify` | **106** file fork được compile |
+| `app-bridge-typecheck.py` | **OK** — 47 file ForkKit + Controller |
+
+6 test mới tái hiện **đúng** thất bại trên máy bạn: `p_ucred` sai, `p_csflags` lệch 4 byte,
+`proc_ro_data` dịch cùng nhau, hop hỏng được gọi tên và tìm trước, cả 4 hop credential
+đều dò được, và **pid sai vẫn phải bị từ chối** (mở rộng tìm kiếm không làm yếu bất biến).
+
+Audit được kiểm chứng là **không "pass rỗng"**: tôi chèn lại 2 lỗi, nó báo
+`2 CHECK(S) FAILED` đúng tên, rồi khôi phục → ALL PASSED.
+
+### Chưa kiểm chứng được
+
+- **CI chưa chạy.** Sandbox bị tạo lại giữa lượt, làm mất `~/.git-credentials`. Tôi đã khôi
+  phục `.git` (clone lại repo public), toolchain Swift 6.0.3, và submodules; nhưng **không
+  có PAT nên không push được**. Commit `59671c8` mới chỉ ở máy này. Cần bạn cấp lại PAT để
+  push và chạy CI. **Tôi không tuyên bố CI xanh.**
+- **Chưa chạy trên máy thật.** Mọi kết quả trên là test mô phỏng + audit tĩnh. Test xanh
+  không đồng nghĩa đúng trên thiết bị.
+
+---
+
+## F. Còn nợ
+
+1. **Thoát sandbox thật**: cần primitive ghi vật lý sống qua `pe()` + ghi qua `phystokv`.
+   Chưa làm. Đây là việc lớn, không phải vá vài dòng.
+2. **Push + CI**: chờ PAT.
+3. **`self_proc` làm ground truth cho resolver**: `KernelChainInvariants` chưa có field
+   `selfProc/selfTask/selfPmap`, dù engine đã tìm ra chúng (`source=engine offsets`). Thêm
+   vào sẽ cho resolver một mỏ neo mạnh hơn nhiều so với chỉ pid. Chưa làm đợt này.
+4. **Nhánh XNU đúng**: máy bạn là `8796.142.1.703.8`, Apple chỉ công bố `8796.141.3`. Các
+   prior vẫn từ nhánh khác. Không thể đối chiếu struct đúng nhánh bằng source; phải đo
+   trên máy.
+
+---
+
+## G. Bài học
+
+- **Một chuỗi lỗi mơ hồ là một lỗi thiết kế.** `"credential cross-check through proc_ro"`
+  không gọi tên hop nào, nên bộ tìm kiếm không thể hành động. Thông báo lỗi phải chỉ đúng
+  vào thứ có thể sửa được.
+- **Không gian tìm kiếm phải chứa chỗ hỏng.** Tìm lại 5 hop đã đúng trong khi chỗ gãy ở
+  hop thứ 6–9 là công cốc có bảo đảm. Đọc log phải đọc *thứ tự* hop, không chỉ đọc "failed".
+- **Bước dò phải theo loại field.** Field 32-bit dịch 4 byte; ép bước 8 làm một nửa vị trí
+  hợp lệ thành bất khả đạt.
+- **Field kề nhau trong cùng struct thì dịch cùng nhau.** Dò từng hop một không bao giờ
+  verify được cả chuỗi khi cả cụm cùng lệch.
+- **"Không có PPL" không có nghĩa là "ghi được".** RO zone là `VM_PROT_NONE` độc lập với
+  PPL. Phải đọc code tạo submap, đừng suy từ phần cứng.
+- **Một guard phải ràng buộc đúng thứ cơ chế đòi hỏi.** Guard align-8 đợt 35 không chỉ làm
+  hỏng exploit — nó tắt đúng cái ghi đang giữ máy khỏi panic.
