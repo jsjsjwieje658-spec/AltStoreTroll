@@ -179,8 +179,10 @@ Bốn hướng đọc log máy ở mục H của báo cáo 40 vẫn dùng đư�
 
 ## G. Còn nợ
 
-- Ba offset aperture chưa đo trên `8796.142.1` (`task.tasks`, `task.map`, `vm_map.pmap`);
-  probe aperture vẫn **OFF** đúng thiết kế.
+- ~~Ba offset aperture chưa đo trên `8796.142.1`.~~ **ĐÍNH CHÍNH đợt 43**: ghi quá rộng —
+  `task.map`/`vm_map.pmap` đã được engine đọc thành công trên máy; chỉ `task.tasks` chưa.
+  Đợt 43 cũng tìm ra ca `X == X` thứ ba trong `discoverMapOffsets()` và hai prior Swift sai.
+  Probe aperture vẫn **OFF** đúng thiết kế. Xem `BAO_CAO_DOT_43.md`.
 - `ke_kaddr.h` giữ `(address >> 40) == 0xFFFFFF` (A11-only) — hoãn có chủ ý.
 - **Đường ghi vẫn ĐÓNG**: `KE_ERR_READONLY`, `refused_read_only`, `hasPhysicalWrite: false`.
 - Nhánh XNU đúng (`8796.142.1.703.8`) không công bố; mọi layout vẫn đối chiếu `8796.141.3`.

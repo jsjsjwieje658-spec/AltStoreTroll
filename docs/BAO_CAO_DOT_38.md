@@ -205,8 +205,11 @@ dịch sai, và giá chỉ một lần đọc. Mọi đường sai đều trả 
 
 ## H. Còn nợ
 
-1. **Bốn offset chưa biết** trên `8796.142.1`: `task.tasks`, `task.map`, `vm_map.pmap`,
-   `pmap.type`. Phải đo trên máy bằng resolver, không đoán. Đây là điều kiện tiên quyết.
+1. ~~**Bốn offset chưa biết** trên `8796.142.1`.~~ **ĐÍNH CHÍNH đợt 43**: `pmap.type` bỏ
+   được (đợt 39); `task.map` **0x28** và `vm_map.pmap` **0x40** nay dẫn được từ header và đã
+   được engine đọc thành công trên máy; còn `task.tasks` **0x30** vẫn chưa phép đọc nào chạm
+   tới. Nguyên tắc "không đoán" vẫn giữ — đợt 43 thay phỏng đoán bằng **phép tính layout**.
+   Xem `BAO_CAO_DOT_43.md`.
 2. **Reader lowglo + walk page table** trong engine C: chưa viết. Chỉ có toán thuần.
 3. **Nối đường ghi**: chưa làm, và **không nên làm** trước khi (1) và (2) xong và read-back
    khớp trên máy thật. Audit hiện **chủ động fail** nếu có caller xuất hiện sớm.

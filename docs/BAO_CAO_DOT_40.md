@@ -228,8 +228,9 @@ Cả bốn đều là dữ liệu **đo được**, không phải phỏng đoán
 
 ## I. Còn nợ
 
-1. **Ba offset aperture** (`task.tasks`, `task.map`, `vm_map.pmap`) vẫn chưa đo; probe aperture
-   vẫn opt-in OFF và log xác nhận nó bị SKIP đúng như thiết kế.
+1. ~~**Ba offset aperture** vẫn chưa đo.~~ **ĐÍNH CHÍNH đợt 43**: `task.map`/`vm_map.pmap`
+   đã được engine đọc thành công trên máy; chỉ `task.tasks` (0x30) chưa. Probe aperture vẫn
+   opt-in OFF và log xác nhận nó bị SKIP đúng như thiết kế. Xem `BAO_CAO_DOT_43.md`.
 2. Nối `ke_kaddr.h` cho máy large-memory: cố ý hoãn.
 3. Đường ghi: vẫn đóng, không mở trước khi có read-back khớp trên máy thật.
 4. Nhánh XNU đúng (`8796.142.1.703.8`) không công bố; đối chiếu struct từ `8796.141.3`.

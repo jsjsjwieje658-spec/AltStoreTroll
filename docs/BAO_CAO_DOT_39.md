@@ -7,6 +7,16 @@ Nguồn: XNU `xnu-8796.141.3` (`pmap.c`, `pmap.h`, `proc_reg.h`, `lowglobals.h`,
 
 ---
 
+> **ĐÍNH CHÍNH (đợt 43, commit `f7842a1`).** Bảng ở mục B nói phép khớp
+> `task.map`/`vm_map.pmap` là "khớp exact 64-bit, không phải heuristic". Điều đó **không
+> đúng cho một cặp**: `self_pmap` do engine đọc ra qua `*(*(task + 0x28) + 0x40)`, nên cặp
+> `(0x28, 0x40)` khớp **theo cấu trúc** — `X == X`, không thể trượt. Chỉ những cặp **khác**
+> mới là bằng chứng. Hai prior nêu trong đợt này cũng sai: `vm_map.pmap` 0x20 → **0x40**,
+> `task.tasks` 0x38 → **0x30** (tính từ header). Phép chứng minh alias qua **hai địa chỉ**
+> thì vẫn độc lập, không bị ảnh hưởng. Xem `BAO_CAO_DOT_43.md`.
+
+---
+
 ## A. Kết luận ngắn
 
 Đợt 38 chứng minh cái thiếu là **một phép dịch địa chỉ**, không phải một primitive mới, và
@@ -31,7 +41,7 @@ Mọi chấp nhận đều neo vào một sự thật engine **đã** thiết l�
 | Bước | Neo vào đâu | Vì sao không phải đoán |
 |---|---|---|
 | Bias aperture | `pmap.tte − pmap.ttep` của **chính task ta** | `pmap_tt1_allocate` trả `phystokv(pa)` (`pmap.c:3401`); `ttep = ml_static_vtop(tte)` (`pmap.c:2947`) ⇒ `phystokv(pa) = pa + (tte − ttep)`. Đây là phép dịch kernel **đã thật sự làm**. |
-| `task.map`, `vm_map.pmap` | đi từ `selfTask` phải tới **đúng** địa chỉ `selfPmap` engine đã in | khớp **exact 64-bit**, không phải heuristic "trông hợp lý" |
+| `task.map`, `vm_map.pmap` | đi từ `selfTask` phải tới **đúng** địa chỉ `selfPmap` engine đã in | khớp **exact 64-bit** — nhưng **ĐÍNH CHÍNH đợt 43**: chỉ đúng cho cặp khác đường engine; cặp `(0x28, 0x40)` khớp theo cấu trúc (`X == X`) |
 | `task.tasks` | `next.prev == self` | bất biến danh sách hai chiều; nhiều offset thoả được, nên bước cuối phân định |
 | **Phép chứng minh** | `proc_ro.pr_proc` (+0x00) là backref về proc ta (`proc_ro.h`) | word ở `proc_ro+0` phải = `selfProc`, **và** word đọc qua alias cũng phải = `selfProc`. Hai lần đọc độc lập của cùng một ô vật lý, cùng khớp một giá trị 64-bit đã biết. |
 
@@ -182,9 +192,12 @@ các bất biến toán/logic giữ nguyên.
 
 ## G. Còn nợ
 
-1. **Ba offset chưa đo** trên `8796.142.1`: `task.tasks`, `task.map`, `vm_map.pmap`. Probe
-   **dò** chúng và chỉ chấp nhận khi khớp exact, nên nó là công cụ đo — nhưng phải chạy trên
-   máy để có số. (`pmap.type` đã bỏ được, xem B.1.)
+1. ~~**Ba offset chưa đo** trên `8796.142.1`: `task.tasks`, `task.map`, `vm_map.pmap`.~~
+   **ĐÍNH CHÍNH đợt 43**: `task.map` 0x28 và `vm_map.pmap` 0x40 **đã được engine đọc thành
+   công trên máy** (`self_pmap ≠ 0` trong log) và nay khớp layout tính từ header; chỉ
+   `task.tasks` (**0x30**, không phải 0x38) là chưa phép đọc nào chạm tới. Câu "probe là
+   công cụ đo" cũng cần dè dặt: với cặp của chính engine, phép dò **không đo gì**.
+   (`pmap.type` đã bỏ được, xem B.1.) Xem `BAO_CAO_DOT_43.md`.
 2. **Nối `ke_kaddr.h` cho máy large-memory**: cố ý hoãn. Guard hẹp ở đó là bảo vệ đường ghi
    A11; nới nó cần một quyết định riêng, không phải một sửa đổi tình cờ.
 3. **Đường ghi**: vẫn đóng, và **không nên mở** trước khi (1) xong và read-back khớp trên máy
