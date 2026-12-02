@@ -532,3 +532,64 @@ extension KernelChainResolverTests {
         XCTAssertLessThanOrEqual(r.readsPerformed, budget, "discovery must never exceed its budget")
     }
 }
+
+
+// MARK: - Round 42: the ground-truth check is independent because the anchors differ
+//
+// Round 41 found a check that was X == X: pr_task compared against a self_task the engine
+// had derived through that same word. The same question asked of the resolver's
+// proc == selfProc has a different answer, and the reason is worth pinning: the engine
+// walks from control_socket_pcb, the resolver from rw_socket_pcb, and poc.c:311 sets
+// control_socket_pcb = *(rw_socket_pcb + 0x20). Two different inpcbs.
+//
+// If those anchors are ever unified, the resolver's strongest check becomes a tautology
+// while still looking strong. These tests pin the separation; check_round42() pins the
+// C premise behind it.
+extension KernelChainResolverTests {
+
+    private func inv42(_ k: FakeKernel, selfProc: UInt64) -> KernelChainInvariants {
+        KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                              rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7,
+                              selfProc: selfProc)
+    }
+
+    /// The resolver must start at the RW anchor, never at the engine's control anchor.
+    func testTheResolverWalksFromTheRwAnchorNotTheControlAnchor() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: inv42(k, selfProc: k.proc), memory: k)
+        XCTAssertNotNil(r.resolve().chain)
+        XCTAssertEqual(k.readLog.first, k.inpcb + 0x40,
+                       "the first read must be rw_socket_pcb + inpcb.inp_socket")
+        XCTAssertFalse(k.readLog.contains(k.inpcb + 0x20),
+                       "deriving control_socket_pcb is the ENGINE's walk, not the resolver's")
+    }
+
+    /// Model the real graph: two distinct inpcbs, both leading to the same proc. The
+    /// engine used the control one, the resolver uses the RW one, and they agree.
+    func testTwoDistinctAnchorsAgreeingOnProcIsGenuineCorroboration() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags)
+        let controlInpcb: UInt64 = 0xffffffdfe95c4c00      // a DIFFERENT inpcb
+        k.set64(k.inpcb + 0x20, controlInpcb)              // poc.c:311
+        k.set64(controlInpcb + 0x40, k.socket)             // engine's path to the same proc
+        XCTAssertNotEqual(controlInpcb, k.inpcb, "the premise is that these are different objects")
+
+        let r = KernelChainResolver(invariants: inv42(k, selfProc: k.proc), memory: k)
+        XCTAssertNotNil(r.resolve().chain, "two independent paths reaching proc must resolve")
+        XCTAssertEqual(k.readLog.first, k.inpcb + 0x40)
+        XCTAssertFalse(k.readLog.contains(controlInpcb + 0x40),
+                       "the resolver must not walk the engine's path; that would be circular")
+    }
+
+    /// The check still has teeth: an engine proc the RW walk does not reach is rejected.
+    func testADisagreeingEngineProcIsStillRejected() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags)
+        let controlInpcb: UInt64 = 0xffffffdfe95c4c00
+        k.set64(k.inpcb + 0x20, controlInpcb)
+        let r = KernelChainResolver(invariants: inv42(k, selfProc: k.proc &+ 0x1000), memory: k)
+        XCTAssertNil(r.resolve().chain,
+                     "a different proc from the engine must defeat resolution, not be ignored")
+    }
+}
