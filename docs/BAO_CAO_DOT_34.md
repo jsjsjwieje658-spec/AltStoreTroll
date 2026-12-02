@@ -210,3 +210,70 @@ comment; giờ nó chỉ đếm directive ở đầu dòng.
 
 CI chỉ chứng minh **biên dịch + đóng gói + test logic**. Kết quả exploit phải do bạn
 chạy và gửi lại log.
+---
+
+## Phần F — Kết quả CI thật
+
+**Run [46824886206](https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46824886206)
+(commit `24c7fc0`): SUCCESS 3/3, xanh ngay lần đầu.**
+
+| Job | Kết quả | Lúc (UTC) |
+|---|---|---|
+| ForkKit tests (Linux) | **success** | 06:29:32 |
+| iOS build (Simulator) | **success** | 06:36:21 |
+| TrollStore .ipa (device, Release) | **success** | 06:41:54 |
+
+Tổng: 06:28:21 → 06:41:53 (**13 phút 32 giây**).
+
+### Bằng chứng engine ĐÃ vào binary
+
+Trích log job device — 10 file C được `CompileC`:
+
+```
+free_thread.o  ke_glue.o  kmem.o  krw.o  phys_oob.o
+poc.o  post_exploit.o  socket.o  surface.o  utils.o
+```
+
+Bốn file Swift mới cũng được biên dịch: `KernelExploitController`,
+`KernelExploitViewController`, `KernelOffsetDiscovery`, `ESignLaunchEscalator`.
+
+- Số dòng `error:` trong log device: **0**
+- `BUILD SUCCEEDED`: có
+- `-framework IOSurface`: có trong lệnh link
+
+### Bằng chứng việc loại khỏi simulator hoạt động
+
+Log job simulator: `poc.o` xuất hiện **0** lần (engine bị loại đúng), còn `ke_glue.o`
+**có** (bản stub). Nên cả hai nền tảng đều build được mà không cần `#if` rải trong Swift.
+
+### Artifact
+
+| Tên | Kích thước | Hết hạn |
+|---|---|---|
+| `AltStore-trollstore-ipa` | 51,1 MB | 2026-12-16 |
+| `ios-build-log` | 0,2 MB | 2026-12-09 |
+| `ios-device-build-log` | 0,1 MB | 2026-12-09 |
+
+---
+
+## Phần G — Cách dùng trên máy bạn
+
+1. Tải `AltStore-trollstore-ipa` từ trang run ở trên, cài bằng cách sideload như bạn vẫn làm.
+2. Mở app → **Settings → Alt Status → Kernel Exploit**.
+3. Xem khối **PARAMETERS** và **PREFLIGHT GATES** trước. Nó sẽ nói máy bạn đang bị chặn
+   ở cổng nào (ban đầu: `Opt-in` tắt).
+4. Bật **Opt in to kernel escalation**.
+5. Bật **Accept unverified offsets** — sẽ có alert nêu rõ nguy cơ panic. Đọc rồi xác nhận.
+6. Bấm **Run exploit — probe only** trước. Chế độ này **không ghi gì**, chỉ trả lời
+   "ClearSword có lấy được kernel r/w trên máy này không".
+7. Bấm nút **Log** trên navbar để xem log engine trực tiếp; **Share** để xuất toàn bộ.
+8. Nếu probe báo `Kernel read/write LIVE`, mới thử **Run exploit + escalate**.
+9. Gửi tôi file export (nút **Export report…**), hoặc file chẩn đoán như lần trước —
+   lần này nó sẽ có các khoá `kexp.*`.
+
+**Backup máy trước bước 6.** Nếu máy khởi động lại giữa lúc chạy, lần mở app sau sẽ
+có mục nói rõ bước nào đang chạy khi máy chết (journal được fsync trước mỗi bước),
+và cổng sẽ đòi bạn xác nhận lại trước khi cho thử lần nữa.
+
+Kết quả tôi cần biết để đi tiếp: `kexp.krw` là `live` hay `dead`, và nếu live thì
+`kexp.disc.csflags` / `kexp.disc.ucred` là `0x…` (khớp duy nhất) hay `ambiguous`/`not-found`.
