@@ -218,3 +218,70 @@ pháp. Đây là lớp lỗi chỉ lộ ra khi biên dịch bằng Xcode thật.
 - khôi phục → **exit 0**.
 
 Toàn bộ kiểm tra lại: 437 test pass, 8/8 audit OK, pbxproj 85 fork files, lint hợp lệ.
+
+### Lần 2 — run `46817245664` (commit `f6d68aa`): SUCCESS 3/3
+
+https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46817245664
+
+| Job | Kết quả | Thời điểm (UTC) |
+|---|---|---|
+| ForkKit tests (Linux) | **success** | 05:28:50 |
+| iOS build (AltStore target, Simulator) | **success** | 05:35:13 |
+| TrollStore .ipa (device, unsigned) | **success** | 05:42:54 |
+
+Tổng thời gian: 05:27:30 → 05:42:43 (**15 phút 13 giây**).
+
+**Bằng chứng trích từ log CI thật:**
+
+- `ios-build`: số dòng chứa `error:` = **0**; `BUILD SUCCEEDED` xuất hiện ở cả
+  `ios-build` và `trollstore-ipa`.
+- Không còn warning/error nào ở `iCloudAPI.swift`, `CloudKitAvailability.swift`,
+  `ALTObjCExceptionGuard.{h,m}`, `EntitlementReader.swift`.
+- Chốt chặn chạy trong CI:
+  `audit-cloudkit-usage: OK — 1 CKContainer construction(s), all behind
+  ALTObjCExceptionGuard.catching in AltStore/Fediverse/iCloudAPI.swift.`
+- `app-bridge-typecheck: OK — … type-checks against 41 ForkKit files.`
+- **437 XCTest** chạy trong CI (đếm 437 dòng `Testing AltStoreForkKitTests`;
+  dòng "Test run with 0 tests" là của swift-testing, không phải bộ XCTest).
+
+**Artifact:**
+
+| Tên | Kích thước | Hết hạn |
+|---|---|---|
+| `AltStore-trollstore-ipa` | 51,1 MB (53.547.337 byte) | 2026-12-16 |
+| `ios-build-log` | 0,2 MB | 2026-12-09 |
+| `ios-device-build-log` | 0,1 MB | 2026-12-09 |
+
+IPA bên trong: `AltStore-trollstore-unsigned.ipa`, 51 MB.
+
+### Bằng chứng quan trọng nhất: entitlement đã nằm trong binary
+
+Bước "Embed entitlements and package .ipa" chạy `ldid -S` rồi in lại blob bằng
+`ldid -e`. Log CI cho thấy **đúng thứ mà crash report nói là thiếu**:
+
+```xml
+<key>com.apple.developer.icloud-services</key>
+<array><string>CloudKit</string></array>
+<key>com.apple.developer.icloud-container-identifiers</key>
+<array>
+  <string>iCloud.io.altstore.AltStore.Sources</string>
+  <string>iCloud.io.altstore.AltStore.Mastodon</string>
+</array>
+<key>com.apple.developer.icloud-container-environment</key>
+<string>Production</string>
+```
+
+Nghĩa là: với IPA này, lớp 1 (`CloudKitAvailability`) sẽ đọc được entitlement và
+cho phép CloudKit chạy bình thường — tính năng Fediverse **không** bị vô hiệu hoá.
+Lớp gate chỉ chặn khi entitlement thật sự vắng, tức đúng trường hợp bản sideload
+đã crash.
+
+### Điều vẫn CHƯA được chứng minh
+
+- **Chưa chạy trên iPhone thật.** Máy này không có Xcode/iOS device; toàn bộ bằng
+  chứng trên là *biên dịch + đóng gói + test logic*, không phải kiểm thử runtime.
+- Chưa xác nhận app hết crash trên iPhone10,5 / iOS 16.7.16 của bạn. Cần bạn cài
+  IPA mới và mở app; nếu vẫn chết, gửi file `.ips` mới.
+- Nguồn gốc binary đã crash vẫn chưa đối chiếu được UUID với artifact CI.
+- Phần kernel exploit (đợt 30–32) vẫn chưa kiểm chứng trên thiết bị, như đã ghi ở
+  các báo cáo trước.
