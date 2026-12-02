@@ -231,6 +231,52 @@ pmap_ro_zone_memcpy_internal(...) {
 
 Tức là: muốn ghi RO zone, phải ghi qua **`phystokv(pa)`**, không qua địa chỉ ảo.
 
+**3b. Đã kiểm tra giả thuyết "A11 không PPL nên chỉ read-only về logic" — và nó SAI.**
+
+Tôi đã nghi ngờ chính lệnh từ chối của mình là over-constraint thứ ba, nên đi tìm xem
+trang RO có thật bị hạ quyền trong page table hay không. Câu trả lời là **CÓ**, và chuỗi
+bằng chứng khép kín:
+
+```c
+// pmap.c:5882 — pmap_enter_options()
+if ((pmap == kernel_pmap) && zone_spans_ro_va(v, v + pt_attr_page_size(pt_attr))) {
+    if (prot != VM_PROT_READ) {
+        panic("attempt to map RO zone VA 0x%llx with prot 0x%x", v, prot);
+    }
+    ro_va = true;
+}
+...
+// pmap.c:6314
+if (ro_va && kr == KERN_SUCCESS) {
+    pmap_phys_write_disable(v);
+}
+
+// pmap.c:11938 — chú thích của chính Apple:
+//   "For non-PPL devices, it simply makes all virtual mappings RO."
+static void pmap_phys_write_disable(vm_address_t va) {
+#if XNU_MONITOR
+    pmap_ppl_lockdown_page(va, PVH_FLAG_LOCKDOWN_RO, true);
+#else
+    pmap_page_protect(atop_kernel(kvtophys(va)), VM_PROT_READ);   // ← A11 đi đường này
+#endif
+}
+
+// pmap_page_protect_options_with_flush_range() — hạ quyền PTE thật:
+if (pmap == kernel_pmap) {
+    tmplate = ((spte & ~ARM_PTE_APMASK) | ARM_PTE_AP(AP_RONA));   // read-only, no-access
+}
+```
+
+Nghĩa là trên A11, PTE của trang RO được ghi lại thành `AP_RONA` — **chống ghi ở phần
+cứng**, không phải quy ước phần mềm. Một `memcpy` của kernel tới địa chỉ ảo đó sẽ fault.
+`KE_ERR_READONLY` là **đúng**, không phải over-constraint. Giả thuyết của tôi bị bác bỏ.
+
+Còn vì sao XNU vẫn ghi được qua `phystokv(pa)`: physical aperture là **static mapping**
+(bằng chứng: `pmap_pin_kernel_pages` panic `"attempt to pin static mapping"` khi
+`ckva == phystokv(pa)`), được dựng lúc boot và không nằm trong danh sách PV mà
+`pmap_page_protect` đi qua. Nên aperture vẫn ghi được trong khi zone VA đã thành RO.
+Đó chính là lý do XNU chọn đường aperture — và cũng là đường duy nhất còn lại cho ta.
+
 **4. Primitive của ta ghi qua địa chỉ ảo, và primitive vật lý đã bị tháo.**
 `setsockopt(ICMP6_FILTER)` là một `memcpy` của kernel tới địa chỉ ảo → gặp trang
 `VM_PROT_NONE` là fault. Còn primitive OOB vật lý thì bị tháo ở cuối `pe()`
@@ -302,6 +348,11 @@ chế) → `2 CHECK(S) FAILED` đúng tên. Khôi phục → ALL PASSED.
 - **Field kề nhau trong cùng struct thì dịch cùng nhau.** Dò từng hop một không bao giờ
   verify được cả chuỗi khi cả cụm cùng lệch.
 - **"Không có PPL" không có nghĩa là "ghi được".** RO zone là `VM_PROT_NONE` độc lập với
-  PPL. Phải đọc code tạo submap, đừng suy từ phần cứng.
+  PPL, và trên A11 PTE còn bị hạ thật thành `AP_RONA` qua `pmap_phys_write_disable`. Phải
+  đọc code tạo submap **và** code enter PTE, đừng suy từ phần cứng.
+- **Đi tìm bằng chứng để bác bỏ chính mình.** Tôi nghi lệnh từ chối của mình là
+  over-constraint thứ ba và đã đào tới PTE để kiểm tra. Kết quả bác bỏ giả thuyết đó.
+  Một lệnh từ chối được xác minh là đúng cũng là một kết quả có giá trị — nó chặn đứng
+  một hướng sửa sai sẽ panic máy bạn.
 - **Một guard phải ràng buộc đúng thứ cơ chế đòi hỏi.** Guard align-8 đợt 35 không chỉ làm
   hỏng exploit — nó tắt đúng cái ghi đang giữ máy khỏi panic.
