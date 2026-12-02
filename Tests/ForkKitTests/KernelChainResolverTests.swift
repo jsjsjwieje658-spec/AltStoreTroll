@@ -342,3 +342,107 @@ final class KernelChainResolverTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.contains("reads:") })
     }
 }
+
+// MARK: - Round 37: the failure the device actually reported
+//
+// văn bản-3.txt, build 2026-12-02-kernel-exploit-auto-offsets:
+//   resolver: prior chain failed at credential cross-check through proc_ro after 12 reads
+//   resolver: thread.t_ro: no candidate in ±0x40 verified
+//   ... all five hops "no candidate" ... 275 reads, 0 refused
+//
+// The engine had already resolved proc/task/pmap ("source=engine offsets") and pid
+// matched, so the first five hops were CORRECT. The break was in the proc_ro credential
+// hops — and round 36's hopOrder contained none of them. It re-searched five hops that
+// were already right and never looked at the broken one. Guaranteed to fail.
+extension KernelChainResolverTests {
+
+    /// A wrong p_ucred alone. Round 36 could not repair this; round 37 must.
+    func testSearchRepairsAWrongProcRoUcredOffset() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roUcred: 0x28)
+        let inv = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                        rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7)
+        let r = KernelChainResolver(invariants: inv, memory: k)
+        guard let chain = r.resolve().chain else {
+            return XCTFail("p_ucred 0x20 -> 0x28 must be repairable; log: \(r.logLines())")
+        }
+        XCTAssertEqual(chain.procRoPUcred, 0x28)
+        XCTAssertEqual(chain.selfUcred, k.ucred)
+    }
+
+    /// p_csflags is a 32-bit field. With round 36's fixed step of 8, a prior of 0x1c
+    /// could only reach 0x14/0x24/0x0c… — never 0x18 or 0x20. Half the plausible
+    /// positions were unreachable. Step must be 4 for scalars.
+    func testScalarHopUsesFourByteStepSoAdjacentPositionsAreReachable() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roCSFlags: 0x18)
+        let inv = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                        rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7)
+        let r = KernelChainResolver(invariants: inv, memory: k)
+        guard let chain = r.resolve().chain else {
+            return XCTFail("0x1c -> 0x18 is one 4-byte step; log: \(r.logLines())")
+        }
+        XCTAssertEqual(chain.procRoPCSFlags, 0x18)
+    }
+
+    /// p_csflags and p_ucred are adjacent fields of the same embedded proc_ro_data.
+    /// When it grows they shift TOGETHER, so no single-hop trial can ever verify the
+    /// whole chain. Stage C searches a shared delta.
+    func testSharedProcRoDataShiftIsRepaired() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roCSFlags: 0x24, roUcred: 0x28)
+        let inv = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                        rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7)
+        let r = KernelChainResolver(invariants: inv, memory: k)
+        guard let chain = r.resolve().chain else {
+            return XCTFail("a shared +8 proc_ro_data shift must be repairable; log: \(r.logLines())")
+        }
+        XCTAssertEqual(chain.procRoPCSFlags, 0x24)
+        XCTAssertEqual(chain.procRoPUcred, 0x28)
+    }
+
+    /// The search must start at the hop that actually failed, and say so.
+    func testTheFailingHopIsNamedAndSearchedFirst() {
+        let k = FakeKernel()
+        k.populate(pid: 1400, uid: uid, csFlags: csFlags, roUcred: 0x28)
+        let inv = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                        rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7)
+        let r = KernelChainResolver(invariants: inv, memory: k)
+        _ = r.resolve()
+        let log = r.logLines().joined(separator: "\n")
+        XCTAssertTrue(log.contains("proc_ro.p_ucred"),
+                      "the opaque 'credential cross-check through proc_ro' must be gone: \(log)")
+        XCTAssertFalse(log.contains("credential cross-check through proc_ro"))
+        XCTAssertTrue(log.contains("searching the failing hop first: proc_ro.p_ucred"), log)
+    }
+
+    /// Every credential hop must be reachable by the search, not just the five that
+    /// happened to be listed in round 36.
+    func testEveryCredentialHopIsSearchable() {
+        let cases: [(String, UInt64)] = [("p_proc_ro", 0x20), ("p_csflags", 0x18),
+                                        ("p_ucred", 0x28), ("cr_uid", 0x1c)]
+        for (name, value) in cases {
+            let k = FakeKernel()
+            switch name {
+            case "p_proc_ro": k.populate(pid: 1400, uid: uid, csFlags: csFlags, pProcRo: value)
+            case "p_csflags": k.populate(pid: 1400, uid: uid, csFlags: csFlags, roCSFlags: value)
+            case "p_ucred":   k.populate(pid: 1400, uid: uid, csFlags: csFlags, roUcred: value)
+            default:          k.populate(pid: 1400, uid: uid, csFlags: csFlags, crUid: value)
+            }
+            let inv = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                            rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7)
+            let r = KernelChainResolver(invariants: inv, memory: k)
+            XCTAssertNotNil(r.resolve().chain, "\(name) at 0x\(String(value, radix: 16)) must be repairable; log: \(r.logLines())")
+        }
+    }
+
+    /// Widening the search must not weaken the invariants: a wrong pid still fails.
+    func testWiderSearchStillRejectsAWrongPid() {
+        let k = FakeKernel()
+        k.populate(pid: 4321, uid: uid, csFlags: csFlags, roUcred: 0x28)
+        let inv = KernelChainInvariants(pid: 1400, uid: uid, csFlags: csFlags,
+                                        rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7)
+        let r = KernelChainResolver(invariants: inv, memory: k)
+        XCTAssertNil(r.resolve().chain, "pid 4321 != 1400 must never resolve")
+    }
+}
