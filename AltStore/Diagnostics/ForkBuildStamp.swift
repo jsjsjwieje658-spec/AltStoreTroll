@@ -276,7 +276,28 @@ enum ForkBuildStamp {
     ///      an error, because the offset scan performs hundreds of reads.
     ///   5. This stamp itself: it had not changed since 2026-11-30, so reports from rounds
     ///      30–33 were indistinguishable. Every round must bump it.
-    static let identifier = "2026-12-02-kernel-exploit-observable"
+    /// `kernel-exploit-no-reboot-autorun`: Round 35, driven by a real device panic log
+    /// (iPhone10,5 / iOS 16.7.16 20H392):
+    ///   copy_validate(0x16fed2778, 0x7000000008, 8) - kaddr not in kernel @copyio.c:194
+    ///   Panicked task ...: pid 1604: AltStore
+    ///   1. thread.t_ro corrected 0x358 -> 0x350 for the iOS 16 branch. The old value read
+    ///      8 bytes past the field, producing the garbage pointer in that panic.
+    ///   2. Every kernel address is validated before it is dereferenced (ke_kaddr.h), in
+    ///      the r/w primitive, the proc/task/pmap walk and the post-exploit stage. XNU
+    ///      PANICS on a non-kernel copyout address rather than returning an error, so an
+    ///      unchecked hop is a reboot, not a failed read.
+    ///   3. The kernel-base scan is bounded (was `while (true)` marching downward), the
+    ///      socket spray has a round budget, and the r/w primitive no longer spins on a
+    ///      socket error.
+    ///   4. Read-only credential stop: on iOS 15.2+ p_csflags/p_ucred live in proc_ro
+    ///      (read-only zone 5; ucred zone 7). A plain write there is a kernel data abort.
+    ///      The engine now refuses instead of attempting it, on the ground truth of
+    ///      xnu-8796.141.3 bsd/sys/proc_ro.h (csflags@0x1c, ucred@0x20).
+    ///   5. The exploit runs AUTOMATICALLY at launch, as requested, behind the same gates
+    ///      plus a disk-persisted circuit breaker: the attempt is recorded BEFORE the
+    ///      kernel is touched, so two panic-shaped attempts halt auto-run instead of
+    ///      looping launch/panic/reboot. Re-arm is manual, on the Kernel Exploit screen.
+    static let identifier = "2026-12-02-kernel-exploit-no-reboot-autorun"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

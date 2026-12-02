@@ -160,6 +160,12 @@ SOURCES = [
     # Derives post-exploit offsets from the live kernel, accepting only a UNIQUE match
     # against a value the process already knows (pid / csops cs_flags / uid).
     "AltStore/ForkKit/KernelExploit/KernelOffsetDiscovery.swift",
+    # Round 35: where the credential fields actually live (proc_ro, read-only zone) and
+    # whether a plain kernel write can reach them. Prevents the write that would panic.
+    "AltStore/ForkKit/KernelExploit/KernelCredentialLayout.swift",
+    # Round 35: the launch decision + the persisted circuit breaker that keeps auto-run
+    # from becoming a launch/panic/reboot loop.
+    "AltStore/ForkKit/KernelExploit/KernelExploitAutoRun.swift",
     # The screen the user asked for: verdict, gates, parameters, patch plan, engine log.
     "AltStore/Diagnostics/KernelExploitController.swift",
     "AltStore/Diagnostics/KernelExploitViewController.swift",

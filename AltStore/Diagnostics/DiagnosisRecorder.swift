@@ -425,6 +425,26 @@ final class DiagnosisRecorder {
         evidence.append(DiagnosisEvidence(key: "kexp.verifiedProfile", value: KernelOffsetProfile.current() == nil ? "none" : "loaded"))
         evidence.append(DiagnosisEvidence(key: "kexp.gateRefusal", value: kernel.preflight?.refusal?.rawValue ?? "none"))
         evidence.append(DiagnosisEvidence(key: "kexp.verdict", value: kernel.verdict))
+        // Round 35: auto-run state, so an exported report explains why the launch run did
+        // or did not happen — including after a reboot, which is when it matters most.
+        let autoState = kernel.autoRunState
+        evidence.append(DiagnosisEvidence(key: "kexp.autoRun.unfinished",
+                                          value: "\(autoState.unfinishedAttempts)/\(KernelExploitAutoRunState.attemptLimit)"))
+        evidence.append(DiagnosisEvidence(key: "kexp.autoRun.probablePanic",
+                                          value: autoState.probablePanic ? "yes" : "no"))
+        evidence.append(DiagnosisEvidence(key: "kexp.autoRun.succeededBuild",
+                                          value: autoState.succeededBuild ?? "none"))
+        let osForCreds = ProcessInfo.processInfo.operatingSystemVersion
+        let credLayout = KernelCredentialLayout.resolve(major: osForCreds.majorVersion,
+                                                        minor: osForCreds.minorVersion)
+        evidence.append(DiagnosisEvidence(key: "kexp.creds.readOnly",
+                                          value: credLayout.credentialsAreReadOnly ? "yes" : "no"))
+        evidence.append(DiagnosisEvidence(key: "kexp.creds.writable",
+                                          value: credLayout.canWriteCredentials(hasPhysicalWrite: false) ? "yes" : "no"))
+        evidence.append(DiagnosisEvidence(key: "kexp.creds.procRoCSFlags",
+                                          value: "0x" + String(credLayout.procRoPCSFlags, radix: 16)))
+        evidence.append(DiagnosisEvidence(key: "kexp.creds.procRoUcred",
+                                          value: "0x" + String(credLayout.procRoPUcred, radix: 16)))
         if let probe = kernel.probe {
             evidence.append(DiagnosisEvidence(key: "kexp.krw", value: probe.krwLive ? "live" : "dead"))
             evidence.append(DiagnosisEvidence(key: "kexp.kernelBase", value: "0x" + String(probe.kernelBase, radix: 16)))

@@ -634,6 +634,8 @@
 		F0E0A3DEE5454D28AF8A625B /* surface.c in Sources */ = {isa = PBXBuildFile; fileRef = F0DB90D8C0DFAF0B1958B27C /* surface.c */; };
 		F036CA03258F2133745B69D5 /* free_thread.c in Sources */ = {isa = PBXBuildFile; fileRef = F05794B8B2D8205285B0F886 /* free_thread.c */; };
 		F08C8ADCA423F2F584D0D801 /* utils.c in Sources */ = {isa = PBXBuildFile; fileRef = F06FC0BC6AB8CA3A96EDCB5A /* utils.c */; };
+		F02B010DF5EA2D8DF0115937 /* KernelCredentialLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */; };
+		F05C4310A12FAFD26FBECAE6 /* KernelExploitAutoRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1444,6 +1446,8 @@
 		F0DB90D8C0DFAF0B1958B27C /* surface.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = surface.c; path = "AltStore/KernelExploit/ClearSword/surface.c"; sourceTree = SOURCE_ROOT; };
 		F05794B8B2D8205285B0F886 /* free_thread.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = free_thread.c; path = "AltStore/KernelExploit/ClearSword/free_thread.c"; sourceTree = SOURCE_ROOT; };
 		F06FC0BC6AB8CA3A96EDCB5A /* utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = utils.c; path = "AltStore/KernelExploit/ClearSword/utils.c"; sourceTree = SOURCE_ROOT; };
+		F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelCredentialLayout.swift; path = "AltStore/ForkKit/KernelExploit/KernelCredentialLayout.swift"; sourceTree = SOURCE_ROOT; };
+		F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitAutoRun.swift; path = "AltStore/ForkKit/KernelExploit/KernelExploitAutoRun.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1653,6 +1657,8 @@
 				F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */,
 				F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */,
 				F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */,
+				F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */,
+				F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */,
 				F0472575A1872D596B704917 /* KernelExploitController.swift */,
 				F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */,
 				F0D82FB014E6158752210835 /* ke_glue.c */,
@@ -1669,6 +1675,8 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
 
 
 
@@ -3809,6 +3817,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F02B010DF5EA2D8DF0115937 /* KernelCredentialLayout.swift in Sources */,
+				F05C4310A12FAFD26FBECAE6 /* KernelExploitAutoRun.swift in Sources */,
 				F0F1EC1E0BCB3355921B8C7D /* ESignEnvironment.swift in Sources */,
 				F0B81564725723AB1F1CCE98 /* ESignLaunchEscalator.swift in Sources */,
 				F072A2675755DB47B5B26C56 /* KernelOffsetProfile.swift in Sources */,

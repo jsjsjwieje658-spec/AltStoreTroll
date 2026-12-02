@@ -69,11 +69,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         KernelExploitDiagnostics.shared.reportPreviousRunAtLaunch()
 
         // Round 34: route the engine's own log lines into the escalation buffer, and
-        // evaluate the gate chain ONCE so the Kernel Exploit screen (and the exported
-        // diagnosis) can explain the situation even before any run. This only READS —
-        // it does not start the exploit. Nothing runs until the user opts in and taps Run.
-        KernelExploitController.shared.installEngineLogSink()
-        KernelExploitController.shared.refreshPreflight(mode: .probe)
+        // ROUND 35 — the exploit now runs automatically when the app opens, as requested.
+        // The previous contract ("nothing runs until the user taps Run") was replaced, and
+        // scripts/kernel-exploit-check.py was rewritten to assert the new one.
+        //
+        // Auto-run is not unconditional: it goes through the same fail-closed gate chain as
+        // a manual run, and a circuit breaker persisted to disk BEFORE the kernel is touched
+        // halts it after two attempts that never finished — the signature of a device panic.
+        // Without that ordering a bad offset would produce a launch/panic/reboot loop.
+        //
+        // On iOS 16.7.16 / A11 the automatic run is a read-only probe: p_csflags and p_ucred
+        // are in read-only zones, so the write stage refuses rather than rebooting the phone.
+        KernelExploitController.shared.autoRunOnLaunch()
 
         // Round 22: make the journal readable without Settings. Build 93's crash could not be
         // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the

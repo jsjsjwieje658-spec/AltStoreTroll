@@ -39,6 +39,23 @@ jobs:
           fi
           python3 scripts/app-bridge-typecheck.py
 
+      # Round 35. The pure-C safety math and the kernel-address guard were only ever run
+      # by hand, so CI could not catch a regression in them. Both headers are freestanding
+      # (no iOS SDK), so they compile and run here in seconds. test_ke_kaddr pins the exact
+      # address from the user's panic log: 0x7000000008 must be refused, while the real
+      # kernel text/zone-map addresses from the same log must still be accepted.
+      - name: Kernel C safety tests
+        run: |
+          cc -I AltStore/KernelExploit Tests/KernelExploitC/test_ke_math.c -o /tmp/test_ke_math
+          /tmp/test_ke_math
+          cc -I AltStore/KernelExploit Tests/KernelExploitC/test_ke_kaddr.c -o /tmp/test_ke_kaddr
+          /tmp/test_ke_kaddr
+
+      # Round 35. The launch contract was reversed (auto-run is now required), so the
+      # audit that guards it must run in CI, not just locally.
+      - name: Kernel exploit contract audit
+        run: python3 scripts/kernel-exploit-check.py
+
   # ---------------------------------------------------------------- iOS compile
   # Compiles the real AltStore app target (UIKit, storyboards, SPM deps,
   # submodules) exactly as Xcode would. Signing is disabled: this job proves the
