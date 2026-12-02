@@ -1,7 +1,8 @@
 # Báo cáo đợt 40 — Chín hop "fail" thật ra là MỘT field, và cách làm nó tự giải thích
 
-Commit: đợt này, trên `8e6ea4f`. Nguồn: XNU `xnu-8796.141.3` (`proc_ro.h`), và log máy thật
-`Logexploit.txt` ngày 2026-12-02 (iPhone10,5 / 16.7.16 / 20H392, pid 624, uid 501).
+Commit: **`3d2ed0e`**, trên `8e6ea4f`. Đã push; CI xanh 3/3 job ngay attempt 1 (xem G.1).
+Nguồn: XNU `xnu-8796.141.3` (`proc_ro.h`), và log máy thật `Logexploit.txt` ngày 2026-12-02
+(iPhone10,5 / 16.7.16 / 20H392, pid 624, uid 501).
 
 ---
 
@@ -171,6 +172,21 @@ giấy phép để patch.
 
 **Non-vacuity**: chèn 3 lỗi (bỏ yêu cầu `pr_task`, quay lại tra `0x1c`, không chạy probe ở
 đường `notFound`) ⇒ **3 CHECK FAILED đúng tên** ⇒ khôi phục ALL PASSED.
+
+### G.1 CI
+
+Run **46923268678** — `3d2ed0e`. **Cả 3 job success ngay attempt 1**, không cần rerun:
+ForkKit tests (Linux), iOS build (AltStore target), TrollStore `.ipa`. Artifact
+`AltStore-trollstore-ipa` **51.2 MiB**.
+
+Ba commit trước đó, để đối chiếu: `33380b9` xanh ở attempt 2, `fc8b14b` xanh ở attempt 1,
+`8e6ea4f` xanh ở attempt 2. Hai lần phải rerun đều vì **hết runner macOS** — job bị
+`cancelled` với **0 step** và `runner_name` rỗng sau đúng 15 phút chờ, tức là chưa từng chạy.
+Không sửa code cho một lỗi biên dịch không tồn tại.
+
+**CI xanh ≠ đúng trên máy thật.** Engine C là device-only; CI chỉ chứng minh nó biên dịch và
+các bất biến logic giữ nguyên. Giá trị của đợt 40 nằm ở chỗ lần chạy probe kế tiếp trên máy
+sẽ **in ra** object nào là `proc_ro` và field nào lệch.
 
 ---
 
