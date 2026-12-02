@@ -147,8 +147,16 @@ nếu ai thống nhất hai anchor — kể cả khi người đó không đọc
 
 ## H. Còn nợ
 
-- Ba offset aperture chưa đo trên `8796.142.1` (`task.tasks`, `task.map`, `vm_map.pmap`);
-  probe aperture vẫn **OFF** đúng thiết kế.
+- ~~Ba offset aperture chưa đo trên `8796.142.1` (`task.tasks`, `task.map`, `vm_map.pmap`).~~
+  **ĐÍNH CHÍNH (đợt 43): phát biểu này GHI QUÁ RỘNG.** Log máy có
+  `self_pmap = 0xffffffdfeab8fa10` ≠ 0, mà `pmap_from_task()` (`kmem.c:61–76`) chỉ trả về
+  giá trị đó sau khi **cả hai** phép đọc `*(task + 0x28)` và `*(map + 0x40)` vượt
+  `ke_kaddr_plausible`. Vậy `task.map` và `vm_map.pmap` **đã được engine đọc thành công
+  trên máy**; chỉ `task.tasks` là chưa từng được bất kỳ phép đọc nào chạm tới (engine
+  không dùng nó, probe aperture OFF). Đợt 43 còn tính lại layout từ header và tìm ra
+  **hai prior Swift sai** (`vm_map.pmap` 0x20 → **0x40**, `task.tasks` 0x38 → **0x30**),
+  cùng ca `X == X` thứ ba trong `discoverMapOffsets()`. Xem `BAO_CAO_DOT_43.md`.
+  Probe aperture vẫn **OFF** đúng thiết kế.
 - `ke_kaddr.h` giữ `(address >> 40) == 0xFFFFFF` (A11-only) — hoãn có chủ ý.
 - **Đường ghi vẫn ĐÓNG**: `KE_ERR_READONLY`, `refused_read_only`, `hasPhysicalWrite: false`.
 - Nhánh XNU đúng (`8796.142.1.703.8`) không công bố; layout vẫn đối chiếu `8796.141.3`.

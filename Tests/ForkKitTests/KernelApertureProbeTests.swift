@@ -468,3 +468,132 @@ final class KernelApertureProbeTests: XCTestCase {
         XCTAssertEqual(KernelApertureConstants.lowgloOffVmFirstPhys, 0x20D0)
     }
 }
+// MARK: - Round 43: the engine's own map path is not evidence
+//
+// ke_glue.c produces self_pmap with pmap_from_task(): *(*(task + task_map) + 0x40),
+// task_map = 0x28 (utils.c, in the "same for all" block), 0x40 hardcoded in kmem.c.
+// discoverMapOffsets() accepts a pair when re-reading it yields cfg.selfPmap, and that
+// pair is inside the candidate set — so it matches BY CONSTRUCTION. Round 42 pinned the
+// resolver's anchor premise but swept past this one. These tests pin the honest reading.
+extension KernelApertureProbeTests {
+
+    private func probe43(_ k: FakeApertureKernel) -> KernelApertureProbe {
+        KernelApertureProbe(config: k.config(), memory: k)
+    }
+
+    /// The engine's constants must be what the config claims, or the independence test
+    /// below would compare against the wrong pair and quietly pass.
+    func testTheConfigDefaultsMatchHowTheEngineActuallyReadSelfPmap() {
+        let k = FakeApertureKernel()
+        let cfg = k.config()
+        XCTAssertEqual(cfg.selfPmapSourceTaskMap, 0x28, "utils.c: g_offsets.task_map = 0x28")
+        XCTAssertEqual(cfg.selfPmapSourceVmMapPmap, 0x40, "kmem.c: early_kread64(task_map + 0x40)")
+    }
+
+    /// A world where ONLY the engine's path matches: the probe still works, but it must
+    /// not claim it verified anything. Before round 43 this reported a verified offset.
+    func testTheEnginesOwnMapPathIsNotIndependentEvidence() {
+        let k = FakeApertureKernel()
+        k.vmMapPmapOff = 0x40          // exactly where the engine read it
+        k.populate()
+        let p = probe43(k)
+        guard let f = p.run().finding else { return XCTFail("the engine's path must still be usable") }
+        XCTAssertEqual(f.taskMapOffset, 0x28)
+        XCTAssertEqual(f.vmMapPmapOffset, 0x40)
+        XCTAssertFalse(f.mapOffsetsIndependent,
+                       "re-reading the engine's own path proves nothing about the offsets")
+        XCTAssertEqual(f.evidence["mapOffsetsIndependent"], "no (the engine's own path)")
+        XCTAssertTrue(p.logLines().contains { $0.contains("NO independent evidence") },
+                      "the log must say the discovery produced no independent evidence")
+        XCTAssertTrue(p.logLines().contains { $0.contains("0 independent, 1 re-read") },
+                      p.logLines().joined(separator: "\n"))
+    }
+
+    /// A SECOND pair reaching the same self_pmap is real corroboration: the engine never
+    /// read through it, so agreeing is information. This is what "verified" may mean.
+    func testASecondMatchingMapPairIsGenuineCorroboration() {
+        let k = FakeApertureKernel()
+        k.populate()                                     // plants the Swift prior 0x20
+        k.set64(k.selfMap + 0x40, k.selfPmap)            // and the engine's 0x40
+        k.set64(k.kernelMap + 0x40, k.kernelPmap)
+        let p = probe43(k)
+        guard let f = p.run().finding else { return XCTFail("must still prove") }
+        XCTAssertEqual(f.vmMapPmapOffset, 0x20, "the independent pair is preferred")
+        XCTAssertTrue(f.mapOffsetsIndependent, "0x20 is not the path the engine read")
+        XCTAssertEqual(f.evidence["mapOffsetsIndependent"], "yes")
+        XCTAssertTrue(p.logLines().contains { $0.contains("1 independent, 1 re-read") },
+                      p.logLines().joined(separator: "\n"))
+        XCTAssertFalse(p.logLines().contains { $0.contains("NO independent evidence") })
+    }
+
+    /// Round 43b. The 0x20-vs-0x40 conflict is RESOLVED from the headers, not by a vote:
+    /// _vm_map = lck_rw_t lock (16) + vm_map_header hdr (0x30, rb_head_store included)
+    /// => pmap at 0x40. And task.map/tasks are adjacent, so tasks == map + 8 == 0x30.
+    /// The old priors (0x20, 0x38) were simply wrong.
+    func testThePriorsMatchTheSourceDerivedLayout() {
+        XCTAssertEqual(KernelApertureConfig.priorTaskMap, 0x28, "task.h:186")
+        XCTAssertEqual(KernelApertureConfig.priorVmMapPmap, 0x40,
+                       "vm_map.h:491 — lock 0x10 + hdr 0x30; 0x20 was wrong")
+        XCTAssertEqual(KernelApertureConfig.priorTaskTasks, 0x30,
+                       "task.h:187 — adjacent to map; 0x38 was wrong")
+        XCTAssertEqual(KernelApertureConfig.priorTaskTasks, KernelApertureConfig.priorTaskMap + 8,
+                       "queue_chain_t tasks immediately follows vm_map_t map")
+        XCTAssertEqual(KernelApertureConfig.priorVmMapPmap,
+                       FakeApertureKernel().config().selfPmapSourceVmMapPmap,
+                       "the prior and the engine's path must agree now")
+    }
+
+    /// The divergence branch must still work: if a caller claims the engine read through
+    /// some other offset, the log says so instead of silently trusting it.
+    func testADivergentEnginePathIsFlagged() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let cfg = KernelApertureConfig(selfTask: k.selfTask, selfPmap: k.selfPmap,
+                                       selfProc: k.selfProc, selfProcRo: k.selfProcRo,
+                                       selfPmapSourceVmMapPmap: 0x20)
+        let p = KernelApertureProbe(config: cfg, memory: k)
+        _ = p.run()
+        XCTAssertTrue(p.logLines().contains { $0.contains("DIVERGENT") },
+                      "a config that disagrees with the derived prior must be flagged:\n"
+                        + p.logLines().joined(separator: "\n"))
+    }
+
+    /// With corroboration available, the pair actually USED must be the independent one,
+    /// not the engine's guaranteed re-read.
+    func testAnIndependentPairIsPreferredOverTheEnginesPath() {
+        let k = FakeApertureKernel()
+        k.vmMapPmapOff = 0x40                            // engine path matches
+        k.populate()
+        k.set64(k.selfMap + 0x20, k.selfPmap)            // a second, independent pair
+        k.set64(k.kernelMap + 0x20, k.kernelPmap)
+        let p = probe43(k)
+        guard let f = p.run().finding else { return XCTFail("must prove") }
+        XCTAssertEqual(f.vmMapPmapOffset, 0x20, "the corroborated pair must be tried first")
+        XCTAssertTrue(f.mapOffsetsIndependent)
+    }
+
+    /// The guard on mapPairs.isEmpty is a sanity net, not a verification step. Prove it
+    /// can still fire when the world genuinely does not reach self_pmap.
+    func testTheMapGuardStillFiresWhenNothingReachesSelfPmap() {
+        let k = FakeApertureKernel()
+        k.vmMapPmapOff = 0x40
+        k.populate()
+        k.set64(k.selfMap + 0x40, k.kernelPmap)   // even the engine's path now disagrees
+        guard case .unproven(let reason) = probe43(k).run() else {
+            return XCTFail("must be unproven when no pair reaches self_pmap")
+        }
+        XCTAssertTrue(reason.contains("task.map") || reason.contains("vm_map.pmap"), reason)
+    }
+
+    /// Nothing about round 43 may open a write path: the probe stays read-only.
+    func testRound43KeepsTheProbeReadOnly() {
+        let k = FakeApertureKernel()
+        k.vmMapPmapOff = 0x40
+        k.populate()
+        let p = probe43(k)
+        guard let f = p.run().finding else { return XCTFail("must prove") }
+        XCTAssertEqual(f.evidence["written"], "none")
+        XCTAssertEqual(k.get64(k.aliasOfProcRo), k.selfProc, "the aliased word is untouched")
+        XCTAssertTrue(p.logLines().contains { $0.contains("READ-ONLY") })
+    }
+}
