@@ -1,0 +1,412 @@
+//
+//  KernelApertureProbeTests.swift
+//  Round 39. A fake kernel with real page tables, so the READ-ONLY aperture probe can be
+//  exercised without a device — including the two defects I found in my own first draft.
+//
+//  The addresses are shaped like the reporting device's log (iPhone10,5 / 16.7.16):
+//  kernel VAs with the top 24 bits set, 16 KiB pages, zone objects near each other.
+//
+
+import XCTest
+@testable import AltStoreForkKit
+
+/// Sparse kernel memory with a `readLog`, so "it never writes" and "it stays in budget"
+/// are assertions rather than claims.
+final class FakeApertureKernel: KernelMemoryReading {
+    private var words: [UInt64: UInt64] = [:]
+    private(set) var readLog: [UInt64] = []
+    var refusing: Set<UInt64> = []
+
+    // Anchors, shaped like the device log.
+    let selfTask: UInt64   = 0xffffffe198406000
+    let kernelTask: UInt64 = 0xffffffe198400000
+    let selfPmap: UInt64   = 0xffffffe198500000
+    let kernelPmap: UInt64 = 0xffffffe198501000
+    let selfMap: UInt64    = 0xffffffe198700000
+    let kernelMap: UInt64  = 0xffffffe198701000
+    let selfProc: UInt64   = 0xffffffe198407000
+    /// Page offset 0x40, so preserving the offset is actually tested.
+    let selfProcRo: UInt64 = 0xffffffe198600040
+
+    // Aperture: VA = PA + bias.
+    let apertureBase: UInt64 = 0xffffffe000000000
+    let firstPhys: UInt64    = 0x800000000
+    var bias: UInt64 { apertureBase - firstPhys }
+
+    let selfRootPA: UInt64   = 0x811000000
+    let kernelRootPA: UInt64 = 0x810000000
+    let l1PA: UInt64         = 0x810004000
+    let l2PA: UInt64         = 0x810008000
+    let l3PA: UInt64         = 0x81000c000
+    /// The physical page backing proc_ro.
+    let procRoPagePA: UInt64 = 0x820000000
+
+    var taskMapOff: UInt64 = 0x28
+    var vmMapPmapOff: UInt64 = 0x20
+    var taskTasksOff: UInt64 = 0x38
+
+    func set64(_ address: UInt64, _ value: UInt64) { words[address & ~7] = value }
+    func get64(_ address: UInt64) -> UInt64 { words[address & ~7] ?? 0 }
+    func va(_ pa: UInt64) -> UInt64 { pa + bias }
+
+    func read64(_ address: UInt64) -> UInt64? {
+        readLog.append(address)
+        if refusing.contains(address & ~7) { return nil }
+        return words[address & ~7] ?? 0
+    }
+
+    var aliasOfProcRo: UInt64 { va(procRoPagePA) + (selfProcRo & 0x3FFF) }
+    /// What the OLD, buggy walk would have produced by stopping at L2.
+    var aliasIfStoppedAtL2: UInt64 { va(l3PA) + (selfProcRo & 0x3FFF) }
+
+    /// Build a consistent world: two tasks in a circular list, our pmap root zeroed (as
+    /// XNU does), and a full L0→L1→L2→L3 walk under the kernel pmap.
+    func populate(kernelRootWorks: Bool = true, aliasWord: UInt64? = nil) {
+        // proc_ro.pr_proc — the known backref, through the zone VA.
+        set64(selfProcRo, selfProc)
+
+        // Our own pmap root pair: the bias calibration source.
+        set64(selfPmap + 0x00, va(selfRootPA))
+        set64(selfPmap + 0x08, selfRootPA)
+        // User root is zeroed (pmap.c:2951-2953) — leave every entry 0.
+
+        // task.map → vm_map.pmap
+        set64(selfTask + taskMapOff, selfMap)
+        set64(selfMap + vmMapPmapOff, selfPmap)
+        set64(kernelTask + taskMapOff, kernelMap)
+        set64(kernelMap + vmMapPmapOff, kernelPmap)
+
+        // task.tasks: a two-element circular list, so next.prev == self holds.
+        set64(selfTask + taskTasksOff, kernelTask)
+        set64(selfTask + taskTasksOff + 8, kernelTask)
+        set64(kernelTask + taskTasksOff, selfTask)
+        set64(kernelTask + taskTasksOff + 8, selfTask)
+
+        // Kernel pmap root pair + the page tables.
+        set64(kernelPmap + 0x00, va(kernelRootPA))
+        set64(kernelPmap + 0x08, kernelRootPA)
+
+        let l0i = (selfProcRo >> 47) & 0x7FF
+        let l1i = (selfProcRo >> 36) & 0x7FF
+        let l2i = (selfProcRo >> 25) & 0x7FF
+        let l3i = (selfProcRo >> 14) & 0x7FF
+
+        set64(va(kernelRootPA) + l0i * 8, l1PA | 0x3)   // valid | table
+        set64(va(l1PA) + l1i * 8, l2PA | 0x3)
+        set64(va(l2PA) + l2i * 8, l3PA | 0x3)
+        set64(va(l3PA) + l3i * 8, procRoPagePA | 0x3)   // leaf PTE
+
+        // The aperture alias reads back the same storage.
+        set64(aliasOfProcRo, aliasWord ?? selfProc)
+
+        if !kernelRootWorks {
+            set64(va(kernelRootPA) + l0i * 8, 0)
+        }
+    }
+
+    func config(readBudget: Int = 2048, maxTasks: Int = 48,
+                readLowglo: Bool = false) -> KernelApertureConfig {
+        KernelApertureConfig(selfTask: selfTask, selfPmap: selfPmap, selfProc: selfProc,
+                             selfProcRo: selfProcRo, readBudget: readBudget,
+                             maxTasks: maxTasks, readLowglo: readLowglo)
+    }
+
+    /// Install a valid lowglo block whose aperture description yields `agreesBias`.
+    func populateLowglo(base: UInt64, agreesBias: Bool) {
+        set64(base + 0x2080, 0xC0DEC0DE)
+        set64(base + 0x20C8, 14)
+        set64(base + 0x20D0, firstPhys)
+        set64(base + 0x20D8, firstPhys + 0x400000000)
+        set64(base + 0x20E0, agreesBias ? apertureBase : apertureBase + 0x4000)
+        set64(base + 0x20E8, apertureBase + 0x400000000)
+    }
+}
+
+final class KernelApertureProbeTests: XCTestCase {
+
+    private func probe(_ k: FakeApertureKernel, readBudget: Int = 2048,
+                       maxTasks: Int = 48, readLowglo: Bool = false) -> KernelApertureProbe {
+        KernelApertureProbe(config: k.config(readBudget: readBudget, maxTasks: maxTasks,
+                                             readLowglo: readLowglo), memory: k)
+    }
+
+    // MARK: The happy path — and the L3 regression
+
+    /// This pins the defect in my first draft: the walk used `startLevel..<3` and treated
+    /// L2 as the leaf, so it returned the L3 TABLE address masked as a PTE and never read
+    /// the real PTE. With that bug the alias would be `aliasIfStoppedAtL2`, whose contents
+    /// are a PTE value, not self_proc — so the proof would fail and this test would not pass.
+    func testProvesTheAliasThroughAFullFourLevelWalk() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let p = probe(k)
+        guard let f = p.run().finding else {
+            return XCTFail("expected a proven translation, got \(p.run())")
+        }
+        XCTAssertEqual(f.procRoPagePA, k.procRoPagePA, "must read the L3 PTE, not stop at L2")
+        XCTAssertNotEqual(f.alias, k.aliasIfStoppedAtL2, "the L2-stop bug must not reproduce")
+        XCTAssertEqual(f.alias, k.aliasOfProcRo)
+        XCTAssertEqual(f.bias, k.bias)
+        XCTAssertEqual(f.kernelPmap, k.kernelPmap)
+        XCTAssertEqual(f.kernelTask, k.kernelTask)
+        XCTAssertEqual(f.provenBackref, k.selfProc)
+        XCTAssertEqual(f.startLevel, 0)
+    }
+
+    func testThePageOffsetIsPreserved() {
+        let k = FakeApertureKernel()
+        k.populate()
+        guard let f = probe(k).run().finding else { return XCTFail("no proof") }
+        XCTAssertEqual(f.alias & 0x3FFF, k.selfProcRo & 0x3FFF)
+        XCTAssertNotEqual(f.alias, k.selfProcRo, "the alias must be a DIFFERENT address")
+    }
+
+    func testEvidenceSaysNothingWasWritten() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let p = probe(k)
+        guard let f = p.run().finding else { return XCTFail("no proof") }
+        XCTAssertEqual(f.evidence["written"], "none")
+        XCTAssertTrue(p.logLines().contains { $0.contains("nothing written") })
+        XCTAssertTrue(p.logLines().contains { $0.contains("READ-ONLY") })
+    }
+
+    /// The protocol has no write method at all, so "never writes" is structural. Assert the
+    /// observable consequence too: every address touched was a read, and the aliased word
+    /// in the fake is unchanged.
+    func testTheAliasedWordIsUntouched() {
+        let k = FakeApertureKernel()
+        k.populate()
+        _ = probe(k).run()
+        XCTAssertEqual(k.get64(k.aliasOfProcRo), k.selfProc)
+        XCTAssertEqual(k.get64(k.selfProcRo), k.selfProc)
+        XCTAssertFalse(k.readLog.isEmpty)
+    }
+
+    // MARK: Refusals — no kernel read at all
+
+    func testRefusesWhenAnAnchorIsMissing() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let cfg = KernelApertureConfig(selfTask: 0, selfPmap: k.selfPmap,
+                                       selfProc: k.selfProc, selfProcRo: k.selfProcRo)
+        let p = KernelApertureProbe(config: cfg, memory: k)
+        XCTAssertEqual(p.run(), .refused(reason: "the engine did not establish self_task / self_pmap / "
+                                               + "self_proc / proc_ro, so there is nothing to anchor a proof to"))
+        XCTAssertTrue(k.readLog.isEmpty, "a refusal must not touch the kernel")
+    }
+
+    func testRefusesANonKernelAnchor() {
+        let k = FakeApertureKernel()
+        k.populate()
+        // The address from the user's panic log: not a kernel VA.
+        let cfg = KernelApertureConfig(selfTask: k.selfTask, selfPmap: k.selfPmap,
+                                       selfProc: k.selfProc, selfProcRo: 0x7000000008)
+        let p = KernelApertureProbe(config: cfg, memory: k)
+        if case .refused = p.run() {} else { XCTFail("a non-kernel anchor must be refused") }
+        XCTAssertTrue(k.readLog.isEmpty)
+    }
+
+    // MARK: The anchor and the proof
+
+    func testRefusesToTranslateAProcRoThatIsNotOurs() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.set64(k.selfProcRo, k.selfProc ^ 0x1000)   // wrong backref
+        let p = probe(k)
+        guard case .unproven(let reason) = p.run() else { return XCTFail("must be unproven") }
+        XCTAssertTrue(reason.contains("proc_ro is not ours"), reason)
+    }
+
+    func testASingleDifferingBitInTheAliasDefeatsTheProof() {
+        let k = FakeApertureKernel()
+        k.populate(aliasWord: k.selfProc ^ 1)
+        let p = probe(k)
+        guard case .unproven = p.run() else { return XCTFail("a mismatching read-back must not prove") }
+    }
+
+    func testAZeroAliasReadIsNotProof() {
+        let k = FakeApertureKernel()
+        k.populate(aliasWord: 0)
+        if case .proven = probe(k).run() { XCTFail("a zero alias read must never prove") }
+    }
+
+    func testARefusedAliasReadIsNotProof() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.refusing.insert(k.aliasOfProcRo & ~7)
+        if case .proven = probe(k).run() { XCTFail("a refused read must never prove") }
+    }
+
+    // MARK: Bias calibration
+
+    func testUnalignedRootPairIsRejected() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.set64(k.selfPmap + 0x08, k.selfRootPA + 8)   // PA no longer page-aligned
+        let p = probe(k)
+        guard case .unproven(let reason) = p.run() else { return XCTFail("must be unproven") }
+        XCTAssertTrue(reason.contains("bias"), reason)
+    }
+
+    func testInvertedRootPairIsRejected() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.set64(k.selfPmap + 0x00, k.selfRootPA)          // VA below PA
+        k.set64(k.selfPmap + 0x08, k.va(k.selfRootPA))
+        if case .proven = probe(k).run() { XCTFail("an inverted pair must not calibrate") }
+    }
+
+    func testTheBiasLimitationIsStatedInTheLog() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let p = probe(k)
+        _ = p.run()
+        XCTAssertTrue(p.logLines().contains { $0.contains("LIMITATION") },
+                      "an aligned-but-wrong pair passes structure; the log must say so")
+    }
+
+    // MARK: Offset discovery is verified, not trusted
+
+    func testOffsetsAreDiscoveredEvenWhenThePriorsAreWrong() {
+        let k = FakeApertureKernel()
+        k.taskMapOff = 0x30
+        k.vmMapPmapOff = 0x28
+        k.taskTasksOff = 0x48
+        k.populate()
+        guard let f = probe(k).run().finding else { return XCTFail("shifted offsets must still be found") }
+        XCTAssertEqual(f.taskMapOffset, 0x30)
+        XCTAssertEqual(f.vmMapPmapOffset, 0x28)
+        XCTAssertEqual(f.taskTasksOffset, 0x48)
+    }
+
+    func testNoProofWhenTheMapChainNeverReachesSelfPmap() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.set64(k.selfMap + k.vmMapPmapOff, k.kernelPmap)   // wrong pmap
+        let p = probe(k)
+        guard case .unproven(let reason) = p.run() else { return XCTFail("must be unproven") }
+        XCTAssertTrue(reason.contains("task.map") || reason.contains("vm_map.pmap"), reason)
+    }
+
+    func testNoProofWhenTheListInvariantFails() {
+        let k = FakeApertureKernel()
+        k.populate()
+        // Break next.prev == self.
+        k.set64(k.kernelTask + k.taskTasksOff + 8, k.selfTask ^ 0x8000)
+        let p = probe(k)
+        guard case .unproven(let reason) = p.run() else { return XCTFail("must be unproven") }
+        XCTAssertTrue(reason.contains("task.tasks"), reason)
+    }
+
+    // MARK: Only the kernel root can complete the walk
+
+    func testAUserRootAloneCannotProveAnything() {
+        let k = FakeApertureKernel()
+        k.populate(kernelRootWorks: false)
+        if case .proven = probe(k).run() { XCTFail("a zeroed kernel root must not prove") }
+    }
+
+    func testACyclicTaskListTerminates() {
+        let k = FakeApertureKernel()
+        k.populate(kernelRootWorks: false)
+        let p = probe(k, maxTasks: 6)
+        if case .proven = p.run() { XCTFail("must be unproven") }
+        XCTAssertLessThanOrEqual(p.readsPerformed, 2048)
+    }
+
+    // MARK: Budget
+
+    func testTheReadBudgetIsRespected() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let p = probe(k, readBudget: 12)
+        _ = p.run()
+        XCTAssertLessThanOrEqual(p.readsPerformed, 12)
+        XCTAssertLessThanOrEqual(k.readLog.count, 12)
+    }
+
+    func testExhaustedBudgetIsUnprovenNotProven() {
+        let k = FakeApertureKernel()
+        k.populate()
+        if case .proven = probe(k, readBudget: 4).run() {
+            XCTFail("an exhausted budget must not produce a proof")
+        }
+    }
+
+    // MARK: lowglo is opt-in
+
+    func testLowgloIsSkippedByDefault() {
+        let k = FakeApertureKernel()
+        k.populate()
+        let p = probe(k)
+        guard let f = p.run().finding else { return XCTFail("no proof") }
+        XCTAssertNil(f.lowgloAgreed, "lowglo must not be read unless asked for")
+        XCTAssertTrue(p.logLines().contains { $0.contains("lowglo: skipped (opt-in)") })
+    }
+
+    func testLowgloAgreementIsReported() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.populateLowglo(base: 0xfffffff000000000, agreesBias: true)
+        guard let f = probe(k, readLowglo: true).run().finding else { return XCTFail("no proof") }
+        XCTAssertEqual(f.lowgloAgreed, true)
+        XCTAssertEqual(f.evidence["lowgloAgreed"], "yes")
+    }
+
+    func testLowgloDisagreementRefusesEverything() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.populateLowglo(base: 0xfffffff000000000, agreesBias: false)
+        let p = probe(k, readLowglo: true)
+        guard case .unproven(let reason) = p.run() else {
+            return XCTFail("disagreeing sources must refuse")
+        }
+        XCTAssertTrue(reason.contains("disagree"), reason)
+    }
+
+    func testTheLargeMemoryBaseIsAlsoTried() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.populateLowglo(base: 0xfffffe0000000000, agreesBias: true)
+        guard let f = probe(k, readLowglo: true).run().finding else { return XCTFail("no proof") }
+        XCTAssertEqual(f.lowgloAgreed, true)
+    }
+
+    func testThe16KAliasBaseIsAlsoTried() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.populateLowglo(base: 0xfffffff000000000 + 0x4000, agreesBias: true)
+        guard let f = probe(k, readLowglo: true).run().finding else { return XCTFail("no proof") }
+        XCTAssertEqual(f.lowgloAgreed, true)
+    }
+
+    func testAWrongLowgloMagicIsNotAccepted() {
+        let k = FakeApertureKernel()
+        k.populate()
+        k.populateLowglo(base: 0xfffffff000000000, agreesBias: true)
+        k.set64(0xfffffff000000000 + 0x2080, 0xDEADBEEF)
+        let p = probe(k, readLowglo: true)
+        guard case .unproven = p.run() else { return XCTFail("a bad magic must not validate lowglo") }
+    }
+
+    // MARK: Constants
+
+    func testArchitecturalConstants() {
+        XCTAssertEqual(KernelApertureConstants.pmapTTE, 0x00)
+        XCTAssertEqual(KernelApertureConstants.pmapTTEP, 0x08)
+        XCTAssertEqual(KernelApertureConstants.procRoBackref, 0x00)
+        XCTAssertEqual(KernelApertureConstants.pageShift, 14)
+        XCTAssertEqual(KernelApertureConstants.pageSize, 0x4000)
+        XCTAssertEqual(KernelApertureConstants.levelShifts, [47, 36, 25, 14])
+        XCTAssertEqual(KernelApertureConstants.tteTableMask, 0x0000fffffffff000)
+        XCTAssertEqual(KernelApertureConstants.pteMask, 0x0000fffffffff000)
+        XCTAssertEqual(KernelApertureConstants.pteTypeValid, 0x3)
+        XCTAssertEqual(KernelApertureConstants.lowgloLayoutMagic, 0xC0DEC0DE)
+        XCTAssertEqual(KernelApertureConstants.lowgloBaseNormal, 0xfffffff000000000)
+        XCTAssertEqual(KernelApertureConstants.lowgloBaseLarge, 0xfffffe0000000000)
+        XCTAssertEqual(KernelApertureConstants.lowgloAliasOffset, 0x4000)
+        XCTAssertEqual(KernelApertureConstants.lowgloOffPhysMapBase, 0x20E0)
+        XCTAssertEqual(KernelApertureConstants.lowgloOffVmFirstPhys, 0x20D0)
+    }
+}
