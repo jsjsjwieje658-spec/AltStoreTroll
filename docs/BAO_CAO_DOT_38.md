@@ -1,6 +1,6 @@
 # Báo cáo đợt 38 — Sửa kết luận sai của đợt 37 về bức tường read-only
 
-Trên `f2c8d5c`. Nguồn: XNU `xnu-8796.141.3` (`pmap.c`, `pmap.h`, `lowglobals.h`,
+Commit: `ce27048`, trên `f2c8d5c`. Nguồn: XNU `xnu-8796.141.3` (`pmap.c`, `pmap.h`, `lowglobals.h`,
 `proc_reg.h`, `task.c`, `task.h`, `vm_map.h`, `kern_proc.c`, `proc_ro.h`).
 
 ---
