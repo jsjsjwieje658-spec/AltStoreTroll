@@ -618,6 +618,22 @@
 		F001EBC448FFD15627AE7D5A /* KernelExploitDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */; };
 		F0B1ACACDA7EF3AD8B1E34BA /* CloudKitAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */; };
 		F055390D7CD6644561210894 /* ALTObjCExceptionGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */; };
+		F0F1EC1E0BCB3355921B8C7D /* ESignEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07CD90F0EA8573D45E23D3B /* ESignEnvironment.swift */; };
+		F0B81564725723AB1F1CCE98 /* ESignLaunchEscalator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */; };
+		F072A2675755DB47B5B26C56 /* KernelOffsetProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */; };
+		F0659EC6B9DF23590DC48A6E /* KernelOffsetDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */; };
+		F0BD41DAEC46CC0B8F7A6A22 /* KernelExploitController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0472575A1872D596B704917 /* KernelExploitController.swift */; };
+		F0228F231EBCDE24469D745D /* KernelExploitViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */; };
+		F096A4A67E99DC8EA535E06F /* ke_glue.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D82FB014E6158752210835 /* ke_glue.c */; };
+		F09C3E6A3781F05F39FA2912 /* post_exploit.c in Sources */ = {isa = PBXBuildFile; fileRef = F05119AED854D42229B2C54A /* post_exploit.c */; };
+		F048AAED68AA5FC9BA5D5778 /* poc.c in Sources */ = {isa = PBXBuildFile; fileRef = F0DE76867C7C87AF0A670631 /* poc.c */; };
+		F0D1269F25739531D115A1BD /* krw.c in Sources */ = {isa = PBXBuildFile; fileRef = F0EB4083F8C968A5A1A16AD4 /* krw.c */; };
+		F0657A3C6E88C3F55D7FE32C /* kmem.c in Sources */ = {isa = PBXBuildFile; fileRef = F04357EEC63DBCEF15A2EB4D /* kmem.c */; };
+		F086C2178D567CAD30CD2A55 /* phys_oob.c in Sources */ = {isa = PBXBuildFile; fileRef = F0A73FA25A0669E3A25C13A9 /* phys_oob.c */; };
+		F08ED17A23EEE24555C59E36 /* socket.c in Sources */ = {isa = PBXBuildFile; fileRef = F0B6E019C36702C1DC6D3914 /* socket.c */; };
+		F0E0A3DEE5454D28AF8A625B /* surface.c in Sources */ = {isa = PBXBuildFile; fileRef = F0DB90D8C0DFAF0B1958B27C /* surface.c */; };
+		F036CA03258F2133745B69D5 /* free_thread.c in Sources */ = {isa = PBXBuildFile; fileRef = F05794B8B2D8205285B0F886 /* free_thread.c */; };
+		F08C8ADCA423F2F584D0D801 /* utils.c in Sources */ = {isa = PBXBuildFile; fileRef = F06FC0BC6AB8CA3A96EDCB5A /* utils.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1412,6 +1428,22 @@
 		F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitDiagnostics.swift; path = "AltStore/Diagnostics/KernelExploitDiagnostics.swift"; sourceTree = SOURCE_ROOT; };
 		F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CloudKitAvailability.swift; path = "AltStore/ForkKit/Support/CloudKitAvailability.swift"; sourceTree = SOURCE_ROOT; };
 		F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ALTObjCExceptionGuard.m; path = "AltStore/Fediverse/ALTObjCExceptionGuard.m"; sourceTree = SOURCE_ROOT; };
+		F07CD90F0EA8573D45E23D3B /* ESignEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ESignEnvironment.swift; path = "AltStore/KernelExploit/ESignEnvironment.swift"; sourceTree = SOURCE_ROOT; };
+		F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ESignLaunchEscalator.swift; path = "AltStore/KernelExploit/ESignLaunchEscalator.swift"; sourceTree = SOURCE_ROOT; };
+		F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetProfile.swift; path = "AltStore/KernelExploit/KernelOffsetProfile.swift"; sourceTree = SOURCE_ROOT; };
+		F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetDiscovery.swift; path = "AltStore/ForkKit/KernelExploit/KernelOffsetDiscovery.swift"; sourceTree = SOURCE_ROOT; };
+		F0472575A1872D596B704917 /* KernelExploitController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitController.swift; path = "AltStore/Diagnostics/KernelExploitController.swift"; sourceTree = SOURCE_ROOT; };
+		F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitViewController.swift; path = "AltStore/Diagnostics/KernelExploitViewController.swift"; sourceTree = SOURCE_ROOT; };
+		F0D82FB014E6158752210835 /* ke_glue.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ke_glue.c; path = "AltStore/KernelExploit/ke_glue.c"; sourceTree = SOURCE_ROOT; };
+		F05119AED854D42229B2C54A /* post_exploit.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = post_exploit.c; path = "AltStore/KernelExploit/post_exploit.c"; sourceTree = SOURCE_ROOT; };
+		F0DE76867C7C87AF0A670631 /* poc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = poc.c; path = "AltStore/KernelExploit/ClearSword/poc.c"; sourceTree = SOURCE_ROOT; };
+		F0EB4083F8C968A5A1A16AD4 /* krw.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = krw.c; path = "AltStore/KernelExploit/ClearSword/krw.c"; sourceTree = SOURCE_ROOT; };
+		F04357EEC63DBCEF15A2EB4D /* kmem.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = kmem.c; path = "AltStore/KernelExploit/ClearSword/kmem.c"; sourceTree = SOURCE_ROOT; };
+		F0A73FA25A0669E3A25C13A9 /* phys_oob.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = phys_oob.c; path = "AltStore/KernelExploit/ClearSword/phys_oob.c"; sourceTree = SOURCE_ROOT; };
+		F0B6E019C36702C1DC6D3914 /* socket.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = socket.c; path = "AltStore/KernelExploit/ClearSword/socket.c"; sourceTree = SOURCE_ROOT; };
+		F0DB90D8C0DFAF0B1958B27C /* surface.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = surface.c; path = "AltStore/KernelExploit/ClearSword/surface.c"; sourceTree = SOURCE_ROOT; };
+		F05794B8B2D8205285B0F886 /* free_thread.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = free_thread.c; path = "AltStore/KernelExploit/ClearSword/free_thread.c"; sourceTree = SOURCE_ROOT; };
+		F06FC0BC6AB8CA3A96EDCB5A /* utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = utils.c; path = "AltStore/KernelExploit/ClearSword/utils.c"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1617,10 +1649,27 @@
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 				F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */,
 				F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */,
+				F07CD90F0EA8573D45E23D3B /* ESignEnvironment.swift */,
+				F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */,
+				F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */,
+				F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */,
+				F0472575A1872D596B704917 /* KernelExploitController.swift */,
+				F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */,
+				F0D82FB014E6158752210835 /* ke_glue.c */,
+				F05119AED854D42229B2C54A /* post_exploit.c */,
+				F0DE76867C7C87AF0A670631 /* poc.c */,
+				F0EB4083F8C968A5A1A16AD4 /* krw.c */,
+				F04357EEC63DBCEF15A2EB4D /* kmem.c */,
+				F0A73FA25A0669E3A25C13A9 /* phys_oob.c */,
+				F0B6E019C36702C1DC6D3914 /* socket.c */,
+				F0DB90D8C0DFAF0B1958B27C /* surface.c */,
+				F05794B8B2D8205285B0F886 /* free_thread.c */,
+				F06FC0BC6AB8CA3A96EDCB5A /* utils.c */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3760,6 +3809,22 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0F1EC1E0BCB3355921B8C7D /* ESignEnvironment.swift in Sources */,
+				F0B81564725723AB1F1CCE98 /* ESignLaunchEscalator.swift in Sources */,
+				F072A2675755DB47B5B26C56 /* KernelOffsetProfile.swift in Sources */,
+				F0659EC6B9DF23590DC48A6E /* KernelOffsetDiscovery.swift in Sources */,
+				F0BD41DAEC46CC0B8F7A6A22 /* KernelExploitController.swift in Sources */,
+				F0228F231EBCDE24469D745D /* KernelExploitViewController.swift in Sources */,
+				F096A4A67E99DC8EA535E06F /* ke_glue.c in Sources */,
+				F09C3E6A3781F05F39FA2912 /* post_exploit.c in Sources */,
+				F048AAED68AA5FC9BA5D5778 /* poc.c in Sources */,
+				F0D1269F25739531D115A1BD /* krw.c in Sources */,
+				F0657A3C6E88C3F55D7FE32C /* kmem.c in Sources */,
+				F086C2178D567CAD30CD2A55 /* phys_oob.c in Sources */,
+				F08ED17A23EEE24555C59E36 /* socket.c in Sources */,
+				F0E0A3DEE5454D28AF8A625B /* surface.c in Sources */,
+				F036CA03258F2133745B69D5 /* free_thread.c in Sources */,
+				F08C8ADCA423F2F584D0D801 /* utils.c in Sources */,
 				F0B1ACACDA7EF3AD8B1E34BA /* CloudKitAvailability.swift in Sources */,
 				F055390D7CD6644561210894 /* ALTObjCExceptionGuard.m in Sources */,
 				F07402AE8A5EA4A83B253D74 /* KernelExploitTelemetry.swift in Sources */,
@@ -4824,11 +4889,27 @@
 					"-lz",
 					"-weak_library",
 					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
+					"-framework",
+					"IOSurface",
 				);
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
 					"$(inherited)",
 					"-weak_library",
 					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
+					"-framework",
+					"IOSurface",
+				);
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"post_exploit.c",
+					"poc.c",
+					"krw.c",
+					"kmem.c",
+					"phys_oob.c",
+					"socket.c",
+					"surface.c",
+					"free_thread.c",
+					"utils.c",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -4872,11 +4953,27 @@
 					"-lz",
 					"-weak_library",
 					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
+					"-framework",
+					"IOSurface",
 				);
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
 					"$(inherited)",
 					"-weak_library",
 					"$(SRCROOT)/Dependencies/libcorecrypto-ios.tbd",
+					"-framework",
+					"IOSurface",
+				);
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"post_exploit.c",
+					"poc.c",
+					"krw.c",
+					"kmem.c",
+					"phys_oob.c",
+					"socket.c",
+					"surface.c",
+					"free_thread.c",
+					"utils.c",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";

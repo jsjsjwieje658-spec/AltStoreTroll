@@ -151,7 +151,53 @@ SOURCES = [
     # the tests cover it) and the console screen that renders it.
     "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift",
     "AltStore/Diagnostics/AltServerConsoleViewController.swift",
+    # Round 34: the kernel escalation is finally COMPILED. Until now these three files
+    # were behind #if ALTSTORE_KERNEL_EXPLOIT *and* absent from this list, so no shipped
+    # IPA contained the exploit at all — the exported diagnosis had zero escalation lines.
+    "AltStore/KernelExploit/ESignEnvironment.swift",
+    "AltStore/KernelExploit/ESignLaunchEscalator.swift",
+    "AltStore/KernelExploit/KernelOffsetProfile.swift",
+    # Derives post-exploit offsets from the live kernel, accepting only a UNIQUE match
+    # against a value the process already knows (pid / csops cs_flags / uid).
+    "AltStore/ForkKit/KernelExploit/KernelOffsetDiscovery.swift",
+    # The screen the user asked for: verdict, gates, parameters, patch plan, engine log.
+    "AltStore/Diagnostics/KernelExploitController.swift",
+    "AltStore/Diagnostics/KernelExploitViewController.swift",
+    # Engine boundary: log capture, a kernel read that returns an error instead of the
+    # vendored `while(1);`, and the staged probe. Compiled on every platform (stubs on sim).
+    "AltStore/KernelExploit/ke_glue.c",
+    # Post-exploitation + the vendored ClearSword engine (CVE-2025-43520).
+    # These are excluded from simulator builds; see SIMULATOR_EXCLUDED_SOURCES.
+    "AltStore/KernelExploit/post_exploit.c",
+    "AltStore/KernelExploit/ClearSword/poc.c",
+    "AltStore/KernelExploit/ClearSword/krw.c",
+    "AltStore/KernelExploit/ClearSword/kmem.c",
+    "AltStore/KernelExploit/ClearSword/phys_oob.c",
+    "AltStore/KernelExploit/ClearSword/socket.c",
+    "AltStore/KernelExploit/ClearSword/surface.c",
+    "AltStore/KernelExploit/ClearSword/free_thread.c",
+    "AltStore/KernelExploit/ClearSword/utils.c",
 ]
+
+# Round 34. The exploit engine is device-only. It is excluded from the simulator build
+# rather than guarded with #if inside every file, and ke_glue.c supplies refusing stubs
+# for the three symbols Swift references (clearsword_run, ke_krw_is_live, ke_post_exploit)
+# so the whole Swift layer still compiles and links for the simulator CI job.
+SIMULATOR_EXCLUDED_SOURCES = [
+    "post_exploit.c",
+    "poc.c",
+    "krw.c",
+    "kmem.c",
+    "phys_oob.c",
+    "socket.c",
+    "surface.c",
+    "free_thread.c",
+    "utils.c",
+]
+
+# ClearSword creates IOSurface objects (surface.c), so the framework must be linked on
+# device. It exists in the simulator SDK too, and linking it there is harmless.
+IOSURFACE_LINK = ["-framework", "IOSurface"]
 
 
 # Targets that legitimately require a newer OS than the app itself: they are
@@ -238,6 +284,39 @@ CORECRYPTO_LINK = ["-weak_library", CORECRYPTO_STUB]
 GENERATED_LDFLAG_KEYS = ["OTHER_LDFLAGS[sdk=iphoneos*]", "OTHER_LDFLAGS[sdk=iphonesimulator*]"]
 
 
+def ensure_simulator_exclusions(content: str) -> str:
+    """Exclude the device-only exploit engine from simulator builds (round 34).
+
+    ClearSword's engine and post_exploit.c are meaningless on the simulator and would
+    fail to build/link there. Rather than sprinkle #if through every file, they are
+    excluded by name for the iphonesimulator SDK, and ke_glue.c provides refusing stubs
+    for the three symbols the Swift layer references.
+
+    Idempotent: any previously generated assignment is removed first, then re-added, so
+    extending the list later cannot leave a stale duplicate behind.
+    """
+    key = "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]"
+    marker = "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;"
+
+    content = re.sub(
+        r"\t\t\t\t\"" + re.escape(key) + r"\" = \(\n(?:\t\t\t\t\t[^\n]*\n)*?\t\t\t\t\);\n",
+        "",
+        content,
+    )
+
+    entries = "".join(f'\t\t\t\t\t"{name}",\n' for name in SIMULATOR_EXCLUDED_SOURCES)
+    block = (f'\t\t\t\t"{key}" = (\n'
+             '\t\t\t\t\t"$(inherited)",\n'
+             + entries
+             + "\t\t\t\t);\n")
+    content = content.replace(marker, block + marker)
+
+    occurrences = content.count(f'"{key}" = (')
+    if occurrences != 2:
+        raise SystemExit(f"internal error: {key} appears {occurrences} times (expected 2)")
+    return content
+
+
 def ensure_link_flags(content: str) -> str:
     """Make the AltStore app target link the vendored static libs + corecrypto stub."""
     marker = "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;"
@@ -254,6 +333,7 @@ def ensure_link_flags(content: str) -> str:
 
     flags = "".join(f'\t\t\t\t\t"{flag}",\n' for flag in REQUIRED_LDFLAGS)
     corecrypto = "".join(f'\t\t\t\t\t"{flag}",\n' for flag in CORECRYPTO_LINK)
+    iosurface = "".join(f'\t\t\t\t\t"{flag}",\n' for flag in IOSURFACE_LINK)
 
     # Device-only static archives: the vendored .a files are arm64 *device* slices, so
     # linking them into an x86_64/arm64 simulator build fails. The code that needs them
@@ -262,6 +342,7 @@ def ensure_link_flags(content: str) -> str:
               '\t\t\t\t\t"$(inherited)",\n'
               + flags
               + corecrypto
+              + iosurface
               + "\t\t\t\t);\n")
 
     # The corecrypto stub covers both iOS SDKs: the simulator resolves the same
@@ -269,6 +350,7 @@ def ensure_link_flags(content: str) -> str:
     simulator = ("\t\t\t\t\"OTHER_LDFLAGS[sdk=iphonesimulator*]\" = (\n"
                  '\t\t\t\t\t"$(inherited)",\n'
                  + corecrypto
+                 + iosurface
                  + "\t\t\t\t);\n")
 
     content = content.replace(marker, device + simulator + marker)
@@ -540,6 +622,7 @@ def main() -> int:
     content = ensure_target_minimums(content)
     content = ensure_no_marketplace_condition(content)
     content = ensure_link_flags(content)
+    content = ensure_simulator_exclusions(content)
     content = ensure_idevice_swift_package(content)
 
     if missing_build_files:

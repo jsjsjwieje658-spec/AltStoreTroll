@@ -68,6 +68,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // build that cannot start an escalation can still explain one.
         KernelExploitDiagnostics.shared.reportPreviousRunAtLaunch()
 
+        // Round 34: route the engine's own log lines into the escalation buffer, and
+        // evaluate the gate chain ONCE so the Kernel Exploit screen (and the exported
+        // diagnosis) can explain the situation even before any run. This only READS —
+        // it does not start the exploit. Nothing runs until the user opts in and taps Run.
+        KernelExploitController.shared.installEngineLogSink()
+        KernelExploitController.shared.refreshPreflight(mode: .probe)
+
         // Round 22: make the journal readable without Settings. Build 93's crash could not be
         // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the
         // screen that died, and no .ips was written. Documents is visible in Files/Filza.

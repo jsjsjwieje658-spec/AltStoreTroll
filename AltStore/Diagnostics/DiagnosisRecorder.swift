@@ -411,6 +411,26 @@ final class DiagnosisRecorder {
         evidence.append(DiagnosisEvidence(key: "appgroup.container", value: HTTPCookieStorage.hasAppGroupCookieStorage ? "present" : "absent"))
         evidence.append(DiagnosisEvidence(key: "corecrypto.available", value: CorecryptoProbe.isAvailable ? "yes" : "no"))
         evidence.append(DiagnosisEvidence(key: "corecrypto.srpSymbols", value: CorecryptoProbe.summary))
+
+        // Round 34. The user's export contained no escalation information at all, so it
+        // was impossible to tell whether the exploit had run, been refused, or was not
+        // even compiled in. These keys are cheap, read-only, and present on EVERY report.
+        let kernel = KernelExploitController.shared
+        evidence.append(DiagnosisEvidence(key: "kexp.engineCompiled", value: kernel.engineAvailable ? "yes" : "no"))
+        evidence.append(DiagnosisEvidence(key: "kexp.optIn", value: kernel.optedIn ? "on" : "off"))
+        evidence.append(DiagnosisEvidence(key: "kexp.unverifiedAccepted", value: kernel.allowsUnverifiedBranch ? "yes" : "no"))
+        evidence.append(DiagnosisEvidence(key: "kexp.installOrigin", value: ESignEnvironment.isSandboxedInstall ? "sandboxed" : "privileged"))
+        evidence.append(DiagnosisEvidence(key: "kexp.offsetBranch", value: kernel.offsetBranch))
+        evidence.append(DiagnosisEvidence(key: "kexp.branchVerified", value: kernel.legacyBranchUnverified ? "no" : "yes"))
+        evidence.append(DiagnosisEvidence(key: "kexp.verifiedProfile", value: KernelOffsetProfile.current() == nil ? "none" : "loaded"))
+        evidence.append(DiagnosisEvidence(key: "kexp.gateRefusal", value: kernel.preflight?.refusal?.rawValue ?? "none"))
+        evidence.append(DiagnosisEvidence(key: "kexp.verdict", value: kernel.verdict))
+        if let probe = kernel.probe {
+            evidence.append(DiagnosisEvidence(key: "kexp.krw", value: probe.krwLive ? "live" : "dead"))
+            evidence.append(DiagnosisEvidence(key: "kexp.kernelBase", value: "0x" + String(probe.kernelBase, radix: 16)))
+            evidence.append(DiagnosisEvidence(key: "kexp.selfProc", value: "0x" + String(probe.selfProc, radix: 16)))
+        }
+
         evidence.append(contentsOf: extra)
 
         return evidence

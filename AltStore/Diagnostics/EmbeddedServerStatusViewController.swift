@@ -110,21 +110,33 @@ final class EmbeddedServerStatusViewController: UITableViewController {
         return report.categories.map { ($0, report.items(in: $0)) }
     }
 
+    /// Round 34: a trailing section that opens the Kernel Exploit screen. It is added
+    /// HERE, in code, rather than as a new cell in Settings.storyboard — round 21 edited
+    /// those static cells and the Settings tab died on device with no .ips.
+    private var kernelSection: Int { self.rows.count + 1 }
+
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return self.rows.count + 1
+        return self.rows.count + 2
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         guard section > 0 else { return 1 }
+        if section == self.kernelSection { return 1 }
+        guard section - 1 < self.rows.count else { return 0 }
         return self.rows[section - 1].items.count
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         guard section > 0 else { return nil }
+        if section == self.kernelSection { return NSLocalizedString("KERNEL EXPLOIT", comment: "") }
+        guard section - 1 < self.rows.count else { return nil }
         return self.rows[section - 1].category.localizedTitle
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == self.kernelSection {
+            return NSLocalizedString("Escalation log, derived kernel offsets and every preflight gate. Nothing runs until you opt in and press Run.", comment: "")
+        }
         guard section == 0 else { return nil }
         return NSLocalizedString("The embedded server only runs while AltStore is open. It stops as soon as the app goes to the background.", comment: "")
     }
@@ -142,6 +154,37 @@ final class EmbeddedServerStatusViewController: UITableViewController {
             cell.accessoryType = .none
             cell.selectionStyle = .none
             return cell
+        }
+
+        if indexPath.section == self.kernelSection {
+            let cell = tableView.dequeueReusableCell(withIdentifier: ReuseID.status, for: indexPath)
+            var content = cell.defaultContentConfiguration()
+
+            let controller = KernelExploitController.shared
+            let symbol: String
+            if controller.phase.isRunning {
+                symbol = "⏳"
+            } else if let probe = controller.probe, probe.succeeded {
+                symbol = "🟢"
+            } else if controller.probe != nil {
+                symbol = "🔴"
+            } else {
+                symbol = "⚪️"
+            }
+            content.text = "\(symbol)  " + NSLocalizedString("Kernel Exploit", comment: "")
+            content.secondaryText = controller.phase.isRunning
+                ? NSLocalizedString("Running…", comment: "")
+                : controller.verdict
+            content.secondaryTextProperties.numberOfLines = 0
+            content.secondaryTextProperties.color = .secondaryLabel
+            cell.contentConfiguration = content
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        }
+
+        guard indexPath.section - 1 < self.rows.count else {
+            return tableView.dequeueReusableCell(withIdentifier: ReuseID.status, for: indexPath)
         }
 
         let item = self.rows[indexPath.section - 1].items[indexPath.row]
@@ -171,6 +214,13 @@ final class EmbeddedServerStatusViewController: UITableViewController {
             self.toggleServer()
             return
         }
+
+        if indexPath.section == self.kernelSection {
+            self.navigationController?.pushViewController(KernelExploitViewController(), animated: true)
+            return
+        }
+
+        guard indexPath.section - 1 < self.rows.count else { return }
 
         let item = self.rows[indexPath.section - 1].items[indexPath.row]
         let message = ([item.detail] + item.remediation).joined(separator: "\n\n")

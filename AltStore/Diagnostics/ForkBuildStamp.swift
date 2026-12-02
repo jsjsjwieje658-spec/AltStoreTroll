@@ -260,7 +260,23 @@ enum ForkBuildStamp {
     ///      a plain `userland libc csops(getpid())` explanation only when `getpid()`'s own raw
     ///      `SYS_csops` has `CS_DEBUGGED=1` while `libc csops(getpid())` omits it, and streamlines
     ///      `JITViewController` into compact tap-to-view 6/7-layer rows with collapsed `Advanced`.
-    static let identifier = "2026-11-30-jit-ui-filter-and-csops-clarity"
+    /// `kernel-exploit-observable`: Round 34:
+    ///   1. The kernel escalation is finally IN the binary. ESignLaunchEscalator,
+    ///      ESignEnvironment and KernelOffsetProfile were behind #if ALTSTORE_KERNEL_EXPLOIT
+    ///      *and* missing from project.pbxproj, so no shipped IPA contained them — which is
+    ///      why the exported diagnosis had zero escalation lines. The guards are gone, the
+    ///      files and the ClearSword engine are compiled, and nothing runs at launch.
+    ///   2. Settings → Alt Status → Kernel Exploit: verdict, every preflight gate, all
+    ///      parameters (device/build/branch/entitlements/pid/uid/real cs_flags/kernel
+    ///      addresses), a patch plan, and a dedicated engine log console.
+    ///   3. Two run modes: probe (kernel r/w only, writes nothing) and escalate (derives
+    ///      offsets from the live kernel, then patches cs_flags + uid only on a UNIQUE
+    ///      match). The sandbox MAC slot is never guessed.
+    ///   4. ke_glue.c replaces the engine's `while(1);`-on-error read with one that returns
+    ///      an error, because the offset scan performs hundreds of reads.
+    ///   5. This stamp itself: it had not changed since 2026-11-30, so reports from rounds
+    ///      30–33 were indistinguishable. Every round must bump it.
+    static let identifier = "2026-12-02-kernel-exploit-observable"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {
