@@ -297,7 +297,23 @@ enum ForkBuildStamp {
     ///      plus a disk-persisted circuit breaker: the attempt is recorded BEFORE the
     ///      kernel is touched, so two panic-shaped attempts halt auto-run instead of
     ///      looping launch/panic/reboot. Re-arm is manual, on the Kernel Exploit screen.
-    static let identifier = "2026-12-02-kernel-exploit-no-reboot-autorun"
+    /// `kernel-exploit-auto-offsets`: Round 36, driven by the follow-up log which showed
+    /// the race SUCCEEDING and my own round-35 guard breaking it:
+    ///   found control_socket at idx: 0x1fb4 / kernel_base: 0xfffffff018e78000
+    ///   [err] refusing kernel WRITE at 0xffffffdfeedcbde4 — not an aligned kernel address
+    ///   [err] find_self_proc: inpcb.inp_socket = 0
+    ///   1. The 8-byte alignment demand on writes was WRONG. The primitive is a kernel-side
+    ///      32-byte memcpy via setsockopt, so it needs only 4-byte alignment. The rejected
+    ///      address was socket+so_count (+0x22c), a legitimate 4-aligned field.
+    ///   2. A refused address no longer sets the sticky fault flag. It used to, which
+    ///      zeroed every later read and made a won race look like "no kernel read/write".
+    ///   3. A failed auxiliary struct walk no longer discards a live primitive.
+    ///   4. AUTOMATIC OFFSET DISCOVERY for every line ClearSword supports: source-derived
+    ///      priors, verification against pid + cs_flags + uid, bounded local search around
+    ///      the failing hop, uniqueness required, read budget, zone-neighbourhood
+    ///      constraint, never writes. A verified chain is persisted per (build, machine)
+    ///      and can be exported/imported so one device teaches the next.
+    static let identifier = "2026-12-02-kernel-exploit-auto-offsets"
 
     /// `identifier` plus the bundle version, so TestFlight/CI builds stay distinguishable.
     static var description: String {

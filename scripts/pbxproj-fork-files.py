@@ -160,6 +160,13 @@ SOURCES = [
     # Derives post-exploit offsets from the live kernel, accepting only a UNIQUE match
     # against a value the process already knows (pid / csops cs_flags / uid).
     "AltStore/ForkKit/KernelExploit/KernelOffsetDiscovery.swift",
+    # Round 36: automatic offset discovery for every line ClearSword supports. Priors are
+    # hypotheses with provenance; the resolver verifies them against pid/cs_flags/uid and
+    # searches a bounded neighbourhood only when verification fails; the store persists a
+    # verified chain per (build, machine) so one device can teach the next.
+    "AltStore/ForkKit/KernelExploit/KernelOffsetPriors.swift",
+    "AltStore/ForkKit/KernelExploit/KernelChainResolver.swift",
+    "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift",
     # Round 35: where the credential fields actually live (proc_ro, read-only zone) and
     # whether a plain kernel write can reach them. Prevents the write that would panic.
     "AltStore/ForkKit/KernelExploit/KernelCredentialLayout.swift",

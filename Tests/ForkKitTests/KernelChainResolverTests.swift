@@ -1,0 +1,344 @@
+//
+//  KernelChainResolverTests.swift
+//  Round 36. A fake kernel that models the real object graph, so the resolver's search
+//  can be exercised without a device — including the exact failure that rebooted the
+//  reporting phone and the exact failure my own round-35 guard caused.
+//
+
+import XCTest
+@testable import AltStoreForkKit
+
+/// A sparse kernel memory. Addresses are real-looking zone addresses from the device's
+/// own panic log / exploit log, so the zone-neighbourhood constraint is exercised for real.
+final class FakeKernel: KernelMemoryReading {
+    private var words: [UInt64: UInt64] = [:]
+    private(set) var readLog: [UInt64] = []
+    /// Addresses that refuse (models a rejected read without killing the primitive).
+    var refusing: Set<UInt64> = []
+    var failAll = false
+
+    // Object bases taken from the reporting device's logs.
+    let inpcb: UInt64 = 0xffffffdfe95c4800
+    let socket: UInt64 = 0xffffffe205a7c520
+    let thread: UInt64 = 0xffffffe198405038
+    let threadRo: UInt64 = 0xffffffe0a1234000
+    let proc: UInt64 = 0xffffffe198406000
+    let procRo: UInt64 = 0xffffffe0b7770000
+    let ucred: UInt64 = 0xffffffe0c8880000
+
+    func set64(_ address: UInt64, _ value: UInt64) {
+        words[address & ~7] = value
+    }
+
+    func set32(_ address: UInt64, _ value: UInt32) {
+        let base = address & ~7
+        let existing = words[base] ?? 0
+        if address % 8 == 0 {
+            words[base] = (existing & 0xFFFFFFFF00000000) | UInt64(value)
+        } else {
+            words[base] = (existing & 0x00000000FFFFFFFF) | (UInt64(value) << 32)
+        }
+    }
+
+    func read64(_ address: UInt64) -> UInt64? {
+        readLog.append(address)
+        if failAll || refusing.contains(address & ~7) { return nil }
+        return words[address & ~7] ?? 0
+    }
+
+    /// Build a consistent graph with the given offsets.
+    func populate(pid: UInt32, uid: UInt32, csFlags: UInt32,
+                  inpSocket: UInt64 = 0x40, soBgThread: UInt64 = 0x288,
+                  tRo: UInt64 = 0x350, trProc: UInt64 = 0x10,
+                  pProcRo: UInt64 = 0x18, pPid: UInt64 = 0x60,
+                  roCSFlags: UInt64 = 0x1c, roUcred: UInt64 = 0x20,
+                  crUid: UInt64 = 0x18) {
+        set64(inpcb + inpSocket, socket)
+        set64(socket + soBgThread, thread)
+        set64(thread + tRo, threadRo)
+        set64(threadRo + trProc, proc)
+        set32(proc + pPid, pid)
+        set64(proc + pProcRo, procRo)
+        set32(procRo + roCSFlags, csFlags)
+        set64(procRo + roUcred, ucred)
+        set32(ucred + crUid, uid)
+    }
+}
+
+final class KernelChainResolverTests: XCTestCase {
+
+    private let pid: UInt32 = 974
+    private let uid: UInt32 = 501
+    private let csFlags: UInt32 = 0x22003305
+
+    private func invariants(_ k: FakeKernel, major: Int = 16, minor: Int = 7,
+                            budget: Int = 4096) -> KernelChainInvariants {
+        KernelChainInvariants(pid: pid, uid: uid, csFlags: csFlags,
+                              rwSocketPcb: k.inpcb, iosMajor: major, iosMinor: minor,
+                              readBudget: budget)
+    }
+
+    // MARK: The happy path
+
+    func testResolvesIOS16WithTheCorrectedPrior() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        let result = r.resolve()
+        guard let chain = result.chain else { return XCTFail("expected resolution, got \(result)") }
+        XCTAssertEqual(chain.threadTRo, 0x350)
+        XCTAssertEqual(chain.selfProc, k.proc)
+        XCTAssertEqual(chain.selfProcRo, k.procRo)
+        XCTAssertEqual(chain.selfUcred, k.ucred)
+        // The prior is right, so this must be cheap — no exploring reads.
+        XCTAssertLessThan(r.readsPerformed, 20)
+    }
+
+    func testPriorPathDoesNotExplore() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        _ = r.resolve()
+        // Every read must be inside one of the real objects, never a speculative address.
+        let objects = [k.inpcb, k.socket, k.thread, k.threadRo, k.proc, k.procRo, k.ucred]
+        for address in k.readLog {
+            XCTAssertTrue(objects.contains { address >= $0 && address < $0 + 0x1000 },
+                          "read at 0x\(String(address, radix: 16)) is outside every known object")
+        }
+    }
+
+    // MARK: The reboot, reproduced and then fixed by search
+
+    /// This is the round-35 device failure: t_ro at 0x358 instead of 0x350. The resolver
+    /// must NOT follow the garbage; it must search and find 0x350.
+    func testSearchCorrectsTheOffsetThatRebootedTheDevice() {
+        let k = FakeKernel()
+        // Real layout uses 0x350; put a garbage "pointer" at the wrong 0x358 slot.
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, tRo: 0x350)
+        k.set64(k.thread + 0x358, 0x7000000008)   // the exact value from the panic log
+        let prior = KernelChainPrior(
+            major: 16, inpcbInpSocket: 0x40, socketSoBackgroundThread: 0x288,
+            threadTRo: 0x358, threadRoProc: 0x10, procPProcRo: 0x18, procRoTask: 0x8,
+            procPPid: 0x60, procRoPCSFlags: 0x1c, procRoPUcred: 0x20, ucredCrUid: 0x18,
+            evidence: "test: the wrong upstream value")
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        let result = r.resolve(extraPriors: [prior])
+        guard let chain = result.chain else { return XCTFail("expected the search to recover, got \(result)") }
+        XCTAssertEqual(chain.threadTRo, 0x350)
+        XCTAssertTrue(r.logLines().contains { $0.contains("thread.t_ro") && $0.contains("verified") })
+    }
+
+    /// The garbage value must never be dereferenced. Following it is what panicked XNU.
+    func testThePanicAddressIsNeverDereferenced() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags)
+        k.set64(k.thread + 0x358, 0x7000000008)
+        let prior = KernelChainPrior(
+            major: 16, inpcbInpSocket: 0x40, socketSoBackgroundThread: 0x288,
+            threadTRo: 0x358, threadRoProc: 0x10, procPProcRo: 0x18, procRoTask: 0x8,
+            procPPid: 0x60, procRoPCSFlags: 0x1c, procRoPUcred: 0x20, ucredCrUid: 0x18,
+            evidence: "test")
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        _ = r.resolve(extraPriors: [prior])
+        XCTAssertFalse(k.readLog.contains(0x7000000008),
+                       "the resolver dereferenced the address that panicked the device")
+        XCTAssertFalse(k.readLog.contains { $0 >= 0x7000000000 && $0 < 0x7100000000 })
+    }
+
+    func testSearchCorrectsSoBackgroundThread() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, soBgThread: 0x2a0)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        guard let chain = r.resolve().chain else { return XCTFail("no resolution") }
+        XCTAssertEqual(chain.socketSoBackgroundThread, 0x2a0)
+    }
+
+    func testSearchCorrectsPidOffset() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, pPid: 0x68)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        guard let chain = r.resolve().chain else { return XCTFail("no resolution") }
+        XCTAssertEqual(chain.procPPid, 0x68)
+    }
+
+    // MARK: Refusals must not abort discovery (lesson 2)
+
+    func testARefusedReadDoesNotStopTheSearch() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, tRo: 0x348)
+        // Some speculative reads refuse; the resolver must keep going and still find it.
+        k.refusing = [k.thread + 0x350, k.thread + 0x358]
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        guard let chain = r.resolve().chain else { return XCTFail("refusals aborted discovery") }
+        XCTAssertEqual(chain.threadTRo, 0x348)
+        XCTAssertGreaterThan(r.refusedReadsEncountered, 0)
+    }
+
+    // MARK: Ambiguity is failure (lesson 4)
+
+    /// Ambiguity governs the SEARCH stage: the prior is wrong, and two different offsets
+    /// both produce a fully consistent chain. Nothing distinguishes them, so refuse.
+    func testTwoValidSolutionsAreReportedAmbiguous() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, tRo: 0x350)
+        // A second, equally consistent chain at 0x360.
+        k.set64(k.thread + 0x360, k.threadRo)
+        // Force the search by supplying a prior that does not verify.
+        let wrongPrior = KernelChainPrior(
+            major: 16, inpcbInpSocket: 0x40, socketSoBackgroundThread: 0x288,
+            threadTRo: 0x390, threadRoProc: 0x10, procPProcRo: 0x18, procRoTask: 0x8,
+            procPPid: 0x60, procRoPCSFlags: 0x1c, procRoPUcred: 0x20, ucredCrUid: 0x18,
+            evidence: "test: a prior outside the search window of either solution")
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        let result = r.resolve(extraPriors: [wrongPrior])
+        if case .ambiguous = result {} else {
+            XCTFail("two consistent offset sets must be ambiguous, got \(result)")
+        }
+        XCTAssertNil(result.chain, "an ambiguous result must not expose a chain")
+    }
+
+    /// The complement, and it is deliberate: a prior that verifies all three invariants is
+    /// accepted immediately, without speculative reads. Exploring for alternatives would
+    /// add dereferences that can fault, for no gain against three 32-bit matches.
+    func testAVerifiedPriorIsAcceptedWithoutExploringAlternatives() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, tRo: 0x350)
+        k.set64(k.thread + 0x360, k.threadRo)   // an alternative exists but is not consulted
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        guard let chain = r.resolve().chain else { return XCTFail("prior should verify") }
+        XCTAssertEqual(chain.threadTRo, 0x350)
+        XCTAssertFalse(k.readLog.contains(k.thread + 0x360),
+                       "a verified prior must not trigger speculative reads")
+    }
+
+    // MARK: Wrong process is never accepted
+
+    func testChainLeadingToAnotherProcessIsRejected() {
+        let k = FakeKernel()
+        k.populate(pid: 1, uid: 0, csFlags: 0xdeadbeef)   // launchd, not us
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        XCTAssertNil(r.resolve().chain)
+    }
+
+    func testMatchingPidButWrongCsFlagsIsRejected() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: 0x11111111)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        XCTAssertNil(r.resolve().chain, "cs_flags is an independent check and must be enforced")
+    }
+
+    func testMatchingPidAndCsFlagsButWrongUidIsRejected() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: 0, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        XCTAssertNil(r.resolve().chain, "uid is an independent check and must be enforced")
+    }
+
+    // MARK: Budgets and refusals
+
+    func testReadBudgetIsEnforced() {
+        let k = FakeKernel()   // empty memory: nothing verifies
+        let r = KernelChainResolver(invariants: invariants(k, budget: 40), memory: k)
+        _ = r.resolve()
+        XCTAssertLessThanOrEqual(r.readsPerformed, 40)
+    }
+
+    func testNoAnchorIsRefused() {
+        let k = FakeKernel()
+        let inv = KernelChainInvariants(pid: pid, uid: uid, csFlags: csFlags,
+                                        rwSocketPcb: 0, iosMajor: 16, iosMinor: 7)
+        let result = KernelChainResolver(invariants: inv, memory: k).resolve()
+        if case .refused = result {} else { XCTFail("expected refusal, got \(result)") }
+    }
+
+    func testUnsupportedVersionIsRefused() {
+        let k = FakeKernel()
+        let result = KernelChainResolver(invariants: invariants(k, major: 14, minor: 0), memory: k).resolve()
+        if case .refused = result {} else { XCTFail("expected refusal for iOS 14, got \(result)") }
+    }
+
+    func testEmptyMemoryIsNotFoundNotResolved() {
+        let k = FakeKernel()
+        let result = KernelChainResolver(invariants: invariants(k), memory: k).resolve()
+        if case .notFound = result {} else { XCTFail("expected notFound, got \(result)") }
+    }
+
+    // MARK: Safety envelope
+
+    func testObjectPointerRejectsThePanicValueAndUnalignedAndDistant() {
+        let k = FakeKernel()
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        XCTAssertFalse(r.isObjectPointer(0x7000000008), "the panic address")
+        XCTAssertFalse(r.isObjectPointer(0), "NULL")
+        XCTAssertFalse(r.isObjectPointer(0x16fed2778), "userspace")
+        XCTAssertFalse(r.isObjectPointer(k.proc + 4), "zalloc objects are 8-aligned")
+        XCTAssertFalse(r.isObjectPointer(0xfffffff027fc8000), "kernel text is not a zone object near the anchor")
+        XCTAssertTrue(r.isObjectPointer(k.proc))
+        XCTAssertTrue(r.isObjectPointer(k.ucred))
+    }
+
+    // MARK: Every supported line has a usable prior
+
+    func testEverySupportedLineHasAUsablePrior() {
+        for (major, minor) in [(15, 2), (15, 7), (16, 0), (16, 7), (17, 1), (17, 5), (18, 0), (18, 7), (26, 0)] {
+            let p = KernelOffsetPriors.prior(major: major, minor: minor)
+            XCTAssertNotNil(p, "no prior for \(major).\(minor)")
+            XCTAssertTrue(KernelOffsetPriors.isUsable(p!), "unusable prior for \(major).\(minor)")
+            XCTAssertFalse(p!.evidence.isEmpty, "prior for \(major).\(minor) has no provenance")
+        }
+    }
+
+    func testUnsupportedLinesHaveNoPrior() {
+        XCTAssertNil(KernelOffsetPriors.prior(major: 14, minor: 8))
+        XCTAssertNil(KernelOffsetPriors.prior(major: 15, minor: 1))
+        XCTAssertNil(KernelOffsetPriors.prior(major: 27, minor: 0))
+    }
+
+    func testExternalPriorOverridesBuiltIn() {
+        let custom = KernelChainPrior(
+            major: 16, inpcbInpSocket: 0x40, socketSoBackgroundThread: 0x288,
+            threadTRo: 0x340, threadRoProc: 0x10, procPProcRo: 0x18, procRoTask: 0x8,
+            procPPid: 0x60, procRoPCSFlags: 0x1c, procRoPUcred: 0x20, ucredCrUid: 0x18,
+            evidence: "discovered on another iPhone10,5")
+        let p = KernelOffsetPriors.prior(major: 16, minor: 7, extra: [custom])
+        XCTAssertEqual(p?.threadTRo, 0x340, "a learned prior must be able to override the built-in one")
+    }
+
+    func testUnusableExternalPriorIsDropped() {
+        let broken = KernelChainPrior(
+            major: 16, inpcbInpSocket: 0, socketSoBackgroundThread: 0x288,
+            threadTRo: 0x350, threadRoProc: 0x10, procPProcRo: 0x18, procRoTask: 0x8,
+            procPPid: 0x60, procRoPCSFlags: 0x1c, procRoPUcred: 0x20, ucredCrUid: 0x18,
+            evidence: "broken")
+        XCTAssertFalse(KernelOffsetPriors.isUsable(broken))
+        XCTAssertFalse(KernelOffsetPriors.merged(with: [broken]).contains(broken))
+    }
+
+    // MARK: A learned prior makes the next device cheap
+
+    func testLearnedPriorResolvesWithoutSearch() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags, tRo: 0x340)
+        let learned = KernelChainPrior(
+            major: 16, inpcbInpSocket: 0x40, socketSoBackgroundThread: 0x288,
+            threadTRo: 0x340, threadRoProc: 0x10, procPProcRo: 0x18, procRoTask: 0x8,
+            procPPid: 0x60, procRoPCSFlags: 0x1c, procRoPUcred: 0x20, ucredCrUid: 0x18,
+            evidence: "learned")
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        XCTAssertNotNil(r.resolve(extraPriors: [learned]).chain)
+        XCTAssertLessThan(r.readsPerformed, 20, "a learned prior must avoid the search")
+    }
+
+    // MARK: Evidence is always produced
+
+    func testResolutionAlwaysLogsProvenanceAndReadCounts() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: csFlags)
+        let r = KernelChainResolver(invariants: invariants(k), memory: k)
+        _ = r.resolve()
+        let lines = r.logLines()
+        XCTAssertTrue(lines.contains { $0.contains("prior:") })
+        XCTAssertTrue(lines.contains { $0.contains("invariants:") })
+        XCTAssertTrue(lines.contains { $0.contains("reads:") })
+    }
+}

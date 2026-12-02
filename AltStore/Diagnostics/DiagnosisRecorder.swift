@@ -445,6 +445,21 @@ final class DiagnosisRecorder {
                                           value: "0x" + String(credLayout.procRoPCSFlags, radix: 16)))
         evidence.append(DiagnosisEvidence(key: "kexp.creds.procRoUcred",
                                           value: "0x" + String(credLayout.procRoPUcred, radix: 16)))
+        // Round 36: automatic offset discovery. Without these keys an exported report
+        // cannot say whether the offsets were verified or merely assumed.
+        if let chain = kernel.resolvedChain {
+            evidence.append(DiagnosisEvidence(key: "kexp.resolver.status", value: "verified"))
+            evidence.append(DiagnosisEvidence(key: "kexp.resolver.threadTRo",
+                                              value: "0x" + String(chain.threadTRo, radix: 16)))
+            evidence.append(DiagnosisEvidence(key: "kexp.resolver.soBackgroundThread",
+                                              value: "0x" + String(chain.socketSoBackgroundThread, radix: 16)))
+            evidence.append(DiagnosisEvidence(key: "kexp.resolver.procRo",
+                                              value: "0x" + String(chain.selfProcRo, radix: 16)))
+        } else {
+            evidence.append(DiagnosisEvidence(key: "kexp.resolver.status", value: "not-verified"))
+        }
+        evidence.append(DiagnosisEvidence(key: "kexp.resolver.savedProfile",
+                                          value: kernel.learnedProfile == nil ? "none" : "present"))
         if let probe = kernel.probe {
             evidence.append(DiagnosisEvidence(key: "kexp.krw", value: probe.krwLive ? "live" : "dead"))
             evidence.append(DiagnosisEvidence(key: "kexp.kernelBase", value: "0x" + String(probe.kernelBase, radix: 16)))
