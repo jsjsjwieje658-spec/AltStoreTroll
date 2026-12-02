@@ -4,6 +4,13 @@ Commit: **`3d2ed0e`**, trên `8e6ea4f`. Đã push; CI xanh 3/3 job ngay attempt 
 Nguồn: XNU `xnu-8796.141.3` (`proc_ro.h`), và log máy thật `Logexploit.txt` ngày 2026-12-02
 (iPhone10,5 / 16.7.16 / 20H392, pid 624, uid 501).
 
+> **ĐÍNH CHÍNH (đợt 41, 2026-12-02).** Mục B dưới đây nói *"một con trỏ sai không thoả cả
+> hai bằng may mắn"*. Điều đó **SAI tại offset prior 0x18**. `ke_glue.c` suy ra `self_task`
+> bằng `task_from_proc()`, tức `*(*(proc + 0x18) + 0x8)` — đi **qua chính con trỏ đang được
+> kiểm**. Nên tại 0x18, phép so `pr_task == self_task` là `X == X`, không phải nhân chứng thứ
+> hai. Chỉ `pr_proc == self_proc` là độc lập. Xem `BAO_CAO_DOT_41.md`. Các chỗ bị ảnh hưởng
+> bên dưới đã được sửa tại chỗ và ghi rõ.
+
 ---
 
 ## A. Kết luận ngắn — đọc lại log cho đúng
@@ -83,21 +90,34 @@ struct proc_ro {
         ...
 ```
 
-**Hai back-reference 64-bit** về đúng hai địa chỉ engine đã in ra trong log:
+**Back-reference 64-bit** về đúng địa chỉ engine đã in ra trong log:
 
 ```
 self_proc: 0xffffffdfec50d640
 self_task: 0xffffffdfec50dd70
 ```
 
-Một con trỏ sai không thoả cả hai bằng may mắn. Đây mạnh hơn nhiều so với một giá trị 32-bit,
-và nó **không phụ thuộc** `cs_flags` — tức là dùng được ngay khi `cs_flags` là thứ đang hỏng.
+**[ĐÍNH CHÍNH đợt 41]** Bản đầu của mục này nói "một con trỏ sai không thoả cả hai bằng may
+mắn". Thực tế chỉ **một** trong hai là bằng chứng độc lập:
+
+- `pr_proc == self_proc` **ĐỘC LẬP**. `find_self_proc()` đi
+  inpcb → `inp_socket` → `so_background_thread` → `t_ro` → `tr_proc`, **không hề** dereference
+  `proc_ro`. Khớp exact 64-bit với địa chỉ đó là bằng chứng mạnh, tự đứng được.
+- `pr_task == self_task` **KHÔNG độc lập tại 0x18**. `task_from_proc()` đọc
+  `*(*(proc + proc_p_ro) + proc_ro_task)` — đúng word mà probe vừa đọc lại. `proc_ro` là bộ
+  nhớ chỉ đọc nên nó còn không thể đổi. Đó là một lần **đọc lại để kiểm nhất quán**, không
+  phải nhân chứng thứ hai. Ở offset **khác** 0x18 thì nó mới độc lập thật.
+
+Điều vẫn đúng và là giá trị chính của probe: nó **không phụ thuộc** `cs_flags`, nên dùng được
+ngay khi `cs_flags` là thứ đang hỏng. Nhân chứng độc lập thứ hai thực sự là
+`p_ucred → cr_uid == getuid()`, vì uid đến từ userland chứ không từ chuỗi đọc kernel.
 
 `KernelProcRoIdentityProbe` làm đúng việc đó:
 
 1. Dò `proc + 0x18 ± 0x40` (prior trước, bước 8).
 2. Với mỗi ứng viên là kernel object hợp lệ: đọc `+0x00` phải == `self_proc`, `+0x08` phải == `self_task`.
-3. Khớp cả hai ⇒ **object là `proc_ro`, chắc chắn**. Dừng ngay (rẻ hơn resolver).
+3. Khớp ⇒ **object là `proc_ro`**, neo trên `pr_proc` độc lập. Dừng ngay (rẻ hơn resolver).
+   Finding ghi `taskBackrefIndependent` để biết `pr_task` là nhân chứng hay chỉ là đọc lại.
 4. Dump `0x40` byte đầu, rồi báo:
    - giá trị **thật** tại offset `p_csflags` prior (observed) so với csops (expected),
    - **mọi** offset trong object chứa giá trị mong đợi,
@@ -109,7 +129,7 @@ Kết quả đọc được ngay trong UI, không cần xuất log.
 
 Probe thực hiện **đúng lớp read** mà resolver vừa thực hiện vài mili-giây trước: kernel VA,
 align 8, lân cận zone của một anchor đã biết tốt, budget chặn. Nó **rẻ hơn** — dừng ở object
-đầu tiên khớp hai backref. Opt-in escalation đã bao trùm lần chạy này. Nó **không ghi gì** và
+đầu tiên khớp back-reference `pr_proc`. Opt-in escalation đã bao trùm lần chạy này. Nó **không ghi gì** và
 **không** cấp dữ liệu cho đường ghi: một finding ở đây là bằng chứng cho lần chạy sau, không
 giấy phép để patch.
 
@@ -148,7 +168,7 @@ giấy phép để patch.
 - Controller gọi probe ở **cả hai** đường `notFound` và `ambiguous`; ghi journal
   begin/succeed/fail/skip; log từng dòng vào activityLog.
 - Hai thông điệp phân biệt rõ:
-  - *"the object IS ours (both back-references match), but the cs_flags value csops reported
+  - *"the object IS ours (pr_proc == self_proc), but the cs_flags value csops reported
     is not in it … a value disagreement, not a moved offset"*
   - *"p_csflags has MOVED — the expected value sits at 0x… instead of 0x1c"*
 - UI: `proc_ro identified`, `cs_flags in kernel` (xanh khi khớp, cam khi lệch/vắng),
@@ -197,10 +217,10 @@ thêm mục `proc_ro:`. Ba khả năng, ba hướng khác nhau:
 
 | Log nói | Nghĩa là | Việc kế tiếp |
 |---|---|---|
-| `IDENTIFIED … pr_proc matches … and pr_task matches` + `cs_flags at the prior offset matches csops` | `proc_ro` đúng, `cs_flags` đúng ⇒ chỗ hỏng nằm ở `p_ucred`/`cr_uid` | đọc mục `ucred` trong dump |
+| `IDENTIFIED … pr_proc matches self_proc` + `cs_flags at the prior offset matches csops` | `proc_ro` đúng, `cs_flags` đúng ⇒ chỗ hỏng nằm ở `p_ucred`/`cr_uid` | đọc mục `ucred` trong dump |
 | `IDENTIFIED …` + `p_csflags has MOVED … sits at 0x…` | offset dịch trên build `8796.142.1` | nạp offset đó vào prior/profile |
 | `IDENTIFIED …` + `appears NOWHERE … value disagreement` | object đúng nhưng giá trị `csops` khác trong kernel | đối chiếu `csFlagsObserved`; **không** đổi offset |
-| `no object … carried both back-references` | `p_proc_ro` lệch ngoài ±0x40, hoặc `self_task` bất đồng | số `matched pr_proc but not pr_task` phân biệt hai ca |
+| `no object … carried the required back-references` | `p_proc_ro` lệch ngoài ±0x40, hoặc `self_task` bất đồng | số `matched pr_proc but not pr_task` phân biệt hai ca — nhưng chỉ có nghĩa ở offset **khác** 0x18; tại 0x18 phép so đó là `X == X` |
 
 Cả bốn đều là dữ liệu **đo được**, không phải phỏng đoán. Đó là mục tiêu của đợt này.
 

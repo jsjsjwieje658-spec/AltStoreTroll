@@ -86,7 +86,7 @@ final class KernelProcRoIdentityTests: XCTestCase {
                                   memory: k)
     }
 
-    // MARK: Identification by two back-references
+    // MARK: Identification by the pr_proc anchor (round 41 corrects the pr_task claim)
 
     func testIdentifiesProcRoByBothBackReferences() {
         let k = FakeProcRoKernel()
@@ -179,6 +179,12 @@ final class KernelProcRoIdentityTests: XCTestCase {
     }
 
     /// A candidate that points back at our proc but at the WRONG task is not proc_ro.
+    ///
+    /// Round 41: on a real device this disagreement is only reachable at an offset OTHER
+    /// than the one the engine used to derive self_task. At that prior offset the word
+    /// being compared IS the word the engine read, so it cannot differ (proc_ro is
+    /// read-only). The guard is still correct and still tested — it just is not the
+    /// second independent witness round 40 claimed it was.
     func testAnObjectMatchingOnlyPrProcIsRejectedWhenTaskIsKnown() {
         let k = FakeProcRoKernel()
         k.populate()
@@ -198,7 +204,9 @@ final class KernelProcRoIdentityTests: XCTestCase {
         guard let f = p.run().finding else { return XCTFail("pr_proc alone should still identify") }
         XCTAssertFalse(f.taskBackrefChecked)
         XCTAssertEqual(f.evidence["taskBackrefChecked"], "no")
-        XCTAssertTrue(p.logLines().contains { $0.contains("weaker than two back-references") })
+        XCTAssertTrue(p.logLines().contains { $0.contains("pr_proc is the only back-reference checked") })
+        XCTAssertFalse(f.taskBackrefIndependent,
+                       "no task check at all cannot be an independent task witness")
     }
 
     func testAWrongPriorProcRoOffsetIsStillFound() {
@@ -214,6 +222,85 @@ final class KernelProcRoIdentityTests: XCTestCase {
     func testAnEmptyWorldIsNotIdentified() {
         let k = FakeProcRoKernel()
         if case .notIdentified = probe(k).run() {} else { XCTFail("empty memory must not identify") }
+    }
+
+    // MARK: Round 41 — the task back-reference is circular at the engine's own offset
+
+    /// ke_glue.c derives self_task via task_from_proc(), which reads
+    /// *(*(proc + proc_p_ro) + proc_ro_task) — through offset 0x18, the very pointer under
+    /// test. So at 0x18 the comparison pr_task == self_task is X == X. It must be reported
+    /// as a consistency re-read, never as a second independent witness.
+    func testTheTaskBackrefIsNotIndependentAtTheEngineOffset() {
+        let k = FakeProcRoKernel()
+        k.populate()
+        let p = probe(k)
+        guard let f = p.run().finding else { return XCTFail("no identification") }
+        XCTAssertEqual(f.pProcRoOffset, 0x18)
+        XCTAssertTrue(f.taskBackrefChecked, "the word is still re-read")
+        XCTAssertFalse(f.taskBackrefIndependent,
+                       "at the engine's own offset the task comparison is a tautology")
+        XCTAssertEqual(f.evidence["taskBackrefIndependent"], "no (same word the engine read)")
+        XCTAssertTrue(p.logLines().contains { $0.contains("NOT independent evidence") })
+        XCTAssertTrue(p.logLines().contains { $0.contains("consistency, not independent") })
+    }
+
+    /// Reached through a DIFFERENT proc field, the same task pointer IS a second fact:
+    /// the engine never read this word to produce self_task.
+    func testTheTaskBackrefIsIndependentAtAnotherOffset() {
+        let k = FakeProcRoKernel()
+        k.pProcRo = 0x30                  // found somewhere the engine did not read
+        k.populate()
+        let p = probe(k)
+        guard let f = p.run().finding else { return XCTFail("no identification") }
+        XCTAssertEqual(f.pProcRoOffset, 0x30)
+        XCTAssertTrue(f.taskBackrefChecked)
+        XCTAssertTrue(f.taskBackrefIndependent,
+                      "a different offset makes the task pointer genuine second evidence")
+        XCTAssertEqual(f.evidence["taskBackrefIndependent"], "yes")
+        XCTAssertTrue(p.logLines().contains { $0.contains("pr_task IS independent here") })
+    }
+
+    /// The log must explain WHY it is circular, so a reader of the device log does not
+    /// repeat round 40's mistake of counting it as two witnesses.
+    func testTheLogExplainsWhyThePriorOffsetCheckIsCircular() {
+        let k = FakeProcRoKernel()
+        k.populate()
+        let p = probe(k)
+        guard p.run().finding != nil else { return XCTFail("no identification") }
+        let lines = p.logLines()
+        XCTAssertTrue(lines.contains { $0.contains("task_from_proc") })
+        XCTAssertTrue(lines.contains { $0.contains("read-only, so it cannot disagree") })
+        XCTAssertTrue(lines.contains { $0.contains("without touching proc_ro") },
+                      "it must name pr_proc as the independent anchor")
+    }
+
+    /// pr_proc is independent because find_self_proc() walks
+    /// inpcb -> socket -> thread -> thread_ro -> tr_proc and never dereferences proc_ro.
+    /// The ucred/uid witness is independent for a different reason: uid comes from
+    /// getuid() in userland, not from the kernel walk at all.
+    func testTheUcredWitnessIsLabelledIndependentOfTheKernelWalk() {
+        let k = FakeProcRoKernel()
+        k.populate()
+        let p = probe(k)
+        guard p.run().finding != nil else { return XCTFail("no identification") }
+        XCTAssertTrue(p.logLines().contains { $0.contains("independent of the kernel walk") })
+    }
+
+    /// The source offset is configurable, so the claim tracks the engine rather than a
+    /// hardcoded 0x18. If the engine ever derives self_task elsewhere, this follows.
+    func testTheSourceOffsetIsConfigurableNotHardcoded() {
+        let k = FakeProcRoKernel()
+        k.pProcRo = 0x30
+        k.populate()
+        let cfg = KernelProcRoIdentityConfig(
+            selfProc: k.selfProc, selfTask: k.selfTask, pid: k.pid, uid: k.uid,
+            csFlags: k.csFlags, anchor: k.anchor, priorPProcRo: 0x18, priorCrUid: k.crUid,
+            selfTaskSourceOffset: 0x30)     // the engine read THIS offset
+        let p = KernelProcRoIdentityProbe(config: cfg, memory: k)
+        guard let f = p.run().finding else { return XCTFail("no identification") }
+        XCTAssertEqual(f.pProcRoOffset, 0x30)
+        XCTAssertFalse(f.taskBackrefIndependent,
+                       "circularity is defined by the engine's source offset, not by 0x18")
     }
 
     // MARK: Safety
