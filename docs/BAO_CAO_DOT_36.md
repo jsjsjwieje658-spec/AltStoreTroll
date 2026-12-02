@@ -209,6 +209,7 @@ tự động + verify + lưu**, nên khi có đường ghi RO thì phần còn l
 |---|---|---|
 | `3669455` | 46844675190 | ForkKit SUCCESS, **ios-build FAIL**, ipa skipped |
 | `956e1cc` | **46846503803** | **3/3 SUCCESS** |
+| `084928a` (docs) | 46850646105 | lần 1: device **cancelled**; sau re-run: **3/3 SUCCESS** |
 
 Lỗi: `KernelExploitController.swift:485: invalid redeclaration of 'snapshot'` — tôi viết
 `var snapshot = snapshot` trong cùng scope, Swift không cho.
@@ -231,7 +232,10 @@ Trong lúc làm phát hiện và sửa 2 lỗi của chính stub:
 `CONTROLLER FAILED … invalid redeclaration of 'snapshot'` trong ~18 giây, thay vì 6 phút
 ở job macOS. Rồi khôi phục và xác nhận OK.
 
-### E.1 Kết quả CI thật của `956e1cc` (run 46846503803)
+### E.1 Kết quả CI thật
+
+**HEAD `084928a`, run 46850646105 (sau re-run): 3/3 SUCCESS.**
+Trước đó `956e1cc`, run 46846503803: cũng 3/3 SUCCESS.
 
 | Job | Kết quả |
 |---|---|
@@ -254,6 +258,24 @@ Artifact:
 | `AltStore-trollstore-ipa` | **51,2 MB** | 2026-12-16 |
 | `ios-build-log` | 0,2 MB | 2026-12-09 |
 | `ios-device-build-log` | 0,1 MB | 2026-12-09 |
+
+### E.2 Một lần "CI đỏ" không phải do code — và cách phân biệt
+
+Ở commit docs `084928a`, lần chạy đầu job device báo **cancelled** sau 15 phút, làm cả run
+ thành `failure`. Nếu chỉ nhìn màu đỏ thì sẽ kết luận sai là code hỏng.
+
+Đọc API job cho thấy sự thật:
+
+- `steps`: **rỗng** — job **chưa chạy một bước nào**.
+- `started_at` 09:36:18 → `completed_at` 09:51:19: đúng 15 phút **xếp hàng** chờ runner.
+- Label `macos-26` — chính label đã build device **success** với **10 steps** ở `956e1cc`.
+
+⇒ Hết runner macOS của GitHub, không phải lỗi biên dịch. Đã re-run job hỏng; lần này device
+chạy đủ `Build for device` → `Embed entitlements and package .ipa` → **success**, và log
+tải về lại cho **0 `error:`** + đủ **10 file C**.
+
+> Quy tắc rút ra: job `cancelled` với **0 step** là hết runner; chỉ job có step
+> `Build …` thất bại mới là lỗi code. Đừng sửa code để chữa một vấn đề hạ tầng.
 
 > **Điều CI xanh KHÔNG chứng minh:** nó chứng minh code biên dịch và logic thuần đúng trên
 > kernel giả. Nó **không** chứng minh resolver dò đúng trên iPhone10,5 thật — chỉ có log
