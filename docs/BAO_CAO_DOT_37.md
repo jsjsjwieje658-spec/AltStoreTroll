@@ -1,6 +1,6 @@
 # Báo cáo đợt 37 — Vì sao "exploit OK" mà vẫn không thoát sandbox
 
-Commit: `59671c8` ( trên `c255097` )
+Commit sửa lỗi: `e14afdb` · Commit báo cáo: commit chứa file này (trên `c255097`)
 Nguồn phân tích: `uploads/văn bản-3.txt`, `uploads/panic-full-2026-12-02-163817.000.ips.json`,
 `uploads/AltStore-Diagnosis-1796214331.txt`, mã nguồn XNU `xnu-8796.141.3`.
 
@@ -238,7 +238,7 @@ Audit được kiểm chứng là **không "pass rỗng"**: tôi chèn lại 2 l
 
 - **CI chưa chạy.** Sandbox bị tạo lại giữa lượt, làm mất `~/.git-credentials`. Tôi đã khôi
   phục `.git` (clone lại repo public), toolchain Swift 6.0.3, và submodules; nhưng **không
-  có PAT nên không push được**. Commit `59671c8` mới chỉ ở máy này. Cần bạn cấp lại PAT để
+  có PAT nên không push được**. Commit `e14afdb` mới chỉ ở máy này. Cần bạn cấp lại PAT để
   push và chạy CI. **Tôi không tuyên bố CI xanh.**
 - **Chưa chạy trên máy thật.** Mọi kết quả trên là test mô phỏng + audit tĩnh. Test xanh
   không đồng nghĩa đúng trên thiết bị.
