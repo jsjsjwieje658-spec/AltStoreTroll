@@ -392,6 +392,63 @@ final class KernelApertureProbeTests: XCTestCase {
 
     // MARK: Constants
 
+    // MARK: The 16K low-bit precondition (round 39 follow-up)
+
+    /// A table descriptor with bits 12-13 set points 0x1000/0x2000 into the WRONG page. The
+    /// walk must refuse the descriptor itself, not merely hope the wrong page is unmapped.
+    ///
+    /// This test is built so that the misaligned page contains a WORKING leaf PTE: without
+    /// the guard the walk completes, the alias reads back self_proc, and the probe PROVES a
+    /// translation it reached through a malformed descriptor. That is what makes the test
+    /// non-vacuous — an earlier version of it left the wrong page empty, so it passed with
+    /// the guard removed and asserted nothing.
+    func testAMisalignedTableDescriptorIsNeverDereferenced() {
+        for dirty: UInt64 in [0x1000, 0x2000] {
+            let k = FakeApertureKernel()
+            k.populate()
+            let l2i = (k.selfProcRo >> 25) & 0x7FF
+            let l3i = (k.selfProcRo >> 14) & 0x7FF
+            let descriptorAddr = k.va(k.l2PA) + l2i * 8
+            k.set64(descriptorAddr, k.get64(descriptorAddr) | dirty)
+
+            // Plant a valid leaf in the wrong page, so only the guard can stop this.
+            let wrongTableVA = k.va(k.l3PA) + dirty
+            k.set64(wrongTableVA + l3i * 8, k.procRoPagePA | 0x3)
+
+            let p = probe(k)
+            if case .proven = p.run() {
+                XCTFail("a descriptor with low bits 0x\(String(dirty, radix: 16)) must not prove")
+            }
+            XCTAssertFalse(k.readLog.contains { $0 >= wrongTableVA && $0 < wrongTableVA + 0x4000 },
+                           "the wrong page must never be read (low bits 0x\(String(dirty, radix: 16)))")
+        }
+    }
+
+    /// A malformed leaf must not yield a translation either. Two layers enforce this: the
+    /// walk checks bits 12-13, and the caller independently requires a page-aligned PA.
+    /// They are equivalent for a leaf (the mask already clears bits 0-11), so this pins the
+    /// OUTCOME as a regression; the extraction math itself is pinned non-vacuously in C.
+    func testALeafPTEWithDirtyLowBitsIsRefused() {
+        for dirty: UInt64 in [0x1000, 0x2000, 0x3000] {
+            let k = FakeApertureKernel()
+            k.populate()
+            let l3i = (k.selfProcRo >> 14) & 0x7FF
+            let leafAddr = k.va(k.l3PA) + l3i * 8
+            k.set64(leafAddr, k.get64(leafAddr) | dirty)
+            // The alias still holds the right value, so a missing check would prove.
+            if case .proven = probe(k).run() {
+                XCTFail("a leaf PTE with low bits 0x\(String(dirty, radix: 16)) set must not prove")
+            }
+        }
+    }
+
+    /// The guards must not reject well-formed entries.
+    func testCleanDescriptorsStillProve() {
+        let k = FakeApertureKernel()
+        k.populate()
+        XCTAssertEqual(probe(k).run().finding?.procRoPagePA, k.procRoPagePA)
+    }
+
     func testArchitecturalConstants() {
         XCTAssertEqual(KernelApertureConstants.pmapTTE, 0x00)
         XCTAssertEqual(KernelApertureConstants.pmapTTEP, 0x08)
@@ -401,6 +458,7 @@ final class KernelApertureProbeTests: XCTestCase {
         XCTAssertEqual(KernelApertureConstants.levelShifts, [47, 36, 25, 14])
         XCTAssertEqual(KernelApertureConstants.tteTableMask, 0x0000fffffffff000)
         XCTAssertEqual(KernelApertureConstants.pteMask, 0x0000fffffffff000)
+        XCTAssertEqual(KernelApertureConstants.pte16KLowBits, 0x3000)
         XCTAssertEqual(KernelApertureConstants.pteTypeValid, 0x3)
         XCTAssertEqual(KernelApertureConstants.lowgloLayoutMagic, 0xC0DEC0DE)
         XCTAssertEqual(KernelApertureConstants.lowgloBaseNormal, 0xfffffff000000000)
