@@ -10,6 +10,12 @@
 // This entry point does the try/catch in C++ and hands back a status plus the reason.
 #import "EmbeddedServer/LdidCallGuard.h"
 
+// Objective-C @try/@catch boundary (fork, round 33). CKContainer raises an NSException
+// when the build lacks the iCloud entitlements; Swift cannot catch that, and inside a
+// `static let shared` initializer it aborts the process. Same idea as LdidCallGuard,
+// but for ObjC exceptions rather than C++ ones.
+#import "Fediverse/ALTObjCExceptionGuard.h"
+
 #include "fragmentzip.h"
 
 // ---------------------------------------------------------------------------

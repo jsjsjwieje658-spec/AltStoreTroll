@@ -70,6 +70,9 @@ jobs:
           python3 scripts/gen-corecrypto-tbd.py --check
           python3 scripts/audit-appgroup-unwraps.py
           python3 scripts/audit-ldid-usage.py
+          # Round 33: CKContainer must never be built in a stored property / dispatch_once.
+          # That shape aborted the app 2.1 s after launch on a re-signed sideload.
+          python3 scripts/audit-cloudkit-usage.py
           bash scripts/verify-fork-targets.sh
 
       - name: Resolve Swift packages

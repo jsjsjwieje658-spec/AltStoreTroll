@@ -114,6 +114,11 @@ SOURCES = [
     # report. Compiled unconditionally so a build that cannot start an escalation can
     # still explain a previous run.
     "AltStore/Diagnostics/KernelExploitDiagnostics.swift",
+    # Round 33 (launch-crash fix): CKContainer must never be constructed without the
+    # iCloud entitlements — it raises an ObjC exception Swift cannot catch, which aborted
+    # the app inside iCloudAPI.shared's dispatch_once. Pure gate logic + ObjC @catch layer.
+    "AltStore/ForkKit/Support/CloudKitAvailability.swift",
+    "AltStore/Fediverse/ALTObjCExceptionGuard.m",
     "AltStore/Settings/SigningAccountViewController.swift",
     "AltStore/Settings/SigningCertificateExporter.swift",
     # Embedded AltServer debugserver JIT engine (IDevice):

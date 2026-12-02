@@ -616,6 +616,8 @@
 		F07EB9E44A6C5D32F20AB804 /* ExploitCrashForensics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F061B153A2D0225A91D65355 /* ExploitCrashForensics.swift */; };
 		F0B6285C3825EE742CC6B50F /* ExploitPreflight.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D20C4382995BDA5C77DAA /* ExploitPreflight.swift */; };
 		F001EBC448FFD15627AE7D5A /* KernelExploitDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */; };
+		F0B1ACACDA7EF3AD8B1E34BA /* CloudKitAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */; };
+		F055390D7CD6644561210894 /* ALTObjCExceptionGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1408,6 +1410,8 @@
 		F061B153A2D0225A91D65355 /* ExploitCrashForensics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExploitCrashForensics.swift; path = "AltStore/ForkKit/KernelExploit/ExploitCrashForensics.swift"; sourceTree = SOURCE_ROOT; };
 		F05D20C4382995BDA5C77DAA /* ExploitPreflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExploitPreflight.swift; path = "AltStore/ForkKit/KernelExploit/ExploitPreflight.swift"; sourceTree = SOURCE_ROOT; };
 		F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitDiagnostics.swift; path = "AltStore/Diagnostics/KernelExploitDiagnostics.swift"; sourceTree = SOURCE_ROOT; };
+		F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CloudKitAvailability.swift; path = "AltStore/ForkKit/Support/CloudKitAvailability.swift"; sourceTree = SOURCE_ROOT; };
+		F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ALTObjCExceptionGuard.m; path = "AltStore/Fediverse/ALTObjCExceptionGuard.m"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1590,6 +1594,8 @@
 				F061B153A2D0225A91D65355 /* ExploitCrashForensics.swift */,
 				F05D20C4382995BDA5C77DAA /* ExploitPreflight.swift */,
 				F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */,
+				F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */,
+				F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */,
 				F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */,
 				F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */,
 				F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */,
@@ -1615,6 +1621,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3753,6 +3760,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0B1ACACDA7EF3AD8B1E34BA /* CloudKitAvailability.swift in Sources */,
+				F055390D7CD6644561210894 /* ALTObjCExceptionGuard.m in Sources */,
 				F07402AE8A5EA4A83B253D74 /* KernelExploitTelemetry.swift in Sources */,
 				F002843A87F556A2CF2C12AD /* ExploitFailure.swift in Sources */,
 				F05F5122C859D05AE053741B /* ExploitRaceAnalyzer.swift in Sources */,

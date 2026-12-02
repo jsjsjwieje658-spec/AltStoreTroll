@@ -16,17 +16,35 @@ import Security
 enum EntitlementReader {
     private static let lock = NSLock()
     private static var _cachedEntitlements: [String: Any]?
+    private static var _cachedReadable = false
+
+    /// True when SecTask actually produced a task for this process. Distinguishes
+    /// "this entitlement is absent" from "no entitlement could be read at all" — the
+    /// CloudKit gate must fail closed on the latter without claiming a measured absence.
+    static var entitlementsReadable: Bool {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        _ = self.entitlementsLocked()
+        return self._cachedReadable
+    }
 
     /// Parsed entitlements of the current task. Empty when the SPI is unavailable.
     static var entitlements: [String: Any] {
         self.lock.lock()
         defer { self.lock.unlock() }
+        return self.entitlementsLocked()
+    }
 
+    /// The reader itself. **Call only with `lock` held** — it does not lock, so the two
+    /// public accessors can share one cache without re-entering a non-recursive NSLock.
+    private static func entitlementsLocked() -> [String: Any] {
         if let cached = self._cachedEntitlements { return cached }
 
         var entitlements: [String: Any] = [:]
 
         if let task = ALTSecTaskCreateFromSelf(kCFAllocatorDefault) {
+            self._cachedReadable = true
+
             let names = [
                 ReadinessEntitlements.platformApplication,
                 ReadinessEntitlements.mobileInstallSPI,
@@ -35,7 +53,10 @@ enum EntitlementReader {
                 ReadinessEntitlements.authKitClient,
                 ReadinessEntitlements.getTaskAllow,
                 ReadinessEntitlements.personaMgmt,
-                ReadinessEntitlements.taskForPIDAllow
+                ReadinessEntitlements.taskForPIDAllow,
+                // Round 33: needed before any CKContainer is constructed.
+                ReadinessEntitlements.icloudContainerIdentifiers,
+                ReadinessEntitlements.icloudServices
             ]
 
             for name in names {
@@ -54,6 +75,20 @@ enum EntitlementReader {
 
         self._cachedEntitlements = entitlements
         return entitlements
+    }
+
+    /// The CloudKit entitlement arrays, or nil when they could not be read.
+    ///
+    /// nil and `[]` are deliberately different: nil means "unknown" (fail closed without
+    /// asserting an absence), `[]` means "read, and this build has none".
+    static var icloudContainerIdentifiers: [String]? {
+        guard self.entitlementsReadable else { return nil }
+        return CloudKitAvailability.stringArray(self.entitlements[ReadinessEntitlements.icloudContainerIdentifiers]) ?? []
+    }
+
+    static var icloudServices: [String]? {
+        guard self.entitlementsReadable else { return nil }
+        return CloudKitAvailability.stringArray(self.entitlements[ReadinessEntitlements.icloudServices]) ?? []
     }
 
     static func hasEntitlement(_ name: String) -> Bool {

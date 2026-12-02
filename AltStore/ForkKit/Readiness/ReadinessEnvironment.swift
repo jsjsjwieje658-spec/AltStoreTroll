@@ -164,6 +164,12 @@ public enum ReadinessEntitlements {
     public static let personaMgmt = "com.apple.private.persona-mgmt"
     public static let taskForPIDAllow = "task_for_pid-allow"
 
+    /// CloudKit (round 33). Constructing a CKContainer without these raises an
+    /// Objective-C exception Swift cannot catch, killing the app inside the
+    /// `iCloudAPI.shared` dispatch_once. They must be probed before any container is built.
+    public static let icloudContainerIdentifiers = CloudKitAvailability.containerIdentifiersKey
+    public static let icloudServices = CloudKitAvailability.servicesKey
+
     /// SPI names installd must allow for a local install/refresh.
     public static let requiredSPIs = ["Install", "Uninstall", "InstallLocalProvisioned"]
 }
