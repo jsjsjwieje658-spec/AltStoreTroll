@@ -1,6 +1,7 @@
 # Báo cáo đợt 39 — Probe aperture CHỈ ĐỌC, và câu trả lời cho nghi vấn `pteMask`
 
-Commit: `33380b9` (probe) + đợt nối tiếp này (điều kiện tiên quyết bit 12–13), trên `ce27048`/`bc712d5`.
+Commit: **`33380b9`** (probe chỉ đọc) → **`fc8b14b`** (điều kiện tiên quyết bit 12–13),
+trên `ce27048`/`bc712d5`. Cả hai đã push; CI xanh (xem F.1).
 Nguồn: XNU `xnu-8796.141.3` (`pmap.c`, `pmap.h`, `proc_reg.h`, `lowglobals.h`, `arm_vm_init.c`,
 `task.c`, `vm_map.h`, `proc_ro.h`, `kern_proc.c`).
 
@@ -164,11 +165,15 @@ check, để test không thoái hoá về dạng rỗng lần nữa.
 
 ### F.1 CI
 
-Run **46902156053**, `33380b9`. Attempt 1: Linux tests **success**, iOS build **success**, job
-`.ipa` **cancelled với 0 step** và `runner_name` rỗng sau đúng 15 phút chờ. Đối chiếu lần chạy
-trước (`c255097`): job đó có runner thật + 10 step. ⇒ **Hết runner macOS, không phải lỗi biên
-dịch** — job chưa từng chạy. Xử lý đúng là `rerun-failed-jobs`, **không sửa code**.
-Attempt 2: **cả 3 job success**, artifact `AltStore-trollstore-ipa` **51.2 MiB**.
+**Run 46902156053 — `33380b9` (probe).** Attempt 1: Linux tests **success**, iOS build
+**success**, job `.ipa` **cancelled với 0 step** và `runner_name` rỗng sau đúng 15 phút chờ.
+Đối chiếu lần chạy trước (`c255097`): job đó có runner thật + 10 step. ⇒ **Hết runner macOS,
+không phải lỗi biên dịch** — job chưa từng chạy. Xử lý đúng là `rerun-failed-jobs`, **không
+sửa code**. Attempt 2: **cả 3 job success**, artifact `AltStore-trollstore-ipa` **51.2 MiB**.
+
+**Run 46910781028 — `fc8b14b` (điều kiện bit 12–13).** **Cả 3 job success ngay attempt 1**,
+không cần rerun: ForkKit tests (Linux), iOS build (AltStore target), TrollStore `.ipa`.
+Artifact `AltStore-trollstore-ipa` **51.2 MiB**. Đây là commit cuối của đợt 39.
 
 **CI xanh ≠ đúng trên máy thật.** Engine C là device-only; CI chỉ chứng minh nó biên dịch và
 các bất biến toán/logic giữ nguyên.
