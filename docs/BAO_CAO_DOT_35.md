@@ -243,6 +243,7 @@ khác** (pid 1604, 06:46:30Z) trước log đầu tiên (pid 246, 06:46:41Z).
 |---|---|---|
 | `fb04d6e` | [46832355783](https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46832355783) | ForkKit **FAIL** — 495 test Swift pass, step C test mới chết `cc: not found` (exit 127) |
 | `2d3caa7` | [46832658751](https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46832658751) | **SUCCESS 3/3** |
+| **`ea7da0e`** (HEAD) | [46836583980](https://github.com/jsjsjwieje658-spec/AltStoreTroll/actions/runs/46836583980) | **SUCCESS 3/3** |
 
 Lỗi `cc: not found`: image `swift:6.0` có `clang`/`gcc` nhưng **không có alias `cc`**.
 Đã sửa: workflow tự chọn compiler tồn tại rồi export `CC`; audit resolve bằng
@@ -268,3 +269,22 @@ kể cả trên build split, nơi hai trường đó **không tồn tại**. Đi
 giá trị bịa cho trường không có thật, mà bịa offset chính là thứ làm sập máy. Đã sửa
 thành **validate đúng đường sẽ dùng**: khi `proc_p_proc_ro != 0` thì bắt buộc
 `proc_ro_p_csflags` + `proc_ro_p_ucred`. `test_ke_math.c` **37 → 41 checks, 0 failures**.
+
+Đã push và CI xanh: run **46836583980** (`ea7da0e`) **3/3 SUCCESS** — ios-build
+143306416148, forkkit 143306416500, device 143310099554. Log device: **9/9** file engine
+compile, **`error:` = 0**. Artifact `AltStore-trollstore-ipa` **51,2 MB**, hết hạn
+2026-12-16.
+
+### F.3 Trạng thái cuối
+
+`HEAD = ea7da0e = origin/main`, tree sạch, không còn thay đổi chưa commit.
+
+| Kiểm chứng | Kết quả |
+|---|---|
+| Swift tests | **495/495** |
+| `test_ke_math` (-Werror) | **41/0** |
+| `test_ke_kaddr` (-Werror) | **39/0** |
+| Audit hợp đồng | **118 ok, ALL PASSED** |
+| pbxproj | **103** fork file |
+| CI (3 job) | **SUCCESS** |
+| Engine C trên device | **9/9 compile, 0 error** |
