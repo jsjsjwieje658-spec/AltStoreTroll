@@ -1,7 +1,8 @@
 # Báo cáo đợt 41 — Nhân chứng thứ hai của tôi là `X == X`
 
-Ngày: 2026-12-02, trên `5c42348`. Loại việc: **đính chính một tuyên bố sai của chính đợt 40**,
-không thêm tính năng. Nguồn: `AltStore/KernelExploit/ClearSword/kmem.c`, `utils.c`, `ke_glue.c`.
+Ngày: 2026-12-02. Commit **`4d14a03`**, trên `5c42348`; đã push, CI xanh 3/3 ngay attempt 1
+(xem E.4). Loại việc: **đính chính một tuyên bố sai của chính đợt 40**, không thêm tính năng.
+Nguồn: `AltStore/KernelExploit/ClearSword/kmem.c`, `utils.c`, `ke_glue.c`.
 
 ---
 
@@ -143,6 +144,21 @@ lại. Ghi lại để không tự lừa mình bằng một kết quả xanh vô
 Audit đọc `kmem.c`/`utils.c` để xác nhận chuỗi C thật sự như mô tả, và tách thân
 `find_self_proc` để kiểm nó **không** chứa `proc_p_ro`. Nếu engine đổi cách suy ra `self_task`,
 audit vỡ và buộc xem lại phát biểu — thay vì để một đính chính dựa trên tiền đề đã cũ.
+
+### E.4 CI
+
+Run **46932817517** — `4d14a03`. **Cả 3 job success ngay attempt 1**, không cần rerun:
+ForkKit tests (Linux), iOS build (AltStore target), TrollStore `.ipa`. Artifact
+`AltStore-trollstore-ipa` **51.2 MiB**.
+
+Đối chiếu bốn commit trước: `33380b9` xanh attempt 2, `fc8b14b` attempt 1, `8e6ea4f` attempt 2,
+`3d2ed0e` attempt 1, `5c42348` attempt 2. Ba lần phải rerun đều vì **hết runner macOS** — job
+bị `cancelled` với **0 step** và `runner_name` rỗng sau đúng 15 phút chờ, tức chưa từng chạy.
+Không sửa code cho một lỗi biên dịch không tồn tại.
+
+**CI xanh ≠ đúng trên máy thật.** Đợt này chỉ đổi *phát biểu* về độ chắc, không đổi hành vi
+đọc, nên CI xanh là điều mong đợi — nó không xác nhận điều gì về `cs_flags`. Giá trị của đợt
+nằm ở chỗ log máy sắp tới sẽ không khiến người đọc đếm hai bằng chứng khi chỉ có một.
 
 ---
 
