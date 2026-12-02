@@ -1,6 +1,6 @@
 # Báo cáo đợt 37 — Vì sao "exploit OK" mà vẫn không thoát sandbox
 
-Commit sửa lỗi: `e14afdb` · Commit báo cáo: commit chứa file này (trên `c255097`)
+Commit: `e14afdb` (sửa 2 lỗi) · `06862e4` (ground truth `self_proc`) · trên `c255097`
 Nguồn phân tích: `uploads/văn bản-3.txt`, `uploads/panic-full-2026-12-02-163817.000.ips.json`,
 `uploads/AltStore-Diagnosis-1796214331.txt`, mã nguồn XNU `xnu-8796.141.3`.
 
@@ -98,6 +98,33 @@ kiểm tra** việc bump refcount có thật sự vào không, thay vì giả đ
 *Lưu ý trung thực:* file panic này khác boot với log mới (slide `0x13ad8000` vs
 `0x12e10000`, 09:38Z vs 12:24Z, pid 974 vs 1400). Cơ chế thì chứng minh được từ mã nguồn,
 nhưng tôi **không** khẳng định nó là cùng một lần chạy với log mới.
+
+---
+
+### B.4 — Dùng `self_proc` engine đã tìm ra làm ground truth
+
+Log của bạn có dòng này ngay từ đầu:
+
+```
+self_proc 0xffffffdf0085a590   (source=engine offsets)
+```
+
+Engine **đã tìm ra** `proc` bằng chuỗi walk đã tự kiểm chứng của nó. Vậy mà resolver của
+tôi vẫn đi tìm lại chính địa chỉ đó qua 5 offset, mỗi cái đều có thể sai. **Tìm lại một
+địa chỉ đã biết, thông qua những hop chưa biết, là dở hơn hẳn so với bắt đầu từ địa chỉ
+đã biết.**
+
+Đã sửa (`06862e4`):
+
+- `KernelChainInvariants` thêm `selfProc` (0 = engine chưa xác lập, nên code và test cũ
+  không bị ảnh hưởng).
+- **Stage A2**: khi biết `self_proc`, dò thẳng 4 hop credential từ đó. Vẫn bắt buộc
+  `cs_flags` **và** `uid` cùng khớp, và sau đó **walk lại toàn chain** — không chấp nhận
+  khớp một phần. Nhiều hơn một bộ offset thoả mọi bất biến thì vẫn báo `ambiguous`.
+- `walk` giờ còn so proc nó tới được với ground truth. Điều này làm resolver **chặt hơn,
+  không lỏng hơn**: pid là giá trị 32-bit mà một offset sai vẫn có thể tình cờ khớp, còn
+  địa chỉ chính xác của object thì không.
+- Controller truyền `snapshot.selfProc` vào resolver.
 
 ---
 
@@ -220,19 +247,24 @@ truyền cứng `hasPhysicalWrite: false` (`KernelExploitController.swift:672`).
 
 | Hạng mục | Kết quả |
 |---|---|
-| XCTest ForkKit | **540/540**, 0 failure (534 cũ + **6 test mới**) |
+| XCTest ForkKit | **546/546**, 0 failure (534 cũ + **12 test mới**) |
 | C `test_ke_kaddr` | **49 checks, 0 failures** |
 | C `test_ke_math` | **41 checks, 0 failures** |
-| `kernel-exploit-check.py` | **ALL CHECKS PASSED**, gồm **19 kiểm tra mới đợt 37** |
+| `kernel-exploit-check.py` | **ALL CHECKS PASSED**, gồm **24 kiểm tra mới đợt 37** |
 | `pbxproj-fork-files.py --verify` | **106** file fork được compile |
 | `app-bridge-typecheck.py` | **OK** — 47 file ForkKit + Controller |
 
-6 test mới tái hiện **đúng** thất bại trên máy bạn: `p_ucred` sai, `p_csflags` lệch 4 byte,
-`proc_ro_data` dịch cùng nhau, hop hỏng được gọi tên và tìm trước, cả 4 hop credential
-đều dò được, và **pid sai vẫn phải bị từ chối** (mở rộng tìm kiếm không làm yếu bất biến).
+**6 test tái hiện lỗi** máy bạn: `p_ucred` sai, `p_csflags` lệch 4 byte, `proc_ro_data`
+dịch cùng nhau, hop hỏng được gọi tên và tìm trước, cả 4 hop credential đều dò được, và
+**pid sai vẫn phải bị từ chối** (mở rộng tìm kiếm không làm yếu bất biến).
 
-Audit được kiểm chứng là **không "pass rỗng"**: tôi chèn lại 2 lỗi, nó báo
-`2 CHECK(S) FAILED` đúng tên, rồi khôi phục → ALL PASSED.
+**6 test ground truth** (mục B.4): sửa được hop credential từ `self_proc`, tốn **ít read
+hơn** dò mù, **từ chối** chain đi tới proc khác, pid sai vẫn chết, `selfProc=0` không ràng
+buộc gì, và read budget vẫn được tôn trọng.
+
+Audit được kiểm chứng là **không "pass rỗng"**: chèn lại 2 lỗi resolver/loop → `2 CHECK(S)
+FAILED` đúng tên; chèn lại 2 lỗi ground truth (controller ngừng truyền, walk ngừng cưỡng
+chế) → `2 CHECK(S) FAILED` đúng tên. Khôi phục → ALL PASSED.
 
 ### Chưa kiểm chứng được
 
@@ -250,9 +282,8 @@ Audit được kiểm chứng là **không "pass rỗng"**: tôi chèn lại 2 l
 1. **Thoát sandbox thật**: cần primitive ghi vật lý sống qua `pe()` + ghi qua `phystokv`.
    Chưa làm. Đây là việc lớn, không phải vá vài dòng.
 2. **Push + CI**: chờ PAT.
-3. **`self_proc` làm ground truth cho resolver**: `KernelChainInvariants` chưa có field
-   `selfProc/selfTask/selfPmap`, dù engine đã tìm ra chúng (`source=engine offsets`). Thêm
-   vào sẽ cho resolver một mỏ neo mạnh hơn nhiều so với chỉ pid. Chưa làm đợt này.
+3. ~~`self_proc` làm ground truth~~ — **ĐÃ LÀM** (`06862e4`, mục B.4). Còn `selfTask` và
+   `selfPmap` chưa dùng tới; chúng chỉ cần khi làm việc với pmap/page table.
 4. **Nhánh XNU đúng**: máy bạn là `8796.142.1.703.8`, Apple chỉ công bố `8796.141.3`. Các
    prior vẫn từ nhánh khác. Không thể đối chiếu struct đúng nhánh bằng source; phải đo
    trên máy.
