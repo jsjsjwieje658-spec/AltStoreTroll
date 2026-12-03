@@ -148,3 +148,23 @@ Test mới dựng **đúng topology máy**: task của ta là task mới nhất,
 3. `survey: sizeof(label)=32B … 3 real slots` + `slot 1 is EMPTY for pid(s) …` + `MAC slot naming evidence … 680=… 624=… 346=…` → chốt slot Sandbox.
 
 Nếu vẫn chưa proof, dòng `deepest translation reached L… / Furthest attempt … entry 0x…` sẽ nói **chính xác** walk chết ở cấp nào, descriptor nào — đủ để sửa tiếp mà không đoán.
+
+---
+
+## 9. Phụ lục 49b — CI đỏ một lần, và cách sửa
+
+Run **47074302144** đỏ ở bước *Build AltStore (iOS Simulator, no signing)*:
+
+```
+KernelExploitController.swift:1036:21: error: cannot find 'proc_name' in scope
+```
+
+**Phân tích trước khi sửa**: `libproc.h` **không có trong iPhoneOS SDK**, và overlay Darwin của Swift cũng **không** phơi `proc_name`. Đáng chú ý: chính bridging header của repo đã ghi chú khoảng trống SDK này từ trước, và đã giải quyết đúng vấn đề đó cho `proc_pidpath` bằng `ALTProcPidPath` → `dlsym(RTLD_DEFAULT, ...)`.
+
+**Cách sửa**: thêm `ALTProcName` **theo đúng pattern có sẵn** trong cùng header, controller gọi nó. Không đổi hành vi: vẫn tra tên ở userspace, không đọc kernel, không ghi; thiếu symbol thì trả `?` chứ không làm hỏng lượt chạy.
+
+Stub cho Linux type-check được đổi sang **chữ ký C thật** (pid, buffer, size, out errno) để phép kiểm vẫn nói lên điều gì đó về call site. Helper được biên dịch riêng với `-Wall -Wextra -Werror` và chạy thử trên Linux — nơi `dlsym` trả NULL một cách hợp lệ: nó trả `-1` **không crash**, đúng nhánh dự phòng.
+
+**Kết quả**: commit `8b16cbe`, run **47075683060** — **3/3 success** (iOS build ✓, ForkKit tests ✓, TrollStore .ipa ✓).
+
+> Bài học ghi lại: một API "hiển nhiên có trên Darwin" vẫn có thể không tồn tại trong module Swift. Lần sau, với API libproc, đi thẳng qua bridging header + `dlsym` như repo đã làm.
