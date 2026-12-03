@@ -200,7 +200,12 @@ final class KernelDeviceFailureRegressionTests: XCTestCase {
             return XCTFail("with no root pair the probe must report unproven, not a proof")
         }
         XCTAssertTrue(reason.contains("bias"), reason)
-        XCTAssertTrue(probe.logLines().contains { $0.contains("no task.map/vm_map.pmap candidate") })
+        // ROUND 48: with sub-page roots allowed, the bogus pair DOES pass the structural
+        // filter. Refusal must therefore come from the PROOF failing, and the log must say
+        // so — a structural pass is never a verdict.
+        XCTAssertTrue(reason.contains("no candidate bias"), reason)
+        XCTAssertTrue(probe.logLines().contains { $0.contains("did not prove") },
+                      probe.logLines().joined(separator: "\n"))
     }
 
     func testTheSearchStaysInsideTheReadBudget() {

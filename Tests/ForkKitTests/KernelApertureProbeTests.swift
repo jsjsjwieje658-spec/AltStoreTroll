@@ -280,13 +280,21 @@ final class KernelApertureProbeTests: XCTestCase {
         XCTAssertEqual(f.taskTasksOffset, 0x48)
     }
 
-    func testNoProofWhenTheMapChainNeverReachesSelfPmap() {
+    /// ROUND 48: superseded, same reasoning as
+    /// testAnInconsistentSelfPmapDoesNotBlockAGenuineProof. A wrong self_pmap is the DEVICE's
+    /// actual condition; it must not veto a proof the page table genuinely supplies.
+    func testAWrongSelfPmapStillLetsTheProofChooseTheBias() {
         let k = FakeApertureKernel()
         k.populate()
         k.set64(k.selfMap + k.vmMapPmapOff, k.kernelPmap)   // wrong pmap
         let p = probe(k)
-        guard case .unproven(let reason) = p.run() else { return XCTFail("must be unproven") }
-        XCTAssertTrue(reason.contains("task.map") || reason.contains("vm_map.pmap"), reason)
+        guard let f = p.run().finding else {
+            return XCTFail("the proof, not self_pmap, decides\n"
+                         + p.logLines().joined(separator: "\n"))
+        }
+        XCTAssertEqual(f.bias, k.bias)
+        XCTAssertEqual(f.alias, k.aliasOfProcRo)
+        XCTAssertEqual(f.provenBackref, k.selfProc)
     }
 
     func testNoProofWhenTheListInvariantFails() {
@@ -572,17 +580,43 @@ extension KernelApertureProbeTests {
         XCTAssertTrue(f.mapOffsetsIndependent)
     }
 
-    /// The guard on mapPairs.isEmpty is a sanity net, not a verification step. Prove it
-    /// can still fire when the world genuinely does not reach self_pmap.
-    func testTheMapGuardStillFiresWhenNothingReachesSelfPmap() {
+    /// ROUND 48 supersedes the old mapPairs.isEmpty sanity net.
+    ///
+    /// This world points self_pmap at kernel_pmap, so nothing "reaches self_pmap" and the
+    /// old guard refused. But the aperture is genuinely provable here, and the device log
+    /// proved self_pmap CANNOT be trusted on this build — refusing a real proof because an
+    /// unverified pointer disagrees is the bug that kept the sandbox alive.
+    ///
+    /// The replacement assertion is STRONGER, not weaker: it demands the proof be genuine
+    /// (right bias, right alias, right backref) rather than merely demanding a refusal.
+    func testAnInconsistentSelfPmapDoesNotBlockAGenuineProof() {
         let k = FakeApertureKernel()
         k.vmMapPmapOff = 0x40
         k.populate()
         k.set64(k.selfMap + 0x40, k.kernelPmap)   // even the engine's path now disagrees
-        guard case .unproven(let reason) = probe43(k).run() else {
-            return XCTFail("must be unproven when no pair reaches self_pmap")
+        let p = probe43(k)
+        guard let f = p.run().finding else {
+            return XCTFail("a genuine backref proof must not be refused over self_pmap\n"
+                         + p.logLines().joined(separator: "\n"))
         }
-        XCTAssertTrue(reason.contains("task.map") || reason.contains("vm_map.pmap"), reason)
+        XCTAssertEqual(f.bias, k.bias, "the bias must be the real translation bias")
+        XCTAssertEqual(f.alias, k.aliasOfProcRo, "the alias must be the real physical alias")
+        XCTAssertEqual(f.provenBackref, k.selfProc)
+        XCTAssertEqual(f.evidence["written"], "none", "still read-only")
+    }
+
+    /// ...and when the aperture really is unprovable, refusal still happens.
+    func testAWorldWithNoTranslatableRootStillRefuses() {
+        let k = FakeApertureKernel()
+        k.vmMapPmapOff = 0x40
+        k.populate()
+        k.set64(k.selfMap + 0x40, k.kernelPmap)
+        // Destroy every root table pointer the walk could use.
+        k.set64(k.kernelPmap, 0)
+        k.set64(k.selfPmap, 0)
+        guard case .unproven = probe43(k).run() else {
+            return XCTFail("with no root table there is nothing to prove and it must refuse")
+        }
     }
 
     /// Nothing about round 43 may open a write path: the probe stays read-only.

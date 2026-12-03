@@ -69,6 +69,121 @@ final class KernelMacLabelSurveyTests: XCTestCase {
         XCTAssertTrue(r.summary.contains("not verified"), r.summary)
     }
 
+    /// ROUND 48 — the credential path, which is what the device actually has.
+    ///
+    /// mac_process.c:94  mac_cred_label_alloc → mac_labelzone_alloc
+    /// mac_label.c:74    → zalloc_ro_update_elem(..., &empty_label)
+    /// mac_label.c:48    empty_label sets no .l_owner  ⇒ l_owner == 0
+    ///
+    /// Round 47b demanded l_owner == &cr_label and therefore reported 0/24 on a healthy
+    /// device. A credential label with l_owner == 0 must be identified.
+    private func credentialWorld() -> SurveyKernel {
+        let k = world()
+        for (i, _) in procs.enumerated() {
+            let label: UInt64 = 0xffffffe199200000 + UInt64(i) * 0x100
+            k.mem[label + 0x00] = 0        // l_owner == 0, the credential path
+        }
+        return k
+    }
+
+    func testItIdentifiesCredentialLabelsWithNoOwner() {
+        let r = survey(credentialWorld()).run()
+        XCTAssertEqual(r.visited, 3)
+        XCTAssertEqual(r.identified, 3, "l_owner == 0 is CORRECT for a credential label")
+        XCTAssertEqual(r.ownerZero, 3)
+        XCTAssertEqual(r.slotSet, [3, 2, 0, 0])
+        XCTAssertEqual(r.varyingSlots, [1], "the Sandbox candidate must still surface")
+        XCTAssertTrue(r.summary.contains("credential path"), r.summary)
+    }
+
+    /// The offset histogram is the evidence that tells us which offset is right on a build
+    /// with no symbols. It must attribute the hit to the offset that actually worked.
+    func testItRecordsWhichCandidateOffsetIdentifiedTheLabel() {
+        let r = survey(credentialWorld()).run()
+        XCTAssertEqual(r.offsetHits.reduce(0, +), 3)
+        XCTAssertEqual(r.offsetHits.first, 3, "+0x78 is the first candidate and the one used")
+        XCTAssertTrue(r.summary.contains("offset hits"), r.summary)
+    }
+
+    /// A foreign object must still be rejected: relaxing the owner rule is not a licence
+    /// to treat any pointer as a label.
+    func testAForeignOwnerIsStillRejected() {
+        let k = credentialWorld()
+        for (i, _) in procs.enumerated() {
+            let label: UInt64 = 0xffffffe199200000 + UInt64(i) * 0x100
+            k.mem[label + 0x00] = 0xffffffe1deadbeef      // neither 0 nor &cr_label
+        }
+        let r = survey(k).run()
+        XCTAssertEqual(r.identified, 0)
+        XCTAssertTrue(r.lines.contains { $0.contains("l_owner=0xffffffe1deadbeef") },
+                      "the rejected owner must be named so the device log is diagnosable")
+    }
+
+    /// A non-canonical pointer (e.g. PAC-signed on arm64e) is reported raw, never stripped
+    /// silently — the reporting device is A11 and has no PAC at all.
+    func testANonCanonicalPointerIsReportedNotStripped() {
+        let k = credentialWorld()
+        let cred: UInt64 = 0xffffffe199100000
+        k.mem[cred + 0x78] = 0x001affe199200000        // high bits wrong for a kernel VA
+        let r = survey(k).run()
+        XCTAssertTrue(r.lines.contains { $0.contains("+0x78=0x1affe199200000") },
+                      r.lines.joined(separator: "\n"))
+    }
+
+    /// ROUND 48 — the discriminator that "varies" cannot provide.
+    ///
+    /// kernel_proc (pid 0) and launchd (pid 1) are not confined by Sandbox on iOS, while
+    /// ordinary apps are. A slot EMPTY for both and SET for an app is behaving like
+    /// Sandbox; a slot set for all three is behaving like AMFI. Still only a CANDIDATE.
+    private func pidWorld() -> SurveyKernel {
+        let k = SurveyKernel()
+        let pids: [UInt64] = [0, 1, 501]
+        for (i, p) in procs.enumerated() {
+            let ro: UInt64 = 0xffffffe199000000 + UInt64(i) * 0x100
+            let cred: UInt64 = 0xffffffe199100000 + UInt64(i) * 0x100
+            let label: UInt64 = 0xffffffe199200000 + UInt64(i) * 0x100
+            k.mem[p + 0x00] = procs[(i + 1) % procs.count]
+            k.mem[p + 0x18] = ro
+            k.mem[p + 0x60] = pids[i]
+            k.mem[ro + 0x00] = p
+            k.mem[ro + 0x20] = cred
+            k.mem[cred + 0x78] = label
+            k.mem[label + 0x00] = 0                              // credential path
+            k.mem[label + 0x08] = 0xffffffe19a000000 + UInt64(i)  // AMFI-like: set for all
+            k.mem[label + 0x10] = pids[i] > 1 ? 0xffffffe19b000000 : 0   // Sandbox-like
+            k.mem[label + 0x18] = 0
+        }
+        return k
+    }
+
+    func testItCorrelatesAnEmptySlotForLowPidsWithSandbox() {
+        let r = survey(pidWorld()).run()
+        XCTAssertEqual(r.lowPidCount, 2, "pid 0 and pid 1 were both reached")
+        XCTAssertEqual(r.slotSetLowPid, [2, 0, 0, 0])
+        XCTAssertEqual(r.slotSetAppPid, [1, 1, 0, 0])
+        XCTAssertEqual(r.sandboxCandidatesByPid, [1],
+                       "empty for pid<=1 and set for an app is the stronger candidate")
+        XCTAssertEqual(r.alwaysSetSlots, [0], "the AMFI-like slot is excluded")
+        XCTAssertTrue(r.summary.contains("still not verified"), r.summary)
+    }
+
+    /// With no low-pid process reached, the correlation must be reported as UNAVAILABLE
+    /// rather than silently returning an empty list that looks like "no candidate".
+    func testTheCorrelationIsUnavailableWhenNoLowPidProcessWasReached() {
+        let r = survey(credentialWorld()).run()
+        XCTAssertEqual(r.lowPidCount, 0)
+        XCTAssertTrue(r.sandboxCandidatesByPid.isEmpty)
+        XCTAssertTrue(r.summary.contains("correlation unavailable"), r.summary)
+    }
+
+    /// The walk was widened to reach pid 0/1; it must still be bounded.
+    func testTheWiderWalkStaysInsideItsBudget() {
+        let k = credentialWorld()
+        let s = survey(k, maxProcs: 160, budget: 40)
+        let r = s.run()
+        XCTAssertLessThanOrEqual(r.reads, 40)
+    }
+
     func testItReportsNoCandidateWhenNothingVaries() {
         let k = world(sandboxlessLast: false)
         let r = survey(k).run()
