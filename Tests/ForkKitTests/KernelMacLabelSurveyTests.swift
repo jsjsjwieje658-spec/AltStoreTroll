@@ -184,6 +184,80 @@ final class KernelMacLabelSurveyTests: XCTestCase {
         XCTAssertLessThanOrEqual(r.reads, 40)
     }
 
+    /// ROUND 49 — the device's ACTUAL label layout.
+    ///
+    /// From the 160-process device log: adjacent labels are exactly 0x20 apart (e.g.
+    /// 0xffffffe125fc1440 and 0xffffffe125fc1460), so sizeof(struct label) = 32 = 8 + 3*8
+    /// ⇒ MAC_MAX_SLOTS = 3 (_label.h:70-84), NOT 4. Slot 3 was therefore reading the NEXT
+    /// element's l_owner — which is why it looked like a pointer into the proc region and
+    /// "varied". And slot 2 read 0xffffffffffffffff everywhere, which mac_label.c:43/184
+    /// define as the ENCODED EMPTY slot, not a label pointer.
+    private func deviceLayoutWorld() -> SurveyKernel {
+        let k = SurveyKernel()
+        let base: UInt64 = 0xffffffe125fc1440
+        let pids: [UInt64] = [890, 680, 624, 346]
+        for (i, p) in procs.enumerated() {
+            let ro: UInt64 = 0xffffffe125e48580 + UInt64(i) * 0x100
+            let cred: UInt64 = 0xffffffe172a6ce80 + UInt64(i) * 0x100
+            let label = base + UInt64(i) * 0x20            // adjacent zone elements
+            k.mem[p + 0x00] = procs[(i + 1) % procs.count]
+            k.mem[p + 0x18] = ro
+            k.mem[p + 0x60] = pids[i]
+            k.mem[ro + 0x00] = p
+            k.mem[ro + 0x20] = cred
+            k.mem[cred + 0x78] = label
+            k.mem[label + 0x00] = 0                        // l_owner == 0, credential path
+            k.mem[label + 0x08] = 0xffffffe50be4a3e0 + UInt64(i)   // s0: set for all
+            // s1: EMPTY (encoded) for one process, set for the others
+            k.mem[label + 0x10] = pids[i] == 680 ? UInt64.max : 0xffffffe1729f2350 + UInt64(i)
+            k.mem[label + 0x18] = UInt64.max               // s2: NULL_SLOT everywhere
+            // s3 would be the NEXT element's l_owner. Make it a proc-region pointer for one
+            // element so the phantom "varying slot 3" is reproduced and must be excluded.
+            k.mem[label + 0x20] = (i == 1) ? 0xffffffe33cea0668 : 0
+        }
+        return k
+    }
+
+    func testItInfersThreeSlotsFromAdjacentLabelSpacing() {
+        let r = survey(deviceLayoutWorld()).run()
+        XCTAssertEqual(r.labelElementSize, 32, "adjacent labels are 0x20 apart on the device")
+        XCTAssertEqual(r.effectiveSlots, 3, "8-byte l_owner + 3 slots")
+        XCTAssertEqual(r.slotSet.count, 3, "the out-of-bounds slot must not be counted at all")
+        XCTAssertEqual(r.visited, 3)
+        XCTAssertTrue(r.lines.contains { $0.contains("OUT OF BOUNDS") },
+                      r.lines.joined(separator: "\n"))
+        XCTAssertTrue(r.summary.contains("3 real slots"), r.summary)
+    }
+
+    func testItDecodesNullSlotAsEmptyNotSet() {
+        let r = survey(deviceLayoutWorld()).run()
+        // Three processes: s0 set for all 3; s1 set for 2 and encoded-empty for 1;
+        // s2 encoded-empty for all 3.
+        XCTAssertEqual(r.slotSet, [3, 2, 0])
+        XCTAssertEqual(r.slotEmpty, [0, 1, 3])
+        XCTAssertEqual(r.varyingSlotsDecoded, [1], "slot 1 is the honest varying candidate")
+        XCTAssertEqual(r.alwaysSetSlots, [0])
+        XCTAssertTrue(r.lines.contains { $0.contains("empty(NULL_SLOT)") },
+                      "the encoded empty value must be labelled, not shown as a pointer")
+    }
+
+    /// The pids where a slot is empty are what lets userspace names settle Sandbox vs AMFI.
+    func testItReportsWhichPidsHaveAnEmptySlot() {
+        let r = survey(deviceLayoutWorld()).run()
+        XCTAssertEqual(r.emptySlotPids[1], [680])
+        XCTAssertTrue(r.lines.contains { $0.contains("slot 1 is EMPTY for pid(s) 680") },
+                      r.lines.joined(separator: "\n"))
+        XCTAssertTrue(r.lines.contains { $0.contains("tell Sandbox from AMFI") })
+    }
+
+    /// With spacing that does not determine the size, it must SAY SO instead of guessing.
+    func testItRefusesToGuessTheElementSizeFromAmbiguousSpacing() {
+        let r = survey(credentialWorld()).run()      // labels 0x100 apart: not adjacent elements
+        XCTAssertEqual(r.labelElementSize, 0)
+        XCTAssertTrue(r.summary.contains("NOT determined"), r.summary)
+        XCTAssertTrue(r.lines.contains { $0.contains("did not determine sizeof(label)") })
+    }
+
     func testItReportsNoCandidateWhenNothingVaries() {
         let k = world(sandboxlessLast: false)
         let r = survey(k).run()

@@ -177,6 +177,24 @@ final class DeviceShapedKernel: KernelMemoryReading, KernelMemoryWriting {
 
     let bogusObject: UInt64 = 0xffffffe198555000
 
+    /// ROUND 49. The global `tasks` queue_head_t lives in the kernel image near kernel_base,
+    /// NOT in the task zone. Device: kernel_base=0xfffffff016714000,
+    /// selfTask=0xffffffe33cea0518 — 0xcd9873ae8 apart, far outside the 32 GiB zoneWindow.
+    let kernelBase: UInt64 = 0xfffffff016714000
+    let queueHead: UInt64  = 0xfffffff016e1a800
+
+    /// Rewire the task list into the topology the device actually has when our task is the
+    /// newest one: queue_enter (queue.h:752-767) sets our .next to the HEAD, head.prev to us,
+    /// and head.next to the FIRST task — kernel_task (task.c:1005-1010 creates it first).
+    func installQueueHeadTopology() {
+        set64(selfTask + taskTasksOff, queueHead)          // our next = the sentinel
+        set64(selfTask + taskTasksOff + 8, kernelTask)     // our prev = the previous task
+        set64(queueHead + 0x00, kernelTask)                // head.next  (queue.h:201-204)
+        set64(queueHead + 0x08, selfTask)                  // head.prev
+        set64(kernelTask + taskTasksOff, selfTask)
+        set64(kernelTask + taskTasksOff + 8, queueHead)
+    }
+
     func config(readBudget: Int = 2048) -> KernelApertureConfig {
         KernelApertureConfig(selfTask: selfTask, selfPmap: selfPmap, selfProc: selfProc,
                              selfProcRo: selfProcRo, readBudget: readBudget)

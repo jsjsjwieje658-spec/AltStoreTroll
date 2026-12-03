@@ -103,6 +103,10 @@ enum ForkBuildStamp {
     static var description: String { identifier }
 }
 
+// proc_name is Darwin-only (libproc.h); round 49 uses it to name the pids whose MAC slot
+// is empty, which is the evidence that can distinguish Sandbox from AMFI.
+func proc_name(_ pid: Int32, _ buffer: UnsafeMutableRawPointer?, _ buffersize: UInt32) -> Int32 { 0 }
+
 // sysctlbyname is Darwin-only; the profile uses it for kern.osversion / hw.machine.
 func sysctlbyname(_ name: UnsafePointer<CChar>, _ oldp: UnsafeMutableRawPointer?,
                   _ oldlenp: UnsafeMutablePointer<Int>?,
