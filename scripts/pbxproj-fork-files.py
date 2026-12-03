@@ -167,6 +167,10 @@ SOURCES = [
     "AltStore/ForkKit/KernelExploit/KernelOffsetPriors.swift",
     "AltStore/ForkKit/KernelExploit/KernelChainResolver.swift",
     "AltStore/ForkKit/KernelExploit/KernelApertureProbe.swift",
+    # Round 46: consumes a PROVEN aperture alias and writes credentials through it. Without
+    # this entry the file would exist but never be compiled into the app — the exact
+    # "written but never compiled" failure this script exists to prevent.
+    "AltStore/ForkKit/KernelExploit/KernelPhysicalWritePath.swift",
     "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift",
     "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift",
     # Round 35: where the credential fields actually live (proc_ro, read-only zone) and
