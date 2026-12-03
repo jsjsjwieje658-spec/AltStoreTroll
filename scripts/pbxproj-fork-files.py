@@ -171,6 +171,8 @@ SOURCES = [
     # this entry the file would exist but never be compiled into the app — the exact
     # "written but never compiled" failure this script exists to prevent.
     "AltStore/ForkKit/KernelExploit/KernelPhysicalWritePath.swift",
+    # Round 47b: read-only survey that names the Sandbox MAC slot from evidence.
+    "AltStore/ForkKit/KernelExploit/KernelMacLabelSurvey.swift",
     "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift",
     "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift",
     # Round 35: where the credential fields actually live (proc_ro, read-only zone) and

@@ -143,3 +143,35 @@ thật hay không; csops/getuid có phản ánh quyền mới sau khi ghi.
 **Việc cần bạn làm:** chạy lại bản build mới, rồi gửi log. Hai dòng cần tìm:
 `bias: the working pair is task+0x… → map+0x…` (cho biết offset thật) và
 `physical: … both addresses read back the new value` (cho biết đã ghi thật).
+
+---
+
+## 7. Bổ sung 47b — thu bằng chứng để CHỐT slot Sandbox (chỉ đọc)
+
+Mỗi lần chạy exploit trên máy là một lần có nguy cơ panic. Vì vậy mỗi lần chạy phải mang
+về **nhiều bằng chứng nhất có thể**. Thêm `KernelMacLabelSurvey`:
+
+- Duyệt danh sách tiến trình qua `proc.p_list` (`proc_internal.h:260`, le_next ở 0x00).
+  Chính header này cũng **xác nhận độc lập** `p_proc_ro` ở **0x18** — khớp chain đã verify.
+- Với mỗi proc: `proc_ro.pr_proc` **phải trỏ ngược đúng proc đó** mới đọc sâu hơn.
+  Sai một con trỏ ⇒ tốn 1 lệnh đọc, không đi lạc vào vùng nhớ khác.
+- Nhận diện `cr_label` bằng bất biến `l_owner` (XNU tự panic nếu sai, `mac_label.c:169`).
+- Ghi lại **slot nào có / slot nào rỗng** cho từng proc, kèm pid để đọc log dễ đối chiếu.
+
+**Bộ phân biệt (GIẢ THUYẾT, không phải kết luận):** AMFI gắn nhãn cho hầu hết mọi tiến
+trình; Sandbox chỉ gắn cho tiến trình thật sự có profile. Nên slot **có chỗ có, chỗ rỗng**
+là **ứng viên** Sandbox; slot **luôn có** thì không.
+
+Đây là giả thuyết về hành vi policy, **không** là sự thật đã kiểm chứng của build này.
+Kiểu dữ liệu của survey **chỉ nhận reader**, không có đường ghi — nó không thể ghi dù có
+muốn. Đường ghi vẫn đòi `sandboxSlotVerified`. Survey chạy **cả khi aperture thất bại và
+cả ở chế độ probe**, nên một lần chạy không ghi được vẫn mang dữ liệu về.
+
+**Kiểm chứng 47b**: swift **659/0** (+8 test), audit **486 ok**, pbxproj **110 file**,
+typecheck OK (51 file ForkKit). Non-vacuity: vô hiệu hoá cổng backref ⇒ **3 test FAIL đúng
+tên** ("it read a label pointer through an unproven proc_ro") ⇒ restore ⇒ xanh.
+
+**Log lần chạy tới sẽ có các dòng:**
+- `bias: the working pair is task+0x… → map+0x…` → offset thật của build này.
+- `MAC label survey: … slots that vary (Sandbox CANDIDATES, not verified): …` → ứng viên slot.
+- `physical: … both addresses read back the new value` → đã ghi thật qua alias.
