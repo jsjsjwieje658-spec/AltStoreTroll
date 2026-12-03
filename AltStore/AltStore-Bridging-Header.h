@@ -363,6 +363,30 @@ static inline int ALTProcessIsTraced(pid_t pid, int * _Nullable outTraced)
     return 0;
 }
 
+// Round 49: name a pid in USERSPACE, to identify which MAC policy slot is Sandbox.
+//
+// The round-49 CI build failed with "cannot find 'proc_name' in scope": libproc.h is absent
+// from the iPhoneOS SDK (see the note above) and Swift's Darwin overlay does not expose
+// proc_name either. Resolve it with dlsym exactly like ALTProcPidPath below, rather than
+// declaring an extern that would fail to link against the SDK stub library.
+//
+// This reads nothing from the kernel and writes nothing at all — it is the same public
+// libSystem entry point `ps` uses.
+static inline int ALTProcName(pid_t pid, char * _Nonnull buffer, uint32_t bufferSize, int * _Nullable outErrno)
+{
+    typedef int (*ALTProcNameFunction)(pid_t, void *, uint32_t);
+    ALTProcNameFunction fn = (ALTProcNameFunction)dlsym(RTLD_DEFAULT, "proc_name");
+    if (fn == NULL)
+    {
+        if (outErrno != NULL) { *outErrno = ENOSYS; }
+        return -1;
+    }
+    errno = 0;
+    int len = fn(pid, buffer, bufferSize);
+    if (outErrno != NULL) { *outErrno = errno; }
+    return len;
+}
+
 static inline int ALTProcPidPath(pid_t pid, char * _Nonnull buffer, uint32_t bufferSize, int * _Nullable outErrno)
 {
     typedef int (*ALTProcPidPathFunction)(pid_t, void *, uint32_t);

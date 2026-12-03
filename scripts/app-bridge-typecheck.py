@@ -103,9 +103,12 @@ enum ForkBuildStamp {
     static var description: String { identifier }
 }
 
-// proc_name is Darwin-only (libproc.h); round 49 uses it to name the pids whose MAC slot
-// is empty, which is the evidence that can distinguish Sandbox from AMFI.
-func proc_name(_ pid: Int32, _ buffer: UnsafeMutableRawPointer?, _ buffersize: UInt32) -> Int32 { 0 }
+// ALTProcName is a static inline in AltStore-Bridging-Header.h. It resolves libproc's
+// proc_name with dlsym, because the iPhoneOS SDK omits libproc.h and Swift's Darwin overlay
+// does not expose proc_name (the round-49 CI build failed on exactly that). Signature
+// mirrors the header: pid, buffer, bufferSize, optional out errno.
+func ALTProcName(_ pid: Int32, _ buffer: UnsafeMutablePointer<CChar>, _ bufferSize: UInt32,
+                 _ outErrno: UnsafeMutablePointer<Int32>?) -> Int32 { -1 }
 
 // sysctlbyname is Darwin-only; the profile uses it for kern.osversion / hw.machine.
 func sysctlbyname(_ name: UnsafePointer<CChar>, _ oldp: UnsafeMutableRawPointer?,
