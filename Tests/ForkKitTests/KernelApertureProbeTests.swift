@@ -59,15 +59,30 @@ final class FakeApertureKernel: KernelMemoryReading {
     /// What the OLD, buggy walk would have produced by stopping at L2.
     var aliasIfStoppedAtL2: UInt64 { va(l3PA) + (selfProcRo & 0x3FFF) }
 
+    /// ROUND 50. Which geometry this world is built for, and how far into its page the root
+    /// sits. The default mirrors the reporting device: a 64-byte sub-page root at offset
+    /// 0x34c0, addressed by a THREE-bit L1 index (proc_reg.h:1203).
+    private(set) var geometry: KernelApertureWalkGeometry = .subPageL1_16k
+    private(set) var rootPageOffset: UInt64 = 0x34c0
+
+    var kernelRootVA: UInt64 { va(kernelRootPA) + rootPageOffset }
+    /// The address round 49 read: an 11-bit index walked clean off the root's page.
+    var round49WrongSlot: UInt64 { kernelRootVA + ((selfProcRo >> 36) & 0x7FF) * 8 }
+
     /// Build a consistent world: two tasks in a circular list, our pmap root zeroed (as
-    /// XNU does), and a full L0→L1→L2→L3 walk under the kernel pmap.
-    func populate(kernelRootWorks: Bool = true, aliasWord: UInt64? = nil) {
+    /// XNU does), and an L1→L2→L3 walk under the kernel pmap — XNU's native 16 KiB root is
+    /// L1 (pmap.c:250), NOT L0.
+    func populate(kernelRootWorks: Bool = true, aliasWord: UInt64? = nil,
+                  geometry: KernelApertureWalkGeometry = .subPageL1_16k) {
+        self.geometry = geometry
+        self.rootPageOffset = geometry == .subPageL1_16k ? 0x34c0 : 0
         // proc_ro.pr_proc — the known backref, through the zone VA.
         set64(selfProcRo, selfProc)
 
         // Our own pmap root pair: the bias calibration source.
-        set64(selfPmap + 0x00, va(selfRootPA))
-        set64(selfPmap + 0x08, selfRootPA)
+        // ttep = ml_static_vtop(tte) keeps the page offset, so tte - ttep is still the bias.
+        set64(selfPmap + 0x00, va(selfRootPA) + rootPageOffset)
+        set64(selfPmap + 0x08, selfRootPA + rootPageOffset)
         // User root is zeroed (pmap.c:2951-2953) — leave every entry 0.
 
         // task.map → vm_map.pmap
@@ -83,16 +98,15 @@ final class FakeApertureKernel: KernelMemoryReading {
         set64(kernelTask + taskTasksOff + 8, selfTask)
 
         // Kernel pmap root pair + the page tables.
-        set64(kernelPmap + 0x00, va(kernelRootPA))
-        set64(kernelPmap + 0x08, kernelRootPA)
+        set64(kernelPmap + 0x00, kernelRootVA)
+        set64(kernelPmap + 0x08, kernelRootPA + rootPageOffset)
 
-        let l0i = (selfProcRo >> 47) & 0x7FF
-        let l1i = (selfProcRo >> 36) & 0x7FF
-        let l2i = (selfProcRo >> 25) & 0x7FF
-        let l3i = (selfProcRo >> 14) & 0x7FF
+        let l1i = geometry.rootIndex(for: selfProcRo)
+        let l2i = (selfProcRo >> 25) & geometry.indexMasks[2]
+        let l3i = (selfProcRo >> 14) & geometry.indexMasks[3]
 
-        set64(va(kernelRootPA) + l0i * 8, l1PA | 0x3)   // valid | table
-        set64(va(l1PA) + l1i * 8, l2PA | 0x3)
+        // The root IS the L1 table, so its entries point at L2 tables.
+        set64(kernelRootVA + l1i * 8, l2PA | 0x3)   // valid | table
         set64(va(l2PA) + l2i * 8, l3PA | 0x3)
         set64(va(l3PA) + l3i * 8, procRoPagePA | 0x3)   // leaf PTE
 
@@ -100,7 +114,7 @@ final class FakeApertureKernel: KernelMemoryReading {
         set64(aliasOfProcRo, aliasWord ?? selfProc)
 
         if !kernelRootWorks {
-            set64(va(kernelRootPA) + l0i * 8, 0)
+            set64(kernelRootVA + l1i * 8, 0)
         }
     }
 
@@ -150,7 +164,9 @@ final class KernelApertureProbeTests: XCTestCase {
         XCTAssertEqual(f.kernelPmap, k.kernelPmap)
         XCTAssertEqual(f.kernelTask, k.kernelTask)
         XCTAssertEqual(f.provenBackref, k.selfProc)
-        XCTAssertEqual(f.startLevel, 0)
+        XCTAssertEqual(f.geometry, .subPageL1_16k, "the proof must name the geometry it used")
+        XCTAssertFalse(k.readLog.contains(k.round49WrongSlot),
+                       "must never read the out-of-page slot round 49 read")
     }
 
     func testThePageOffsetIsPreserved() {

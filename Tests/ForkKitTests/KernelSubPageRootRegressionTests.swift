@@ -101,13 +101,18 @@ final class DeviceShapedKernel: KernelMemoryReading, KernelMemoryWriting {
     var aliasOfProcRo: UInt64 { va(procRoPagePA) + (selfProcRo & 0x3FFF) }
     var aliasOfUcred: UInt64 { va(ucredPagePA) + (selfUcred & 0x3FFF) }
 
-    /// Install a full L0→L1→L2→L3 translation for `va`, allocating intermediate tables on
-    /// demand. The ROOT is the sub-page table, exactly as the device has it.
+    /// Install an L1→L2→L3 translation for `va`, allocating intermediate tables on demand.
+    /// The ROOT is the sub-page table, exactly as the device has it.
+    ///
+    /// ROUND 50. This world used to be built with an 11-bit L1 index from an L0 root — the
+    /// SAME wrong assumption the production walk made, which is why 689 green tests never
+    /// caught it. A fake world must be built from the SOURCE (proc_reg.h:1203, pmap.c:250),
+    /// never from the code under test, or the test only proves the code agrees with itself.
     private func mapVA(_ va: UInt64, toPagePA pa: UInt64) {
-        let indices = [(va >> 47) & 0x7FF, (va >> 36) & 0x7FF,
-                       (va >> 25) & 0x7FF, (va >> 14) & 0x7FF]
+        let g = KernelApertureWalkGeometry.subPageL1_16k
+        let indices = (0..<4).map { (va >> g.levelShifts[$0]) & g.indexMasks[$0] }
         var tableVA = kernelTTE
-        for level in 0..<3 {
+        for level in g.rootLevel..<3 {
             let entry = tableVA + indices[level] * 8
             let existing = get64(entry)
             let nextPA: UInt64

@@ -65,7 +65,7 @@ private final class Fixture {
     let k = AliasedKernel()
     let bias: UInt64 = 0xffffffe000000000
     let rootVA: UInt64 = 0xffffffe100004000
-    let startLevel = 1
+    let geometry = KernelApertureWalkGeometry.fullL1_16k
 
     let selfProc: UInt64 = 0xffffffdfe6b54b20
     let procRo: UInt64 = 0xffffffe0b7770380      // page 0xffffffe0b7770000, offset 0x380
@@ -89,12 +89,12 @@ private final class Fixture {
 
     func pageOf(_ va: UInt64) -> UInt64 { va & ~0x3FFF }
 
-    /// Install a 4-level walk (from startLevel) for va → pagePA.
+    /// Install a walk from the geometry's root level for va → pagePA.
     func map(_ va: UInt64, to pagePA: UInt64) {
-        let shifts: [UInt64] = [47, 36, 25, 14]
+        let shifts = geometry.levelShifts
         var tableVA = rootVA
-        for level in startLevel...3 {
-            let index = (va >> shifts[level]) & 0x7FF
+        for level in geometry.rootLevel...3 {
+            let index = (va >> shifts[level]) & geometry.indexMasks[level]
             let slotVA = tableVA + index * 8
             if level == 3 {
                 k.mem[slotVA] = pagePA | 0x3          // leaf PTE, bits 12-13 clear
@@ -140,7 +140,7 @@ private final class Fixture {
     func finding() -> KernelApertureFinding {
         KernelApertureFinding(
             bias: bias, kernelTask: 0xffffffe000001000, kernelPmap: 0xffffffe000002000,
-            kernelRootVA: rootVA, startLevel: startLevel,
+            kernelRootVA: rootVA, geometry: geometry,
             taskTasksOffset: 0x30, taskMapOffset: 0x28, vmMapPmapOffset: 0x40,
             mapOffsetsIndependent: true, procRoPagePA: procRoPA,
             alias: procRoPA + bias + (procRo & 0x3FFF),
@@ -372,12 +372,34 @@ final class KernelPhysicalWritePathTests: XCTestCase {
 
     // MARK: The shared walk
 
-    func testSharedWalkRejectsAnOutOfRangeStartLevel() {
+    func testSharedWalkRejectsAnOutOfRangeRootLevel() {
         let f = Fixture(); f.populate()
+        let leafRoot = KernelApertureWalkGeometry(name: "leaf-root", rootLevel: 3,
+                                                 levelShifts: [47, 36, 25, 14],
+                                                 indexMasks: [0x1, 0x7FF, 0x7FF, 0x7FF])
         XCTAssertNil(KernelAperturePageWalk.pagePA(rootVA: f.rootVA, va: f.procRo, bias: f.bias,
-                                                   startLevel: 3, read: { f.k.read64($0) }))
+                                                   geometry: leafRoot, read: { f.k.read64($0) }))
         XCTAssertEqual(KernelAperturePageWalk.pagePA(rootVA: f.rootVA, va: f.procRo, bias: f.bias,
-                                                     startLevel: 1, read: { f.k.read64($0) }), f.procRoPA)
+                                                     geometry: f.geometry, read: { f.k.read64($0) }),
+                       f.procRoPA)
+    }
+
+    /// ROUND 50. The writer must translate with the geometry that PRODUCED the proof. If a
+    /// finding ever carries a geometry that cannot address the root, the translation fails
+    /// and the writer must refuse — never fall back to guessing, never write.
+    func testWriterRefusesWhenTheGeometryCannotAddressTheRoot() {
+        let f = Fixture(); f.populate()
+        let mismatched = KernelApertureFinding(
+            bias: f.bias, kernelTask: 0xffffffe000001000, kernelPmap: 0xffffffe000002000,
+            kernelRootVA: f.rootVA, geometry: .subPageL1_16k,   // world is full-page L1
+            taskTasksOffset: 0x30, taskMapOffset: 0x28, vmMapPmapOffset: 0x40,
+            mapOffsetsIndependent: true, procRoPagePA: f.procRoPA,
+            alias: f.procRoPA + f.bias + (f.procRo & 0x3FFF),
+            provenBackref: f.selfProc, lowgloAgreed: nil)
+        let w = KernelPhysicalCredentialWriter(finding: mismatched, config: f.config(),
+                                              reader: f.k, writer: f.k)
+        _ = w.run()
+        XCTAssertTrue(f.k.writes.isEmpty, "a failed translation must not write anything: \(f.k.writes)")
     }
 
     func testUserPmapRootStopsImmediately() {
@@ -385,6 +407,6 @@ final class KernelPhysicalWritePathTests: XCTestCase {
         // An all-zero root (a user pmap) must fail at the first descriptor, not walk on.
         let zeroRoot: UInt64 = 0xffffffe100008000
         XCTAssertNil(KernelAperturePageWalk.pagePA(rootVA: zeroRoot, va: f.procRo, bias: f.bias,
-                                                   startLevel: 1, read: { f.k.read64($0) }))
+                                                   geometry: f.geometry, read: { f.k.read64($0) }))
     }
 }
