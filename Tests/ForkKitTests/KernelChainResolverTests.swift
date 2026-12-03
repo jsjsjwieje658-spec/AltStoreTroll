@@ -593,3 +593,94 @@ extension KernelChainResolverTests {
                      "a different proc from the engine must defeat resolution, not be ignored")
     }
 }
+// MARK: - Round 44: cs_flags is a live value, so exact equality is a race
+//
+// The reporting device (uploads/Logexploit có phần chế độ readonly .txt) read
+// proc_ro+0x1c = 0x22002305 while csops had reported 0x22003305 — one bit apart,
+// CS_ENFORCEMENT (0x1000). Every offset was correct; the resolver still refused all
+// nine hops and the gate said "No verified kernel offsets for this device".
+//
+// Source: kern_proc.c:1724 proc_getcsflags reads that same field, and
+// kern_proc.c:1741-1760 proc_csflags_update/set/clear mutate it IN PLACE at runtime
+// via zalloc_ro_update_field. So a snapshot compared with == is a race.
+extension KernelChainResolverTests {
+
+    private func inv44(_ k: FakeKernel, csFlags: UInt32) -> KernelChainInvariants {
+        KernelChainInvariants(pid: pid, uid: uid, csFlags: csFlags,
+                              rwSocketPcb: k.inpcb, iosMajor: 16, iosMinor: 7,
+                              selfProc: k.proc)
+    }
+
+    /// The exact device case: kernel one CS_ENFORCEMENT bit below the csops snapshot.
+    /// This MUST resolve — refusing here is what blocked escalation.
+    func testResolvesWhenCsFlagsDifferOnlyByTheEnforcementBit() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: 0x22002305)   // what the kernel really held
+        let r = KernelChainResolver(invariants: inv44(k, csFlags: 0x22003305), memory: k)
+        guard let chain = r.resolve().chain else {
+            return XCTFail("a single runtime-mutable bit must not defeat resolution")
+        }
+        XCTAssertEqual(chain.procRoPCSFlags, 0x1c, "the offset was right all along")
+        XCTAssertEqual(chain.selfProc, k.proc)
+        XCTAssertTrue(r.evidence.contains {
+            $0.contains("runtime-mutable bits ignored") && $0.contains("0x1000")
+        }, "the ignored bit must be reported, not silently swallowed:\n"
+            + r.evidence.joined(separator: "\n"))
+    }
+
+    /// The mask is narrow on purpose. CS_VALID (0x1) is NOT runtime-mutable in the
+    /// sense we rely on, so a value differing there is still a wrong read.
+    func testStillRejectsCsFlagsDifferingInANonVolatileBit() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: 0x22003304)   // clears CS_VALID
+        let r = KernelChainResolver(invariants: inv44(k, csFlags: 0x22003305), memory: k)
+        XCTAssertNil(r.resolve().chain, "a non-volatile difference must still be rejected")
+    }
+
+    /// A wholly different value must not slip through either.
+    func testStillRejectsACompletelyDifferentCsFlags() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: 0xdeadbeef)
+        let r = KernelChainResolver(invariants: inv44(k, csFlags: 0x22003305), memory: k)
+        XCTAssertNil(r.resolve().chain)
+    }
+
+    /// An exact match still works and says nothing about masking.
+    func testAnExactCsFlagsMatchDoesNotMentionMasking() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: 0x22003305)
+        let r = KernelChainResolver(invariants: inv44(k, csFlags: 0x22003305), memory: k)
+        XCTAssertNotNil(r.resolve().chain)
+        XCTAssertFalse(r.evidence.contains { $0.contains("runtime-mutable bits ignored") },
+                       "nothing was ignored, so nothing should be reported")
+    }
+
+    /// Pin the mask: it must cover the bits XNU mutates on a live process and must
+    /// NOT cover the ones that still discriminate a wrong read.
+    func testTheVolatileMaskIsNarrowAndSourceGrounded() {
+        let m = KernelChainResolver.csFlagsVolatileMask
+        XCTAssertEqual(m & 0x00001000, 0x00001000, "CS_ENFORCEMENT — kern_cs.c:763")
+        XCTAssertEqual(m & 0x00000004, 0x00000004, "CS_GET_TASK_ALLOW")
+        XCTAssertEqual(m & 0x00000020, 0x00000020, "CS_INVALID_ALLOWED — kern_cs.c:780")
+        XCTAssertEqual(m & 0x10000000, 0x10000000, "CS_DEBUGGED")
+        XCTAssertEqual(m & 0x04000000, 0x04000000, "CS_PLATFORM_BINARY — kern_cs.c:751")
+        XCTAssertEqual(m & 0x00000001, 0, "CS_VALID must still discriminate")
+        XCTAssertEqual(m & 0x20000000, 0, "CS_SIGNED must still discriminate")
+        XCTAssertEqual(m & 0x00000100, 0, "CS_HARD must still discriminate")
+        XCTAssertEqual(m & 0x00000200, 0, "CS_KILL must still discriminate")
+        XCTAssertEqual(m & 0x00002000, 0, "CS_REQUIRE_LV must still discriminate")
+    }
+
+    /// kern_fork.c:983 sets p_uniqueid = ++nextuniqueid, a counter SEPARATE from pid.
+    /// In the device log it happened to equal pid (0x10d == 269). That is a coincidence
+    /// and must never become an acceptance criterion, so the resolver must not read it.
+    func testTheResolverDoesNotUsePUniqueidAsAnInvariant() {
+        let k = FakeKernel()
+        k.populate(pid: pid, uid: uid, csFlags: 0x22003305)
+        k.set64(k.procRo + 0x10, 0x999)          // uniqueid deliberately NOT pid
+        let r = KernelChainResolver(invariants: inv44(k, csFlags: 0x22003305), memory: k)
+        XCTAssertNotNil(r.resolve().chain, "uniqueid is irrelevant to identification")
+        XCTAssertFalse(k.readLog.contains(k.procRo + 0x10),
+                       "p_uniqueid must not be read as an invariant")
+    }
+}
