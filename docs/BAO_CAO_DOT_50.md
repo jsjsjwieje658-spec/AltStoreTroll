@@ -136,3 +136,34 @@ Snapshot workspace đã làm mất `.git`, `.github` và toolchain Swift (nằm 
 **Tóm lại**: đợt 50 không thêm một lớp vá nào lên trên. Nó sửa chính con số sai đã khiến bốn đợt
 trước đọc nhầm bộ nhớ, và bổ sung hai bất biến lấy từ nguồn để lỗi loại này không thể lặng lẽ
 quay lại. Việc thoát sandbox vẫn **chưa** đạt, và chưa được tuyên bố là đạt.
+
+---
+
+## 11. Phụ lục CI — đợt 50
+
+Commit **`5e5a420`** đẩy lên `main` (`3f43fa2..5e5a420`). Run **47110041667**:
+
+| Job | Kết quả |
+|---|---|
+| ForkKit tests (Linux) — swift test, bridge type-check, kernel C safety, contract audit | **success** |
+| iOS build (AltStore target, iOS Simulator, no signing) | **success** |
+| TrollStore .ipa (device, unsigned) | **success** (sau khi chạy lại) |
+
+Artifact: `AltStore-trollstore-ipa` **51.3 MiB**.
+
+**Sự cố và phân tích (không phải lỗi biên dịch).** Ở attempt 1, job .ipa bị `cancelled` đúng
+15 phút sau khi vào hàng (13:05:30 → 13:20:31) và **không có step nào chạy**. Đã loại trừ:
+- không phải lỗi code — hai job kia xanh, kể cả job iOS build vốn fail ở đợt 49;
+- không phải `concurrency.cancel-in-progress` — không có run nào mới hơn cho cùng ref;
+- không có bước nào được thực thi ⇒ job chưa từng nhận runner.
+
+Kết luận: **hết runner macOS**, hạ tầng GitHub Actions. Xử lý bằng `rerun-failed-jobs` (HTTP 201),
+attempt 2 nhận runner và xanh cả ba job. Không sửa code để "chữa" một sự cố hạ tầng.
+
+**Nhắc lại**: CI xanh **không** đồng nghĩa đã chạy trên máy thật. Bản 50 vẫn **chưa** được test
+trên iOS; dự đoán ở mục 8 là thứ cần log máy kế tiếp xác nhận hoặc bác bỏ.
+
+## 12. Khuyến nghị bảo mật
+
+PAT dùng để push đợt này đã xuất hiện trong hội thoại. Nên **thu hồi** nó và tạo token mới với
+phạm vi tối thiểu (`repo`), hoặc chuyển sang deploy key / fine-grained token chỉ cho một repo.
