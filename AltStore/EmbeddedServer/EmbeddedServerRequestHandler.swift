@@ -184,111 +184,53 @@ struct EmbeddedServerRequestHandler: RequestHandler {
     func handleEnableUnsignedCodeExecutionRequest(_ request: EnableUnsignedCodeExecutionRequest,
                                                   for connection: Connection,
                                                   completionHandler: @escaping (Result<EnableUnsignedCodeExecutionResponse, Error>) -> Void) {
+        // JIT rewrite: both branches (ptrace / pairing-debugserver) live in JITController
+        // and verify the target's CS_DEBUGGED through the raw kernel csops. External
+        // AltKit clients get the same honest result as in-app taps.
         let processName = request.processName
-        let processID = request.processID.map { Int32($0) }
         let bundleIdentifier = request.bundleIdentifier
+        let requestedName = processName ?? bundleIdentifier ?? "unknown process"
 
-        let requestedName = processName ?? bundleIdentifier ?? processID.map(String.init) ?? "unknown process"
         OperationJournalRecorder.shared.note("enableJIT", "JIT enable requested for " + requestedName)
         ServerActivityLog.shared.append(category: "jit", message: "request enableJIT for " + requestedName)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = OnDeviceJITAttacher.enableJIT(processName: processName,
-                                                       processID: processID,
-                                                       bundleIdentifier: bundleIdentifier)
+            guard let bundleID = bundleIdentifier ?? processName else {
+                completionHandler(.failure(ALTServerError(.unknownRequest)))
+                return
+            }
 
-            switch result {
-            case .success(let outcome):
-                let beforeStr = outcome.flagsBefore.map { JITCSFlagsDecoder.format($0) } ?? "?"
-                let afterStr = outcome.flagsAfter.map { JITCSFlagsDecoder.format($0) } ?? "?"
-                let tv = outcome.targetVerification
-                let originTag = tv.map { "[\($0.installOrigin.shortTag)] " } ?? ""
-                let scoreTag = tv.map { " (\($0.layersPassed)/\($0.totalLayers) verified)" } ?? ""
-                let summaryText = tv?.summary ?? "JIT enabled & verified for \(originTag)\(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)"
+            let reason = JITController.shared.enableJIT(bundleID: bundleID, name: requestedName)
 
-                OperationJournalRecorder.shared.note("enableJIT",
-                                                     "JIT enabled \(originTag)pid \(outcome.pid) (\(outcome.processName)) via \(outcome.via)\(scoreTag), csops \(beforeStr) -> \(afterStr)")
-
-                ServerActivityLog.shared.append(category: "jit",
-                                                message: "JIT verified for \(originTag)\(outcome.processName) (pid \(outcome.pid)) via \(outcome.via)\(outcome.endpoint.map { " [\($0)]" } ?? "")\(scoreTag), csops \(afterStr)")
-
-                JITAttachReportStore.shared.recordSuccess(
-                    summary: summaryText,
-                    evidence: outcome.evidence,
-                    verification: tv
-                )
-
-                // External AltKit clients (not in-app `AppManager.enableJIT` loopback) don't run
-                // through `AppManager`, so log their attach outcome here directly.
-                if !(connection is LoopbackConnection) {
-                    var extra = outcome.evidence
-                        .sorted(by: { $0.key < $1.key })
-                        .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
-                    if let name = processName {
-                        extra.append(DiagnosisEvidence(key: "jit.requestedProcess", value: name))
-                    }
-                    let detail = tv?.detailedReport
-                        ?? "Enabled & verified JIT for \(outcome.processName) (pid \(outcome.pid)) via \(outcome.via), csops \(beforeStr) -> \(afterStr)."
-                    DiagnosisRecorder.shared.recordActionSuccess(
-                        operation: "enableJIT",
-                        title: "Enabled JIT for \(outcome.processName)",
-                        detail: detail,
-                        appName: outcome.processName,
-                        bundleIdentifier: bundleIdentifier,
-                        stage: .jit,
-                        severity: .info,
-                        remediation: [],
-                        extraEvidence: extra
-                    )
-                }
-
-                completionHandler(.success(EnableUnsignedCodeExecutionResponse()))
-
-            case .failure(let failure):
-                let reason = failure.errorDescription ?? "The debugserver attach failed."
-
-                OperationJournalRecorder.shared.note("enableJIT", "attach failed: " + reason)
+            if let reason {
                 ServerActivityLog.shared.append(category: "jit", message: "JIT refused for " + requestedName + ": " + reason)
-                JITAttachReportStore.shared.record(failure: reason)
-
-                var evidence = failure.evidence.map { DiagnosisEvidence(key: $0.key, value: $0.value) }
-                evidence.append(DiagnosisEvidence(key: "jit.reason", value: reason))
-                if let name = processName {
-                    evidence.append(DiagnosisEvidence(key: "jit.processName", value: name))
-                }
-                if let bundleIdentifier {
-                    evidence.append(DiagnosisEvidence(key: "jit.bundleIdentifier", value: bundleIdentifier))
-                }
-
-                if let audit = OnDeviceJITAttacher.lastAudit {
-                    for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key }) {
-                        evidence.append(DiagnosisEvidence(key: key, value: value))
-                    }
-                }
-
-                let errorCode: ALTServerError.Code
-                switch failure {
-                case .processNotFound:
-                    errorCode = .requestedAppNotRunning
-                case .developerDiskMountFailed:
-                    errorCode = .incompatibleDeveloperDisk
-                default:
-                    errorCode = .unknownRequest
-                }
-
-                let error = ALTServerError(errorCode)
-                // Only record directly for external AltKit clients; internal `AppManager.enableJIT`
-                // records the authoritative diagnosis entry for in-app taps with app metadata.
+                let error = ALTServerError(.unknownRequest)
                 if !(connection is LoopbackConnection) {
                     DiagnosisRecorder.shared.record(error,
                                                     operation: "enableJIT",
                                                     app: nil,
                                                     stageOverride: .jit,
-                                                    extraEvidence: evidence)
+                                                    extraEvidence: [DiagnosisEvidence(key: "jit.reason", value: reason)])
                 }
-
                 completionHandler(.failure(error))
+                return
             }
+
+            ServerActivityLog.shared.append(category: "jit", message: "JIT verified for " + requestedName)
+            if !(connection is LoopbackConnection) {
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "enableJIT",
+                    title: "Enabled JIT for \(requestedName)",
+                    detail: "Target verified CS_DEBUGGED (csops) after attach.",
+                    appName: requestedName,
+                    bundleIdentifier: bundleID,
+                    stage: .jit,
+                    severity: .info,
+                    remediation: [],
+                    extraEvidence: []
+                )
+            }
+            completionHandler(.success(EnableUnsignedCodeExecutionResponse()))
         }
     }
 

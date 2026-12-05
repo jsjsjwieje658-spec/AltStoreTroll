@@ -1151,11 +1151,10 @@ extension AppManager
     
     func enableJIT(for installedApp: InstalledApp, completionHandler: @escaping (Result<Void, Error>) -> Void)
     {
-        class Context: OperationContext, EnableJITContext
-        {
-            var installedApp: InstalledApp?
-        }
-        
+        // JIT rewrite: the two branches (TrollStore-style ptrace / pairing-file
+        // debugserver) run entirely inside this process through JITController. No
+        // server, no operation queue, no attach-report theatre — the only success
+        // signal is the target's CURRENT pid reporting CS_DEBUGGED through csops.
         var appName = ""
         var bundleID = ""
         if let moc = installedApp.managedObjectContext {
@@ -1167,52 +1166,22 @@ extension AppManager
             appName = installedApp.name
             bundleID = installedApp.bundleIdentifier
         }
-        
-        let context = Context()
-        context.installedApp = installedApp
-        
-        // Round 18: JIT is granted *by the server* now (`OnDeviceJITAttacher`), so the server
-        // lookup is required again on every path. Round 16 skipped it when TrollStore could take
-        // over; that route is gone.
-        let findServerOperation = self.findServer(context: context) { _ in }
-        
-        let enableJITOperation = EnableJITOperation(context: context)
-        enableJITOperation.resultHandler = { (result) in
-            switch result
-            {
-            case .success:
-                let store = JITAttachReportStore.shared
-                let extra = store.lastSuccessEvidence
-                    .sorted(by: { $0.key < $1.key })
-                    .map { DiagnosisEvidence(key: $0.key, value: $0.value) }
-                let detail = store.lastTargetVerification?.detailedReport
-                    ?? store.lastSuccessSummary
-                    ?? "Enabled JIT for \(appName)."
-                DiagnosisRecorder.shared.recordActionSuccess(
-                    operation: "enableJIT",
-                    title: "Enabled JIT for \(appName)",
-                    detail: detail,
-                    appName: appName,
-                    bundleIdentifier: bundleID,
-                    stage: .jit,
-                    severity: .info,
-                    remediation: [],
-                    extraEvidence: extra
-                )
-                completionHandler(.success(()))
-            case .failure(let nsError as NSError):
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reason = JITController.shared.enableJIT(bundleID: bundleID, name: appName)
+
+            let extra = DarkSwordController.shared.recentLog
+                .filter { $0.contains("[jit") }
+                .suffix(40)
+                .map { DiagnosisEvidence(key: "jit.log.\($0.hashValue)", value: $0) }
+
+            if let reason {
                 let localizedTitle = String(format: NSLocalizedString("Failed to Enable JIT for %@", comment: ""), appName)
-                let error = nsError.withLocalizedTitle(localizedTitle)
-                
-                var extra: [DiagnosisEvidence] = []
-                if let reason = JITAttachReportStore.shared.lastFailure {
-                    extra.append(DiagnosisEvidence(key: "jit.reason", value: reason))
-                }
-                if let audit = OnDeviceJITAttacher.lastAudit {
-                    for (key, value) in audit.evidence.sorted(by: { $0.key < $1.key }) {
-                        extra.append(DiagnosisEvidence(key: key, value: value))
-                    }
-                }
+                let error = NSError(domain: "io.altstore.JIT", code: 1, userInfo: [
+                    NSLocalizedTitleKey: localizedTitle,
+                    NSLocalizedDescriptionKey: reason,
+                    NSLocalizedFailureReasonErrorKey: reason,
+                ])
                 DiagnosisRecorder.shared.recordActionFailure(
                     error,
                     operation: LoggedError.Operation.enableJIT.rawValue,
@@ -1222,11 +1191,21 @@ extension AppManager
                     extraEvidence: extra
                 )
                 completionHandler(.failure(error))
+            } else {
+                DiagnosisRecorder.shared.recordActionSuccess(
+                    operation: "enableJIT",
+                    title: "Enabled JIT for \(appName)",
+                    detail: "Target verified CS_DEBUGGED (csops) after attach. JIT is per process — re-enable if the app relaunches.",
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    stage: .jit,
+                    severity: .info,
+                    remediation: [],
+                    extraEvidence: extra
+                )
+                completionHandler(.success(()))
             }
         }
-        enableJITOperation.addDependency(findServerOperation)
-        
-        self.run([enableJITOperation], context: context, requiresSerialQueue: true)
     }
     
     func patch(resignedApp: ALTApplication, presentingViewController: UIViewController, context authContext: AuthenticatedOperationContext, completionHandler: @escaping (Result<InstalledApp, Error>) -> Void) -> PatchAppOperation

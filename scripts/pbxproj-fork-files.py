@@ -36,7 +36,6 @@ SOURCES = [
     "AltStore/Components/AltContentUnavailableView.swift",
     "AltStore/EmbeddedServer/EmbeddedServer.swift",
     "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift",
-    "AltStore/EmbeddedServer/OnDeviceJITAttacher.swift",
     "AltStore/EmbeddedServer/LoopbackConnection.swift",
     "AltStore/EmbeddedServer/EmbeddedServerRequestHandler.swift",
     "AltStore/EmbeddedServer/LocalAppInstaller.swift",
@@ -47,10 +46,9 @@ SOURCES = [
     # Reads an .ipa's ZIP central directory (no unzip) so the installer knows whether the
     # bundle carries embedded.mobileprovision before choosing a strategy.
     "AltStore/ForkKit/Support/IPAZipIndex.swift",
-    # Round 21: reads the *target's* embedded entitlements, because AMFI's decision to skip
-    # CS_DEBUGGED is made from the target's signature (get-task-allow / run-invalid-allow /
-    # run-unsigned-code), not from ours.
-    "AltStore/JIT/JITTargetAudit.swift",
+    # JIT rewrite: install-origin classification for JIT targets (App Store vs
+    # TrollStore vs sideloaded) — decides whether an attach is even meaningful.
+    "AltStore/JIT/JITTarget.swift",
     # The install ladder: TrollStore helper → Apple-signed bundle → in-process fakesign.
     "AltStore/ForkKit/Support/InstallStrategyPlan.swift",
     # C++ `try`/`catch` boundary around ldid's main (see LdidCallGuard.h).
@@ -97,23 +95,36 @@ SOURCES = [
     "AltStore/ForkKit/Support/MainThread.swift",
     "AltStore/ForkKit/Support/TrollStoreEnvironment.swift",
     "AltStore/ForkKit/Support/TrollStoreHelperPlan.swift",
-    # Round 31: platform-independent ClearSword per-version offset mirror + post-exploit
-    # pure logic (csflags/word math/fail-closed validation). Safe in the default build;
-    # the kernel exploit C + escalator stay opt-in (ALTSTORE_KERNEL_EXPLOIT).
-    "AltStore/ForkKit/KernelExploit/ClearSwordVersionOffsets.swift",
-    "AltStore/ForkKit/KernelExploit/KernelPostExploitLogic.swift",
-    # Round 32: exploit diagnosis/logging. Pure logic in ForkKit so `swift test` on Linux
-    # pins the safety properties (gate refusal != error, dangling kernel write == probable
-    # panic, jetsam != panic, losing a race never blames offsets). No kernel code here.
-    "AltStore/ForkKit/KernelExploit/KernelExploitTelemetry.swift",
-    "AltStore/ForkKit/KernelExploit/ExploitFailure.swift",
-    "AltStore/ForkKit/KernelExploit/ExploitRaceAnalyzer.swift",
-    "AltStore/ForkKit/KernelExploit/ExploitCrashForensics.swift",
-    "AltStore/ForkKit/KernelExploit/ExploitPreflight.swift",
-    # App-side bridge: fsync'd journal FIRST, then the live buffer, then the persisted
-    # report. Compiled unconditionally so a build that cannot start an escalation can
-    # still explain a previous run.
-    "AltStore/Diagnostics/KernelExploitDiagnostics.swift",
+    # JIT rewrite: two honest branches with one verifier.
+    #   A. TrollStore-style: RBS pid → ptrace(PT_ATTACHEXC) → 100 ms → PT_DETACH
+    #      (in-process when privileged, persona-root child exactly like TrollStore's
+    #      spawnRoot otherwise). No pairing file needed.
+    #   B. SideStore-style: pairing file → loopback lockdown session → StartService
+    #      com.apple.debugserver → GDB RSP vAttach/D. No privileges needed here.
+    #   Both are only reported successful when the target's CURRENT pid verifies
+    #   CS_DEBUGGED through the raw kernel csops (the fix for the old "success"
+    #   messages that did not mean anything).
+    "AltStore/JIT/JITSupport.swift",
+    "AltStore/JIT/JITBranchA.swift",
+    "AltStore/JIT/JITBranchB.swift",
+    "AltStore/JIT/JITPairing.swift",
+    "AltStore/JIT/JITController.swift",
+    "AltStore/JIT/JITViewController.swift",
+    # DarkSword rewrite (replaces the vendored ClearSword + 50 rounds of discovery):
+    # the C engine auto-runs at launch (circuit breaker written BEFORE the kernel is
+    # touched), verifies every struct hop against a kernel invariant, and escapes the
+    # sandbox by zeroing the seatbelt label slot — identified by a probe-and-verify
+    # loop with sandbox_check() instead of a guessed index. Read-only zones are
+    # written only through PROVEN physical-aperture aliases (ds_physmap.c).
+    "AltStore/DarkSword/DarkSwordController.swift",
+    "AltStore/DarkSword/DarkSwordViewController.swift",
+    "AltStore/DarkSword/engine/ds_offsets.c",
+    "AltStore/DarkSword/engine/ds_krw.c",
+    "AltStore/DarkSword/engine/ds_physmap.c",
+    "AltStore/DarkSword/engine/ds_api.c",
+    # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
+    # SecCertificateCopyValues is not visible to Swift on iOS).
+    "AltStore/ForkKit/Support/X509Validity.swift",
     # Round 33 (launch-crash fix): CKContainer must never be constructed without the
     # iCloud entitlements — it raises an ObjC exception Swift cannot catch, which aborted
     # the app inside iCloudAPI.shared's dispatch_once. Pure gate logic + ObjC @catch layer.
@@ -121,27 +132,6 @@ SOURCES = [
     "AltStore/Fediverse/ALTObjCExceptionGuard.m",
     "AltStore/Settings/SigningAccountViewController.swift",
     "AltStore/Settings/SigningCertificateExporter.swift",
-    # Embedded AltServer debugserver JIT engine (IDevice):
-    # `JITSupport` + `JITProtocolSupport` hold platform-independent decisions/RSP/DDI manifests;
-    # `JITPairingStore`, `JITEndpointDiscovery`, `DeveloperDiskImageService`, `JITAppLauncher`,
-    # `JITController`, `JITViewController` implement the real iOS 14–26+ debugserver JIT stack.
-    "AltStore/ForkKit/JIT/JITSupport.swift",
-    "AltStore/ForkKit/JIT/JITProtocolSupport.swift",
-    "AltStore/ForkKit/JIT/JITVerification.swift",
-    # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
-    # SecCertificateCopyValues is not visible to Swift on iOS).
-    "AltStore/ForkKit/Support/X509Validity.swift",
-    "AltStore/JIT/JITRuntimeProbe.c",
-    "AltStore/JIT/TrollStoreJIT.swift",
-    "AltStore/JIT/JITPairingStore.swift",
-    "AltStore/JIT/JITEndpointDiscovery.swift",
-    "AltStore/JIT/DeveloperDiskImageService.swift",
-    "AltStore/JIT/JITAppLauncher.swift",
-    "AltStore/JIT/JITController.swift",
-    "AltStore/JIT/JITViewController.swift",
-    # Round 30: keeps JIT attached to the app's LIVE pid across relaunches (CS_DEBUGGED is
-    # per-process). Self-heals the common "return to AltStore" flow; verify-live on the real pid.
-    "AltStore/JIT/JITLiveSession.swift",
     # Round 15, tasks 4 + 5: Shortcuts inventory (LaunchServices) and single-app refresh.
     "AltStore/Intents/DeviceApps.swift",
     "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift",
@@ -151,72 +141,19 @@ SOURCES = [
     # the tests cover it) and the console screen that renders it.
     "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift",
     "AltStore/Diagnostics/AltServerConsoleViewController.swift",
-    # Round 34: the kernel escalation is finally COMPILED. Until now these three files
-    # were behind #if ALTSTORE_KERNEL_EXPLOIT *and* absent from this list, so no shipped
-    # IPA contained the exploit at all — the exported diagnosis had zero escalation lines.
-    "AltStore/KernelExploit/ESignEnvironment.swift",
-    "AltStore/KernelExploit/ESignLaunchEscalator.swift",
-    "AltStore/KernelExploit/KernelOffsetProfile.swift",
-    # Derives post-exploit offsets from the live kernel, accepting only a UNIQUE match
-    # against a value the process already knows (pid / csops cs_flags / uid).
-    "AltStore/ForkKit/KernelExploit/KernelOffsetDiscovery.swift",
-    # Round 36: automatic offset discovery for every line ClearSword supports. Priors are
-    # hypotheses with provenance; the resolver verifies them against pid/cs_flags/uid and
-    # searches a bounded neighbourhood only when verification fails; the store persists a
-    # verified chain per (build, machine) so one device can teach the next.
-    "AltStore/ForkKit/KernelExploit/KernelOffsetPriors.swift",
-    "AltStore/ForkKit/KernelExploit/KernelChainResolver.swift",
-    "AltStore/ForkKit/KernelExploit/KernelApertureProbe.swift",
-    # Round 46: consumes a PROVEN aperture alias and writes credentials through it. Without
-    # this entry the file would exist but never be compiled into the app — the exact
-    # "written but never compiled" failure this script exists to prevent.
-    "AltStore/ForkKit/KernelExploit/KernelPhysicalWritePath.swift",
-    # Round 47b: read-only survey that names the Sandbox MAC slot from evidence.
-    "AltStore/ForkKit/KernelExploit/KernelMacLabelSurvey.swift",
-    "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift",
-    "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift",
-    # Round 35: where the credential fields actually live (proc_ro, read-only zone) and
-    # whether a plain kernel write can reach them. Prevents the write that would panic.
-    "AltStore/ForkKit/KernelExploit/KernelCredentialLayout.swift",
-    # Round 35: the launch decision + the persisted circuit breaker that keeps auto-run
-    # from becoming a launch/panic/reboot loop.
-    "AltStore/ForkKit/KernelExploit/KernelExploitAutoRun.swift",
-    # The screen the user asked for: verdict, gates, parameters, patch plan, engine log.
-    "AltStore/Diagnostics/KernelExploitController.swift",
-    "AltStore/Diagnostics/KernelExploitViewController.swift",
-    # Engine boundary: log capture, a kernel read that returns an error instead of the
-    # vendored `while(1);`, and the staged probe. Compiled on every platform (stubs on sim).
-    "AltStore/KernelExploit/ke_glue.c",
-    # Post-exploitation + the vendored ClearSword engine (CVE-2025-43520).
-    # These are excluded from simulator builds; see SIMULATOR_EXCLUDED_SOURCES.
-    "AltStore/KernelExploit/post_exploit.c",
-    "AltStore/KernelExploit/ClearSword/poc.c",
-    "AltStore/KernelExploit/ClearSword/krw.c",
-    "AltStore/KernelExploit/ClearSword/kmem.c",
-    "AltStore/KernelExploit/ClearSword/phys_oob.c",
-    "AltStore/KernelExploit/ClearSword/socket.c",
-    "AltStore/KernelExploit/ClearSword/surface.c",
-    "AltStore/KernelExploit/ClearSword/free_thread.c",
-    "AltStore/KernelExploit/ClearSword/utils.c",
 ]
 
-# Round 34. The exploit engine is device-only. It is excluded from the simulator build
-# rather than guarded with #if inside every file, and ke_glue.c supplies refusing stubs
-# for the three symbols Swift references (clearsword_run, ke_krw_is_live, ke_post_exploit)
+# DarkSword engine stages that touch real kernel structures are device-only. They are
+# excluded from the simulator build rather than guarded with #if inside every file;
+# ds_api.c provides the refusing simulator stubs for the ds_run/ds_krw_live surface,
 # so the whole Swift layer still compiles and links for the simulator CI job.
 SIMULATOR_EXCLUDED_SOURCES = [
-    "post_exploit.c",
-    "poc.c",
-    "krw.c",
-    "kmem.c",
-    "phys_oob.c",
-    "socket.c",
-    "surface.c",
-    "free_thread.c",
-    "utils.c",
+    "ds_race.c",
+    "ds_chain.c",
+    "ds_post.c",
 ]
 
-# ClearSword creates IOSurface objects (surface.c), so the framework must be linked on
+# ds_race.c creates IOSurface objects, so the framework must be linked on
 # device. It exists in the simulator SDK too, and linking it there is harmless.
 IOSURFACE_LINK = ["-framework", "IOSurface"]
 

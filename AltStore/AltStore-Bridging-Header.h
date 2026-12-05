@@ -16,19 +16,10 @@
 // but for ObjC exceptions rather than C++ ones.
 #import "Fediverse/ALTObjCExceptionGuard.h"
 
-// Kernel escalation (fork, round 34). Before this round these headers were imported by
-// nothing: the escalator sat behind #if ALTSTORE_KERNEL_EXPLOIT and was absent from the
-// Xcode project, so the exploit was not in the shipped binary at all.
-//
-//   ke_glue.h      — engine log capture, a kernel read that cannot hang, staged probe.
-//   post_exploit.h — ke_post_exploit / ke_krw_is_live, used by ESignLaunchEscalator.
-//   ClearSword/poc.h — clearsword_run(), the kernel r/w engine (CVE-2025-43520).
-//
-// The ClearSword .c files are excluded from simulator builds; ke_glue.c provides stubs
-// there so the Swift side still links and the UI can explain why it cannot run.
-#include "KernelExploit/ke_glue.h"
-#include "KernelExploit/post_exploit.h"
-#include "KernelExploit/ClearSword/poc.h"
+// DarkSword (fork rewrite). The C engine compiles everywhere but refuses to run on
+// the simulator, so Swift needs no platform #ifs around the import. See
+// DarkSword/engine/ds_common.h for the safety contract and sources.
+#include "DarkSword/DarkSword-Bridging.h"
 
 #include "fragmentzip.h"
 
@@ -283,7 +274,6 @@ static inline void ALTSecTaskRelease(ALTSecTaskRef _Nonnull task)
 //   - SYS_csops (169) reads the true kernel cs_flags even when userspace hooks modify libc csops().
 //   - iPhoneOS SDK omits <sys/ptrace.h> and <libproc.h>, so constants match XNU
 //     (bsd/kern/syscalls.master SYS_ptrace=26, bsd/sys/ptrace.h, bsd/sys/proc.h P_TRACED=0x800).
-#import "JIT/JITRuntimeProbe.h"
 #import <errno.h>
 #import <stdint.h>
 #import <sys/syscall.h>

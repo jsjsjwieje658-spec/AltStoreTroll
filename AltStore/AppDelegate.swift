@@ -37,7 +37,7 @@ extension AppDelegate
 }
 
 // Entry point lives in AltStore/main.swift so pre-UIKit helper children
-// (`--altstore-jit-helper`, self-JIT debugserver child, and self-test probe) exit before UIKit boots.
+// (`--ds-jit-child`, the persona-root JIT attach helper) exit before UIKit boots.
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
@@ -49,38 +49,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool
     {
-        // Defensive fallback in case any test/alternate runner invokes AppDelegate directly without main.swift.
-        if JITController.performSelfJITHelperIfNeeded() || JITController.performJITProbeIfNeeded()
-        {
-            return false
-        }
-
         // First, before anything can fail: start the crash journal and recover the
         // previous launch's last step. A process killed by ldid's exit(-1) or by
         // jetsam reports nothing else, so this journal line is the whole diagnosis.
         OperationJournalRecorder.shared.start()
         let recoveredSession = OperationJournalRecorder.shared.recoverPreviousSession()
 
-        // Round 32: if a previous kernel-escalation run began a kernel write and never
-        // reported a result, explain it now — distinguishing a probable panic (device
-        // rebooted mid-write) from a jetsam kill (no reboot) and from a userland crash.
-        // Inert when no escalation was ever attempted, and compiled in every build so a
-        // build that cannot start an escalation can still explain one.
-        KernelExploitDiagnostics.shared.reportPreviousRunAtLaunch()
-
-        // Round 34: route the engine's own log lines into the escalation buffer, and
-        // ROUND 35 — the exploit now runs automatically when the app opens, as requested.
-        // The previous contract ("nothing runs until the user taps Run") was replaced, and
-        // scripts/kernel-exploit-check.py was rewritten to assert the new one.
-        //
-        // Auto-run is not unconditional: it goes through the same fail-closed gate chain as
-        // a manual run, and a circuit breaker persisted to disk BEFORE the kernel is touched
-        // halts it after two attempts that never finished — the signature of a device panic.
-        // Without that ordering a bad offset would produce a launch/panic/reboot loop.
-        //
-        // On iOS 16.7.16 / A11 the automatic run is a read-only probe: p_csflags and p_ucred
-        // are in read-only zones, so the write stage refuses rather than rebooting the phone.
-        KernelExploitController.shared.autoRunOnLaunch()
+        // DarkSword rewrite: the exploit runs automatically the moment the app opens,
+        // and the circuit breaker state is written to disk BEFORE the kernel is touched
+        // (the only ordering that works when the failure mode is a device panic).
+        DarkSwordController.shared.autoRunOnLaunch()
 
         // Round 22: make the journal readable without Settings. Build 93's crash could not be
         // diagnosed precisely because the only reader — Settings → View Diagnosis Log — was the

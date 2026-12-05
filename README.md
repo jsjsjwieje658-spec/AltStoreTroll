@@ -5,6 +5,13 @@
 > (AuthKit → anisette-v3), đăng nhập Apple ID, cài & refresh app, Diagnosis Log đều làm
 > trên máy. Xem `docs/EMBEDDED_SERVER.md`, `docs/DIAGNOSIS.md`, `docs/IOS16_COMPAT.md`,
 > `docs/CI.md` và `docs/LOGIN_FIX.md` (phân tích ca lỗi đăng nhập thật).
+>
+> **DarkSword (viết lại)**: exploit kernel DarkSword/CVE-2025-43520 chạy TỰ ĐỘNG lúc
+> mở app — thoát sandbox + platform + root cho build ký thường (ESign), slot Sandbox
+> được xác định bằng probe-and-verify với `sandbox_check`, zone read-only được ghi qua
+> physical-aperture alias đã chứng minh. JIT bật bằng 2 nhánh: TrollStore-style ptrace
+> (không cần pairing) và SideStore-style pairing → debugserver; chỉ báo success khi
+> target xác nhận `CS_DEBUGGED` qua csops. Xem `docs/DARKSWORD.md` + `docs/JIT_REWRITE.md`.
 
 > AltStore is an alternative app store for non-jailbroken iOS devices. 
 

@@ -39,40 +39,28 @@ jobs:
           fi
           python3 scripts/app-bridge-typecheck.py
 
-      # Round 35. The pure-C safety math and the kernel-address guard were only ever run
-      # by hand, so CI could not catch a regression in them. Both headers are freestanding
-      # (no iOS SDK), so they compile and run here in seconds. test_ke_kaddr pins the exact
-      # address from the user's panic log: 0x7000000008 must be refused, while the real
-      # kernel text/zone-map addresses from the same log must still be accepted.
-      - name: Kernel C safety tests
+      # DarkSword rewrite. The pure-C address-translation safety math (ds_physmap.c)
+      # is freestanding — no iOS SDK — so it compiles and runs here in seconds. The
+      # tests pin, against a synthetic kernel memory image: geometry selection by
+      # zero-read invariants (the round-50 bug class), full alias translation,
+      # PROOF rejection on mismatch and on zero words (a written-to wrong alias is a
+      # panic), the csflags transform with the real cs_blobs.h values, and the 32-bit
+      # word read/replace endianness.
+      - name: DarkSword C safety tests
         run: |
-          # The swift image has clang but no `cc`; pick whichever exists and export it so
-          # the audit step below uses the same compiler.
-          KE_CC="$(command -v cc || command -v clang || command -v gcc)"
-          if [ -z "$KE_CC" ]; then echo "no C compiler found"; exit 1; fi
-          echo "CC=$KE_CC" >> "$GITHUB_ENV"
-          echo "using $KE_CC"
-          "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
-            Tests/KernelExploitC/test_ke_math.c -o /tmp/test_ke_math
-          /tmp/test_ke_math
-          "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
-            Tests/KernelExploitC/test_ke_kaddr.c -o /tmp/test_ke_kaddr
-          /tmp/test_ke_kaddr
-          # Round 37. The read-only-zone wall is enforced in hardware (the PTE is rewritten
-          # to AP_RONA even without PPL), but XNU mutates those same objects through the
-          # physical aperture, which is a static mapping the protection does not cover.
-          # ke_physmap.h is the translation math for that route. A wrong translation that
-          # gets written to is a panic, so the refusal paths are pinned here: bad magic,
-          # wrong page size, out-of-range PA, non-table descriptor, and above all an alias
-          # that is not PROVEN by a matching read-back.
-          "$KE_CC" -std=c11 -Wall -Wextra -Werror -I AltStore/KernelExploit \
-            Tests/KernelExploitC/test_ke_physmap.c -o /tmp/test_ke_physmap
-          /tmp/test_ke_physmap
+          DS_CC="$(command -v cc || command -v clang || command -v gcc)"
+          if [ -z "$DS_CC" ]; then echo "no C compiler found"; exit 1; fi
+          echo "using $DS_CC"
+          "$DS_CC" -std=c11 -Wall -Wextra -Werror -DDS_PURE_TEST_BUILD \
+            Tests/DarkSwordC/test_ds_physmap.c \
+            AltStore/DarkSword/engine/ds_physmap.c \
+            -o /tmp/test_ds_physmap
+          /tmp/test_ds_physmap
 
-      # Round 35. The launch contract was reversed (auto-run is now required), so the
-      # audit that guards it must run in CI, not just locally.
-      - name: Kernel exploit contract audit
-        run: python3 scripts/kernel-exploit-check.py
+      # The launch contract (auto-run at launch, circuit breaker written before the
+      # kernel is touched, verify-before-success in JIT) is asserted by the audit.
+      - name: DarkSword contract audit
+        run: python3 scripts/darksword-check.py
 
   # ---------------------------------------------------------------- iOS compile
   # Compiles the real AltStore app target (UIKit, storyboards, SPM deps,

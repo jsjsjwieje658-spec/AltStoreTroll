@@ -412,59 +412,13 @@ final class DiagnosisRecorder {
         evidence.append(DiagnosisEvidence(key: "corecrypto.available", value: CorecryptoProbe.isAvailable ? "yes" : "no"))
         evidence.append(DiagnosisEvidence(key: "corecrypto.srpSymbols", value: CorecryptoProbe.summary))
 
-        // Round 34. The user's export contained no escalation information at all, so it
-        // was impossible to tell whether the exploit had run, been refused, or was not
-        // even compiled in. These keys are cheap, read-only, and present on EVERY report.
-        let kernel = KernelExploitController.shared
-        evidence.append(DiagnosisEvidence(key: "kexp.engineCompiled", value: kernel.engineAvailable ? "yes" : "no"))
-        evidence.append(DiagnosisEvidence(key: "kexp.optIn", value: kernel.optedIn ? "on" : "off"))
-        evidence.append(DiagnosisEvidence(key: "kexp.unverifiedAccepted", value: kernel.allowsUnverifiedBranch ? "yes" : "no"))
-        evidence.append(DiagnosisEvidence(key: "kexp.installOrigin", value: ESignEnvironment.isSandboxedInstall ? "sandboxed" : "privileged"))
-        evidence.append(DiagnosisEvidence(key: "kexp.offsetBranch", value: kernel.offsetBranch))
-        evidence.append(DiagnosisEvidence(key: "kexp.branchVerified", value: kernel.legacyBranchUnverified ? "no" : "yes"))
-        evidence.append(DiagnosisEvidence(key: "kexp.verifiedProfile", value: KernelOffsetProfile.current() == nil ? "none" : "loaded"))
-        evidence.append(DiagnosisEvidence(key: "kexp.gateRefusal", value: kernel.preflight?.refusal?.rawValue ?? "none"))
-        evidence.append(DiagnosisEvidence(key: "kexp.verdict", value: kernel.verdict))
-        // Round 35: auto-run state, so an exported report explains why the launch run did
-        // or did not happen — including after a reboot, which is when it matters most.
-        let autoState = kernel.autoRunState
-        evidence.append(DiagnosisEvidence(key: "kexp.autoRun.unfinished",
-                                          value: "\(autoState.unfinishedAttempts)/\(KernelExploitAutoRunState.attemptLimit)"))
-        evidence.append(DiagnosisEvidence(key: "kexp.autoRun.probablePanic",
-                                          value: autoState.probablePanic ? "yes" : "no"))
-        evidence.append(DiagnosisEvidence(key: "kexp.autoRun.succeededBuild",
-                                          value: autoState.succeededBuild ?? "none"))
-        let osForCreds = ProcessInfo.processInfo.operatingSystemVersion
-        let credLayout = KernelCredentialLayout.resolve(major: osForCreds.majorVersion,
-                                                        minor: osForCreds.minorVersion)
-        evidence.append(DiagnosisEvidence(key: "kexp.creds.readOnly",
-                                          value: credLayout.credentialsAreReadOnly ? "yes" : "no"))
-        evidence.append(DiagnosisEvidence(key: "kexp.creds.writable",
-                                          value: credLayout.canWriteCredentials(hasPhysicalWrite: false) ? "yes" : "no"))
-        evidence.append(DiagnosisEvidence(key: "kexp.creds.procRoCSFlags",
-                                          value: "0x" + String(credLayout.procRoPCSFlags, radix: 16)))
-        evidence.append(DiagnosisEvidence(key: "kexp.creds.procRoUcred",
-                                          value: "0x" + String(credLayout.procRoPUcred, radix: 16)))
-        // Round 36: automatic offset discovery. Without these keys an exported report
-        // cannot say whether the offsets were verified or merely assumed.
-        if let chain = kernel.resolvedChain {
-            evidence.append(DiagnosisEvidence(key: "kexp.resolver.status", value: "verified"))
-            evidence.append(DiagnosisEvidence(key: "kexp.resolver.threadTRo",
-                                              value: "0x" + String(chain.threadTRo, radix: 16)))
-            evidence.append(DiagnosisEvidence(key: "kexp.resolver.soBackgroundThread",
-                                              value: "0x" + String(chain.socketSoBackgroundThread, radix: 16)))
-            evidence.append(DiagnosisEvidence(key: "kexp.resolver.procRo",
-                                              value: "0x" + String(chain.selfProcRo, radix: 16)))
-        } else {
-            evidence.append(DiagnosisEvidence(key: "kexp.resolver.status", value: "not-verified"))
+        // DarkSword rewrite: the escalation evidence comes from DarkSwordController —
+        // engine availability, current status, run summary and the circuit-breaker
+        // state. Cheap, read-only, present on EVERY report.
+        for item in DarkSwordController.shared.diagnosisEvidence() {
+            evidence.append(DiagnosisEvidence(key: item.key, value: item.value))
         }
-        evidence.append(DiagnosisEvidence(key: "kexp.resolver.savedProfile",
-                                          value: kernel.learnedProfile == nil ? "none" : "present"))
-        if let probe = kernel.probe {
-            evidence.append(DiagnosisEvidence(key: "kexp.krw", value: probe.krwLive ? "live" : "dead"))
-            evidence.append(DiagnosisEvidence(key: "kexp.kernelBase", value: "0x" + String(probe.kernelBase, radix: 16)))
-            evidence.append(DiagnosisEvidence(key: "kexp.selfProc", value: "0x" + String(probe.selfProc, radix: 16)))
-        }
+        evidence.append(DiagnosisEvidence(key: "ds.installOrigin", value: EntitlementReader.entitlements["com.apple.private.security.no-sandbox"] != nil ? "privileged" : "sandboxed"))
 
         evidence.append(contentsOf: extra)
 

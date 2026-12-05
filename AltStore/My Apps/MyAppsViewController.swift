@@ -1651,11 +1651,8 @@ private extension MyAppsViewController
                 switch result
                 {
                 case .success:
-                    let store = JITAttachReportStore.shared
-                    let detail = store.lastTargetVerification?.summary
-                        ?? store.lastSuccessSummary
-                        ?? NSLocalizedString("JIT enabled and verified.", comment: "")
                     let title = String(format: NSLocalizedString("JIT Verified for %@", comment: ""), installedApp.name)
+                    let detail = NSLocalizedString("Target verified CS_DEBUGGED (csops). JIT is per process — re-enable after the app relaunches.", comment: "")
                     let toastView = ToastView(text: title, detailText: detail)
                     toastView.show(in: self)
                 case .failure(let error):

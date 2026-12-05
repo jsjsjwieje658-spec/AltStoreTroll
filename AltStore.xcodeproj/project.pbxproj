@@ -643,6 +643,17 @@
 		F0287B69BAD9676CB147DC90 /* KernelProcRoIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */; };
 		F0C054BDCC08CE20BE7AD114 /* KernelPhysicalWritePath.swift in Sources */ = {isa = PBXBuildFile; fileRef = F097C0A78F559A60786C85E6 /* KernelPhysicalWritePath.swift */; };
 		F0A4AA1293C43124D258339F /* KernelMacLabelSurvey.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00C84356315C04BC869C7CF /* KernelMacLabelSurvey.swift */; };
+		F068F831ED7CFF7C338364E3 /* JITTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08B80F0EBA693861B9BFA42 /* JITTarget.swift */; };
+		F0758A55DC1DE9B2EA241DD9 /* JITSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A6C642B949230014FCF28A /* JITSupport.swift */; };
+		F0AB2E1EF893A7B17D29E0F1 /* JITBranchA.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A28FC60387A817550D4AA1 /* JITBranchA.swift */; };
+		F090E6908F850CA6BE1D3F6E /* JITBranchB.swift in Sources */ = {isa = PBXBuildFile; fileRef = F06724ACBCE2DD68C16EE5D0 /* JITBranchB.swift */; };
+		F092385A8042A5A61D272F95 /* JITPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E7DBB6AE139128C0011D20 /* JITPairing.swift */; };
+		F0B84C1B612ADB19C71ED1BC /* DarkSwordController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07C5C8BF48B57AA8FA2071C /* DarkSwordController.swift */; };
+		F0C382B996FC2B90C7D7D4C0 /* DarkSwordViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02C9102BAFB6E3FF702DBC8 /* DarkSwordViewController.swift */; };
+		F0F8B22D15560115834F27B9 /* ds_offsets.c in Sources */ = {isa = PBXBuildFile; fileRef = F03494A73257C4AF4AC4BAAA /* ds_offsets.c */; };
+		F0346A559509320E17356C1F /* ds_krw.c in Sources */ = {isa = PBXBuildFile; fileRef = F0774A3FF81717408660A728 /* ds_krw.c */; };
+		F036C4130F2B0EC91B998C0C /* ds_physmap.c in Sources */ = {isa = PBXBuildFile; fileRef = F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */; };
+		F0B8DB1218ECA324BE9236FA /* ds_api.c in Sources */ = {isa = PBXBuildFile; fileRef = F08088C6717F7E679F309117 /* ds_api.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1462,6 +1473,17 @@
 		F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelProcRoIdentity.swift; path = "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift"; sourceTree = SOURCE_ROOT; };
 		F097C0A78F559A60786C85E6 /* KernelPhysicalWritePath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelPhysicalWritePath.swift; path = "AltStore/ForkKit/KernelExploit/KernelPhysicalWritePath.swift"; sourceTree = SOURCE_ROOT; };
 		F00C84356315C04BC869C7CF /* KernelMacLabelSurvey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelMacLabelSurvey.swift; path = "AltStore/ForkKit/KernelExploit/KernelMacLabelSurvey.swift"; sourceTree = SOURCE_ROOT; };
+		F08B80F0EBA693861B9BFA42 /* JITTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITTarget.swift; path = "AltStore/JIT/JITTarget.swift"; sourceTree = SOURCE_ROOT; };
+		F0A6C642B949230014FCF28A /* JITSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITSupport.swift; path = "AltStore/JIT/JITSupport.swift"; sourceTree = SOURCE_ROOT; };
+		F0A28FC60387A817550D4AA1 /* JITBranchA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITBranchA.swift; path = "AltStore/JIT/JITBranchA.swift"; sourceTree = SOURCE_ROOT; };
+		F06724ACBCE2DD68C16EE5D0 /* JITBranchB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITBranchB.swift; path = "AltStore/JIT/JITBranchB.swift"; sourceTree = SOURCE_ROOT; };
+		F0E7DBB6AE139128C0011D20 /* JITPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITPairing.swift; path = "AltStore/JIT/JITPairing.swift"; sourceTree = SOURCE_ROOT; };
+		F07C5C8BF48B57AA8FA2071C /* DarkSwordController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DarkSwordController.swift; path = "AltStore/DarkSword/DarkSwordController.swift"; sourceTree = SOURCE_ROOT; };
+		F02C9102BAFB6E3FF702DBC8 /* DarkSwordViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DarkSwordViewController.swift; path = "AltStore/DarkSword/DarkSwordViewController.swift"; sourceTree = SOURCE_ROOT; };
+		F03494A73257C4AF4AC4BAAA /* ds_offsets.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_offsets.c; path = "AltStore/DarkSword/engine/ds_offsets.c"; sourceTree = SOURCE_ROOT; };
+		F0774A3FF81717408660A728 /* ds_krw.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_krw.c; path = "AltStore/DarkSword/engine/ds_krw.c"; sourceTree = SOURCE_ROOT; };
+		F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_physmap.c; path = "AltStore/DarkSword/engine/ds_physmap.c"; sourceTree = SOURCE_ROOT; };
+		F08088C6717F7E679F309117 /* ds_api.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_api.c; path = "AltStore/DarkSword/engine/ds_api.c"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1586,14 +1608,13 @@
 				F0D47FB0221D1569FA56CBEF /* AltContentUnavailableView.swift */,
 				F0D4E0D611D8B066B2D4D776 /* EmbeddedServer.swift */,
 				F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */,
-				F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */,
 				F0DFE4BA84C5E4B7AD0DF214 /* LoopbackConnection.swift */,
 				F0CA1240E47CD3D4C6080585 /* EmbeddedServerRequestHandler.swift */,
 				F011AC3F1E097D87B4173100 /* LocalAppInstaller.swift */,
 				F05E88E16659AFCF096C3614 /* LocalFakesigner.swift */,
 				F0373C93217AAC41BD5B60BD /* TrollStoreHelperRunner.swift */,
 				F0A5D620194FED46C6DD7BA7 /* IPAZipIndex.swift */,
-				F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */,
+				F08B80F0EBA693861B9BFA42 /* JITTarget.swift */,
 				F09CC6FC8673360E75B8F869 /* InstallStrategyPlan.swift */,
 				F04F389FCBDC1637204A757F /* LdidCallGuard.cpp */,
 				F0CBAC3A9B6B5B4F752FB688 /* LocalAnisetteProvider.swift */,
@@ -1636,66 +1657,34 @@
 				F038B99CC815209E15D8E40B /* MainThread.swift */,
 				F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */,
 				F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */,
-				F08CC8B5401A14C5CAB3559E /* ClearSwordVersionOffsets.swift */,
-				F0EFC6F33899776293268193 /* KernelPostExploitLogic.swift */,
-				F052035FA66974977A3FFFE7 /* KernelExploitTelemetry.swift */,
-				F02062C42EBFE689754C37C2 /* ExploitFailure.swift */,
-				F0E66361DC7CE927C54FFF17 /* ExploitRaceAnalyzer.swift */,
-				F061B153A2D0225A91D65355 /* ExploitCrashForensics.swift */,
-				F05D20C4382995BDA5C77DAA /* ExploitPreflight.swift */,
-				F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */,
+				F0A6C642B949230014FCF28A /* JITSupport.swift */,
+				F0A28FC60387A817550D4AA1 /* JITBranchA.swift */,
+				F06724ACBCE2DD68C16EE5D0 /* JITBranchB.swift */,
+				F0E7DBB6AE139128C0011D20 /* JITPairing.swift */,
+				F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */,
+				F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */,
+				F07C5C8BF48B57AA8FA2071C /* DarkSwordController.swift */,
+				F02C9102BAFB6E3FF702DBC8 /* DarkSwordViewController.swift */,
+				F03494A73257C4AF4AC4BAAA /* ds_offsets.c */,
+				F0774A3FF81717408660A728 /* ds_krw.c */,
+				F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */,
+				F08088C6717F7E679F309117 /* ds_api.c */,
+				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
 				F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */,
 				F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */,
 				F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */,
 				F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */,
-				F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */,
-				F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */,
-				F0228492457CC3408E0801FC /* JITVerification.swift */,
-				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
-				F05137D04503516EBC3758F7 /* JITRuntimeProbe.c */,
-				F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */,
-				F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */,
-				F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */,
-				F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */,
-				F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */,
-				F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */,
-				F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */,
-				F0112E9233E828B9C08759C2 /* JITLiveSession.swift */,
 				F02807C2D1E30A83136D5638 /* DeviceApps.swift */,
 				F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */,
 				F00353008BA11396285F4670 /* RefreshAppIntent.swift */,
 				F0D71B7FD2D960CBDA674427 /* LoopbackChannel.swift */,
 				F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */,
 				F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */,
-				F07CD90F0EA8573D45E23D3B /* ESignEnvironment.swift */,
-				F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */,
-				F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */,
-				F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */,
-				F04BD2F48BDE6C43983C6B97 /* KernelOffsetPriors.swift */,
-				F086268F5B7640F3F0667F64 /* KernelChainResolver.swift */,
-				F0F9594D4E50B91013336ACD /* KernelApertureProbe.swift */,
-				F097C0A78F559A60786C85E6 /* KernelPhysicalWritePath.swift */,
-				F00C84356315C04BC869C7CF /* KernelMacLabelSurvey.swift */,
-				F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */,
-				F0C4664E4D64B1D81DAA2B5A /* KernelOffsetProfileStore.swift */,
-				F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */,
-				F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */,
-				F0472575A1872D596B704917 /* KernelExploitController.swift */,
-				F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */,
-				F0D82FB014E6158752210835 /* ke_glue.c */,
-				F05119AED854D42229B2C54A /* post_exploit.c */,
-				F0DE76867C7C87AF0A670631 /* poc.c */,
-				F0EB4083F8C968A5A1A16AD4 /* krw.c */,
-				F04357EEC63DBCEF15A2EB4D /* kmem.c */,
-				F0A73FA25A0669E3A25C13A9 /* phys_oob.c */,
-				F0B6E019C36702C1DC6D3914 /* socket.c */,
-				F0DB90D8C0DFAF0B1958B27C /* surface.c */,
-				F05794B8B2D8205285B0F886 /* free_thread.c */,
-				F06FC0BC6AB8CA3A96EDCB5A /* utils.c */,
 			);
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -3843,6 +3832,17 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F068F831ED7CFF7C338364E3 /* JITTarget.swift in Sources */,
+				F0758A55DC1DE9B2EA241DD9 /* JITSupport.swift in Sources */,
+				F0AB2E1EF893A7B17D29E0F1 /* JITBranchA.swift in Sources */,
+				F090E6908F850CA6BE1D3F6E /* JITBranchB.swift in Sources */,
+				F092385A8042A5A61D272F95 /* JITPairing.swift in Sources */,
+				F0B84C1B612ADB19C71ED1BC /* DarkSwordController.swift in Sources */,
+				F0C382B996FC2B90C7D7D4C0 /* DarkSwordViewController.swift in Sources */,
+				F0F8B22D15560115834F27B9 /* ds_offsets.c in Sources */,
+				F0346A559509320E17356C1F /* ds_krw.c in Sources */,
+				F036C4130F2B0EC91B998C0C /* ds_physmap.c in Sources */,
+				F0B8DB1218ECA324BE9236FA /* ds_api.c in Sources */,
 				F0A4AA1293C43124D258339F /* KernelMacLabelSurvey.swift in Sources */,
 				F0C054BDCC08CE20BE7AD114 /* KernelPhysicalWritePath.swift in Sources */,
 				F0287B69BAD9676CB147DC90 /* KernelProcRoIdentity.swift in Sources */,
@@ -4944,15 +4944,9 @@
 				);
 				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = (
 					"$(inherited)",
-					"post_exploit.c",
-					"poc.c",
-					"krw.c",
-					"kmem.c",
-					"phys_oob.c",
-					"socket.c",
-					"surface.c",
-					"free_thread.c",
-					"utils.c",
+					"ds_race.c",
+					"ds_chain.c",
+					"ds_post.c",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -5008,15 +5002,9 @@
 				);
 				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = (
 					"$(inherited)",
-					"post_exploit.c",
-					"poc.c",
-					"krw.c",
-					"kmem.c",
-					"phys_oob.c",
-					"socket.c",
-					"surface.c",
-					"free_thread.c",
-					"utils.c",
+					"ds_race.c",
+					"ds_chain.c",
+					"ds_post.c",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.altstore.AltStore;
 				PRODUCT_NAME = "$(TARGET_NAME)";
