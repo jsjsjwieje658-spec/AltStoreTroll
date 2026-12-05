@@ -63,6 +63,11 @@
 void ds_log_emit(const char *level, const char *format, ...);
 void ds_log_set_callback(void (*callback)(const char *line));
 
+/// Non-variadic entry point for Swift: Swift cannot call imported C variadics
+/// ("Variadic function is unavailable" on iOS), so the Swift side formats first
+/// and calls this. Implemented in ds_api.c as ds_log_emit(level, "%s", message).
+void ds_log_swift(const char *level, const char *message);
+
 #define DS_LOG(fmt, ...)        ds_log_emit("i", fmt, ##__VA_ARGS__)
 #define DS_LOG_ERR(fmt, ...)    ds_log_emit("err", fmt, ##__VA_ARGS__)
 #define DS_LOG_DEBUG(fmt, ...)  ds_log_emit("debug", fmt, ##__VA_ARGS__)

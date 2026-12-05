@@ -32,6 +32,10 @@ void ds_log_set_callback(void (*callback)(const char *line)) {
     atomic_store(&g_log_callback, callback);
 }
 
+void ds_log_swift(const char *level, const char *message) {
+    ds_log_emit(level, "%s", message);
+}
+
 void ds_log_emit(const char *level, const char *format, ...) {
     char buffer[1024];
     va_list args;

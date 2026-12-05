@@ -95,8 +95,8 @@ final class JITViewController: UITableViewController, UIDocumentPickerDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         guard Section(rawValue: indexPath.section) == .actions, indexPath.row == 0 else { return }
 
-        let picker = UIDocumentPickerViewController(forContentTypes: [UTType(filenameExtension: "mobiledevicepairing") ?? UTType.plainText,
-                                                                     UTType.plainText, UTType.xml],
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType(filenameExtension: "mobiledevicepairing") ?? UTType.plainText,
+                                                                            UTType.plainText, UTType.xml],
                                                     asCopy: true)
         picker.delegate = self
         self.present(picker, animated: true)

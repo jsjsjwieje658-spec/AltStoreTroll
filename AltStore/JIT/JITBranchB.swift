@@ -68,7 +68,7 @@ enum JITBranchB {
         var pairingFile: OpaquePointer?
         let parseError = pairingData.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
             idevice_pairing_file_from_bytes(raw.baseAddress!.assumingMemoryBound(to: UInt8.self),
-                                            raw.count, &pairingFile)
+                                            UInt(raw.count), &pairingFile)
         }
         if let parseError {
             return .lockdown(JITFFI.message(parseError, fallback: "pairing parse"))

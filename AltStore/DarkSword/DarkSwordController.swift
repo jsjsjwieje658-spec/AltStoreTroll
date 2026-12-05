@@ -160,7 +160,7 @@ final class DarkSwordController {
         if breaker.lastAttemptAt > 0 {
             let elapsed = Date().timeIntervalSince1970 - breaker.lastAttemptAt
             if elapsed >= 0, elapsed < Self.cooldownSeconds {
-                ds_log_emit("i", "auto-run deferred: %.0f s of cooldown remain", Self.cooldownSeconds - elapsed)
+                ds_log_swift("i", String(format: "auto-run deferred: %.0f s of cooldown remain", Self.cooldownSeconds - elapsed))
                 return
             }
         }
@@ -218,7 +218,7 @@ final class DarkSwordController {
                     report.sandbox_slot, report.uid_after, report.csflags_before,
                     report.csflags_after, report.elapsed_ms,
                     Self.cString(from: report.chain_branch))
-                ds_log_emit("i", "escalated: %s", (self.lastReportSummary as NSString).utf8String!)
+                ds_log_swift("i", "escalated: \(self.lastReportSummary)")
                 self.stateLock.unlock()
             case DS_RC_SIMULATOR:
                 status = .unsupported(reason: "simulator")
@@ -267,7 +267,7 @@ final class DarkSwordController {
         breaker.probablePanic = false
         breaker.lastAttemptAt = 0
         self.saveBreaker(breaker)
-        ds_log_emit("i", "circuit breaker re-armed manually")
+        ds_log_swift("i", "circuit breaker re-armed manually")
     }
 
     func markProbablePanic() {

@@ -62,7 +62,7 @@ final class JITPairing {
         var handle: OpaquePointer?
         let err = data.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
             idevice_pairing_file_from_bytes(raw.baseAddress!.assumingMemoryBound(to: UInt8.self),
-                                            raw.count, &handle)
+                                            UInt(raw.count), &handle)
         }
         if let err {
             throw JITTargetError.lockdown(JITFFI.message(err, fallback: "pairing file invalid"))

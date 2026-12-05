@@ -88,11 +88,16 @@ enum JITSupport {
     }
 
     /// Raw SYS_csops — reads the true kernel flags even if libc csops is interposed.
+    /// Uses ALTCSOpsRaw (the C static inline in AltStore-Bridging-Header.h, which does
+    /// the raw syscall in C — the same helper the previous build verified on-device;
+    /// a Swift-side `syscall(...)` variadic import is refused by the compiler).
     static func csopsRaw(pid: pid_t) -> UInt32? {
         #if canImport(Darwin)
         var flags: UInt32 = 0
-        let rc = syscall(sysCsops, pid, csOpsStatus, &flags, MemoryLayout<UInt32>.size)
-        return rc == 0 ? flags : nil
+        let result = withUnsafeMutablePointer(to: &flags) { pointer in
+            ALTCSOpsRaw(pid, csOpsStatus, UnsafeMutableRawPointer(pointer), MemoryLayout<UInt32>.size)
+        }
+        return result == 0 ? flags : nil
         #else
         return nil   // Linux type-check build only; the engine is device-only anyway
         #endif

@@ -33,21 +33,24 @@ import Darwin
 import Glibc
 #endif
 
-// Private libc symbols absent from the public SDK (spawn_private.h) — resolved at
-// link time from libsystem_kernel, same approach the bridging header uses for csops.
+// Private libc symbol absent from the public SDK — resolved at link time from
+// libsystem_kernel, same approach the bridging header uses for csops.
 @_silgen_name("ptrace")
 func ds_ptrace(_ request: Int32, _ pid: pid_t, _ addr: UnsafeMutableRawPointer?, _ data: Int32) -> Int32
 
-@_silgen_name("posix_spawnattr_set_persona_np")
-func ds_spawnattr_set_persona_np(_ attributes: UnsafeMutablePointer<posix_spawnattr_t>?, _ personaID: uid_t, _ flags: UInt32) -> Int32
+// The persona SPIs take `posix_spawnattr_t *`, which Swift imports as
+// UnsafeMutablePointer<posix_spawnattr_t?> — they are resolved via dlsym and cast to
+// these conventions, the exact pattern the fork's previous persona helper validated
+// on-device (build 94 self-test).
+private typealias SetPersonaNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, uid_t, UInt32) -> Int32
+private typealias SetPersonaUIDNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, uid_t) -> Int32
+private typealias SetPersonaGIDNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, gid_t) -> Int32
 
-@_silgen_name("posix_spawnattr_set_persona_uid_np")
-func ds_spawnattr_set_persona_uid_np(_ attributes: UnsafeMutablePointer<posix_spawnattr_t>?, _ uid: uid_t) -> Int32
-
-@_silgen_name("posix_spawnattr_set_persona_gid_np")
-func ds_spawnattr_set_persona_gid_np(_ attributes: UnsafeMutablePointer<posix_spawnattr_t>?, _ gid: gid_t) -> Int32
-
-private let POSIX_SPAWN_PERSONA_FLAGS_VERIFY: UInt32 = 0x0001
+/// POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE (spawn_private.h). The fork's on-device
+/// self-test used OVERRIDE (1 << 0); VERIFY refuses persona ids outside the
+/// calling process's entitlement scope.
+private let personaOverrideFlag: UInt32 = 1 << 0
+private let personaSystemID: uid_t = 99
 
 enum JITBranchA {
 
@@ -110,20 +113,38 @@ enum JITBranchA {
         }
         let arguments = [executable, JITSupport.rootChildArgument, String(pid)]
 
-        var attributes = posix_spawnattr_t()
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawnattr_destroy(&attributes) }
+        // posix_spawnattr_t cannot be constructed directly in Swift (Apple imports the
+        // typedef as an opaque optional); the OPTIONAL-pointer form is what the overlay
+        // declares for posix_spawnattr_init — the pattern the previous build proved.
+        var attr: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attr) == 0 else {
+            return .attachRefused(errno: errno)
+        }
+        defer { posix_spawnattr_destroy(&attr) }
 
-        ds_spawnattr_set_persona_np(&attributes, 99, POSIX_SPAWN_PERSONA_FLAGS_VERIFY)
-        ds_spawnattr_set_persona_uid_np(&attributes, 0)
-        ds_spawnattr_set_persona_gid_np(&attributes, 0)
+        guard let personaHandle = dlsym(UnsafeMutableRawPointer(bitPattern: -2),
+                                        "posix_spawnattr_set_persona_np") else {
+            DS_LOG_SAFE("branchA: posix_spawnattr_set_persona_np unavailable via dlsym")
+            return .attachRefused(errno: ENOTSUP)
+        }
+        let setPersona = unsafeBitCast(personaHandle, to: SetPersonaNP.self)
+        guard setPersona(&attr, personaSystemID, personaOverrideFlag) == 0 else {
+            DS_LOG_SAFE("branchA: set_persona_np refused persona 99")
+            return .attachRefused(errno: errno)
+        }
+        if let uidHandle = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "posix_spawnattr_set_persona_uid_np") {
+            unsafeBitCast(uidHandle, to: SetPersonaUIDNP.self)(&attr, 0)
+        }
+        if let gidHandle = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "posix_spawnattr_set_persona_gid_np") {
+            unsafeBitCast(gidHandle, to: SetPersonaGIDNP.self)(&attr, 0)
+        }
 
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
         argv.append(nil)
         defer { for p in argv where p != nil { free(p) } }
 
         var childPID: pid_t = 0
-        let rc = posix_spawn(&childPID, executable, nil, &attributes, &argv, environ)
+        let rc = posix_spawn(&childPID, executable, nil, &attr, &argv, environ)
         guard rc == 0 else {
             DS_LOG_SAFE("branchA: posix_spawn persona child failed rc=\(rc)")
             return .attachRefused(errno: Int32(rc))
@@ -154,6 +175,8 @@ func JITRootChildMain(arguments: [String]) -> Int32 {
 }
 
 /// Swift-side log sink into the shared engine log so both modules appear in one export.
+/// (Swift cannot call imported C variadics on iOS — ds_log_swift is the non-variadic
+/// entry point ds_api.c exposes for exactly this.)
 func DS_LOG_SAFE(_ format: String) {
-    ds_log_emit("jit", "%s", (format as NSString).utf8String!)
+    ds_log_swift("jit", format)
 }

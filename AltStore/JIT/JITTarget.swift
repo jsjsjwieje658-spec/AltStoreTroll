@@ -44,18 +44,20 @@ struct JITTarget {
     let name: String
 
     /// FrontBoardServices (private, but the exact calls TrollStore's RootHelper uses).
+    /// AnyClass needs the NSObject.Type cast before `.perform(_:,with:)` resolves to
+    /// the Unmanaged-returning selector API.
     static func livePID(forBundleID bundleID: String) -> pid_t? {
-        guard let RBSProcessPredicateClass = NSClassFromString("RBSProcessPredicate"),
-              let RBSProcessHandleClass = NSClassFromString("RBSProcessHandle") else {
+        guard let predicateClass = NSClassFromString("RBSProcessPredicate") as? NSObject.Type,
+              let handleClass = NSClassFromString("RBSProcessHandle") as? NSObject.Type else {
             return nil
         }
 
-        let predicate = RBSProcessPredicateClass.perform(
+        let predicate = predicateClass.perform(
             NSSelectorFromString("predicateMatchingBundleIdentifier:"),
             with: bundleID)?.takeRetainedValue()
         guard let predicate else { return nil }
 
-        let handle = RBSProcessHandleClass.perform(
+        let handle = handleClass.perform(
             NSSelectorFromString("handleForPredicate:error:"),
             with: predicate)?.takeUnretainedValue()
         guard let handle else { return nil }

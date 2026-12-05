@@ -60,7 +60,7 @@ C_SURFACE = r"""
 // header drifts, this stub silently diverges — REQUIRED_REAL_APIS below also asserts
 // the header still declares them.
 func ds_log_set_callback(_ callback: (@convention(c) (UnsafePointer<CChar>?) -> Void)?) {}
-func ds_log_emit(_ level: UnsafePointer<CChar>!, _ format: UnsafePointer<CChar>!, _ args: CVarArg...) {}
+func ds_log_swift(_ level: UnsafePointer<CChar>!, _ message: UnsafePointer<CChar>!) {}
 let DS_RC_OK: Int32 = 0
 let DS_RC_SIMULATOR: Int32 = -100
 let DS_RC_BUSY: Int32 = -101
@@ -168,6 +168,8 @@ def main() -> int:
             "enum EntitlementReader { static var entitlements: [String: Any] { [:] } }\n"
             "final class OperationJournalRecorder { static let shared = OperationJournalRecorder(); "
             "func note(_ phase: String? = nil, _ detail: String) {} }\n"
+            "func ALTCSOpsRaw(_ pid: pid_t, _ ops: UInt32, _ useraddr: UnsafeMutableRawPointer?, "
+            "_ usersize: Int) -> Int32 { -1 }\n"
             "enum LocalAppInstaller { static let trollStoreEnvironment = "
             "TrollStoreEnvironment(isInstalledByTrollStore: true, trollStoreAppInstalled: true, "
             "fakesignToolAvailable: true, trollStoreHelperPath: nil) }\n"
