@@ -171,6 +171,10 @@ def main() -> int:
             "enum LocalAppInstaller { static let trollStoreEnvironment = "
             "TrollStoreEnvironment(isInstalledByTrollStore: true, trollStoreAppInstalled: true, "
             "fakesignToolAvailable: true, trollStoreHelperPath: nil) }\n"
+            # JITBranchB/JITPairing import the IDevice xcframework — absent on Linux.
+            # JITController references them, so the shim must provide their consumed surface.
+            "final class JITPairing { static let shared = JITPairing(); var hasPairing: Bool { false } }\n"
+            "enum JITBranchB { static func run(bundleID: String, name: String, pid: pid_t) -> JITTargetError? { return nil } }\n"
         )
         sources.insert(1, str(shim))
 

@@ -251,7 +251,10 @@ final class DarkSwordController {
             self.saveBreaker(breaker)
 
             self.stateLock.lock()
-            if !case .running = status { self._status = status }
+            switch status {
+            case .running: break   // keep the .running state; a busy call changes nothing
+            default: self._status = status
+            }
             self.stateLock.unlock()
             completion?(status)
         }
@@ -264,7 +267,7 @@ final class DarkSwordController {
         breaker.probablePanic = false
         breaker.lastAttemptAt = 0
         self.saveBreaker(breaker)
-        DS_LOG("circuit breaker re-armed manually")
+        ds_log_emit("i", "circuit breaker re-armed manually")
     }
 
     func markProbablePanic() {
