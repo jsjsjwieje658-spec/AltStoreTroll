@@ -604,6 +604,9 @@
 		F0B8DB1218ECA324BE9236FA /* ds_api.c in Sources */ = {isa = PBXBuildFile; fileRef = F08088C6717F7E679F309117 /* ds_api.c */; };
 		F0758A55DC1DE9B2EA241DD9 /* JITSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A6C642B949230014FCF28A /* JITSupport.swift */; };
 		F0346A559509320E17356C1F /* ds_krw.c in Sources */ = {isa = PBXBuildFile; fileRef = F0774A3FF81717408660A728 /* ds_krw.c */; };
+		F059DB0D31CA5D4E1C647FDD /* ds_race.c in Sources */ = {isa = PBXBuildFile; fileRef = F0DC1476AD6EC900FA06D0A8 /* ds_race.c */; };
+		F03220A61856981CB50199EB /* ds_chain.c in Sources */ = {isa = PBXBuildFile; fileRef = F038E5B637C804DBC124C820 /* ds_chain.c */; };
+		F052F8572F6291383ABBCFD2 /* ds_post.c in Sources */ = {isa = PBXBuildFile; fileRef = F01D92C95DD756B4AF3B9C46 /* ds_post.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1384,6 +1387,9 @@
 		F08088C6717F7E679F309117 /* ds_api.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_api.c; path = "AltStore/DarkSword/engine/ds_api.c"; sourceTree = SOURCE_ROOT; };
 		F0A6C642B949230014FCF28A /* JITSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITSupport.swift; path = "AltStore/JIT/JITSupport.swift"; sourceTree = SOURCE_ROOT; };
 		F0774A3FF81717408660A728 /* ds_krw.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_krw.c; path = "AltStore/DarkSword/engine/ds_krw.c"; sourceTree = SOURCE_ROOT; };
+		F0DC1476AD6EC900FA06D0A8 /* ds_race.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_race.c; path = "AltStore/DarkSword/engine/ds_race.c"; sourceTree = SOURCE_ROOT; };
+		F038E5B637C804DBC124C820 /* ds_chain.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_chain.c; path = "AltStore/DarkSword/engine/ds_chain.c"; sourceTree = SOURCE_ROOT; };
+		F01D92C95DD756B4AF3B9C46 /* ds_post.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_post.c; path = "AltStore/DarkSword/engine/ds_post.c"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1569,6 +1575,9 @@
 				F0774A3FF81717408660A728 /* ds_krw.c */,
 				F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */,
 				F08088C6717F7E679F309117 /* ds_api.c */,
+				F0DC1476AD6EC900FA06D0A8 /* ds_race.c */,
+				F038E5B637C804DBC124C820 /* ds_chain.c */,
+				F01D92C95DD756B4AF3B9C46 /* ds_post.c */,
 				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
 				F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */,
 				F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */,
@@ -1584,6 +1593,9 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
+
+
 
 
 
@@ -3725,6 +3737,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F059DB0D31CA5D4E1C647FDD /* ds_race.c in Sources */,
+				F03220A61856981CB50199EB /* ds_chain.c in Sources */,
+				F052F8572F6291383ABBCFD2 /* ds_post.c in Sources */,
 				F0758A55DC1DE9B2EA241DD9 /* JITSupport.swift in Sources */,
 				F0346A559509320E17356C1F /* ds_krw.c in Sources */,
 				F068F831ED7CFF7C338364E3 /* JITTarget.swift in Sources */,

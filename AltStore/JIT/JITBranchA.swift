@@ -39,9 +39,13 @@ import Glibc
 func ds_ptrace(_ request: Int32, _ pid: pid_t, _ addr: UnsafeMutableRawPointer?, _ data: Int32) -> Int32
 
 // The persona SPIs take `posix_spawnattr_t *`, which Swift imports as
-// UnsafeMutablePointer<posix_spawnattr_t?> — they are resolved via dlsym and cast to
-// these conventions, the exact pattern the fork's previous persona helper validated
-// on-device (build 94 self-test).
+// UnsafeMutablePointer<posix_spawnattr_t?> on Apple platforms — they are resolved
+// via dlsym and cast to these conventions, the exact pattern the fork's previous
+// persona helper validated on-device (build 94 self-test). Apple-only: on Linux the
+// spawnattr struct is a plain Glibc type and the optional-pointer convention is not
+// representable, so the whole persona path is compiled out (the child spawn is a
+// TrollStore-build mechanism; Linux never runs it).
+#if canImport(Darwin)
 private typealias SetPersonaNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, uid_t, UInt32) -> Int32
 private typealias SetPersonaUIDNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, uid_t) -> Int32
 private typealias SetPersonaGIDNP = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, gid_t) -> Int32
@@ -51,6 +55,7 @@ private typealias SetPersonaGIDNP = @convention(c) (UnsafeMutablePointer<posix_s
 /// calling process's entitlement scope.
 private let personaOverrideFlag: UInt32 = 1 << 0
 private let personaSystemID: uid_t = 99
+#endif
 
 enum JITBranchA {
 
@@ -106,8 +111,10 @@ enum JITBranchA {
     }
 
     /// posix_spawn self with persona 99 / uid 0 — TrollStore's Shared/TSUtil.m
-    /// spawnRoot(), applied to our own binary.
+    /// spawnRoot(), applied to our own binary. Apple-only mechanism (persona SPI +
+    /// the Apple posix_spawnattr_t import); Linux type-check builds refuse.
     private static func spawnRootChild(pid: pid_t) -> JITTargetError? {
+        #if canImport(Darwin)
         guard let executable = Bundle.main.executablePath else {
             return .attachRefused(errno: ENOENT)
         }
@@ -157,6 +164,9 @@ enum JITBranchA {
             return .attachRefused(errno: status)
         }
         return nil
+        #else
+        return .attachRefused(errno: ENOTSUP)   // persona spawn is Apple-only
+        #endif
     }
 }
 

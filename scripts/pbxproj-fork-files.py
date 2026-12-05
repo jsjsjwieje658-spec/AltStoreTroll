@@ -122,6 +122,14 @@ SOURCES = [
     "AltStore/DarkSword/engine/ds_krw.c",
     "AltStore/DarkSword/engine/ds_physmap.c",
     "AltStore/DarkSword/engine/ds_api.c",
+    # Device-only stages (see SIMULATOR_EXCLUDED_SOURCES): they MUST still be members
+    # of the Sources phase — the per-SDK EXCLUDED_SOURCE_FILE_NAMES build setting is
+    # what keeps them out of simulator builds. Omitting them here silently removes
+    # them from DEVICE builds too (the exact "written but never compiled" failure
+    # this script exists to prevent — caught by the arm64 linker in CI round 5).
+    "AltStore/DarkSword/engine/ds_race.c",
+    "AltStore/DarkSword/engine/ds_chain.c",
+    "AltStore/DarkSword/engine/ds_post.c",
     # Round 15: reads notBefore/notAfter out of a DER certificate (AltSign has no expiry, and
     # SecCertificateCopyValues is not visible to Swift on iOS).
     "AltStore/ForkKit/Support/X509Validity.swift",

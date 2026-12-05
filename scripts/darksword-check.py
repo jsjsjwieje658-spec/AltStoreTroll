@@ -180,10 +180,16 @@ if sources_match:
                                   if not l.strip().startswith("#")))
     missing = [p for p in listed if not (ROOT / p).exists()]
     check("wiring:all-listed-exist", not missing, ", ".join(missing[:5]))
-    # The new module must be compiled in.
+    # The new module must be compiled in — INCLUDING the device-only engine stages:
+    # they stay in the Sources phase and are excluded per-SDK by the build setting.
+    # Omitting them from SOURCES silently removes them from DEVICE builds too
+    # (CI round 5: undefined _ds_race_start/_ds_chain_resolve/_ds_post_apply on arm64).
     for required in [
         "AltStore/DarkSword/DarkSwordController.swift",
         "AltStore/DarkSword/engine/ds_api.c",
+        "AltStore/DarkSword/engine/ds_race.c",
+        "AltStore/DarkSword/engine/ds_chain.c",
+        "AltStore/DarkSword/engine/ds_post.c",
         "AltStore/JIT/JITBranchA.swift",
         "AltStore/JIT/JITBranchB.swift",
         "AltStore/JIT/JITController.swift",
