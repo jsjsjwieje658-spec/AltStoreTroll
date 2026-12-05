@@ -27,7 +27,11 @@
 //
 
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 // Private libc symbols absent from the public SDK (spawn_private.h) — resolved at
 // link time from libsystem_kernel, same approach the bridging header uses for csops.

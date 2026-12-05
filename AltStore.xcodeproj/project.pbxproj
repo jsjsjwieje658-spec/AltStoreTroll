@@ -104,14 +104,10 @@
 		BF4588252298D3AB00BD7491 /* property_list_service.h in Headers */ = {isa = PBXBuildFile; fileRef = BF4587F52298D3AA00BD7491 /* property_list_service.h */; };
 		BF4588262298D3AB00BD7491 /* lockdown.c in Sources */ = {isa = PBXBuildFile; fileRef = BF4587F62298D3AB00BD7491 /* lockdown.c */; };
 		BF4588272298D3AB00BD7491 /* service.c in Sources */ = {isa = PBXBuildFile; fileRef = BF4587F72298D3AB00BD7491 /* service.c */; };
-		BF4588332298D3C100BD7491 /* socket.h in Headers */ = {isa = PBXBuildFile; fileRef = BF4588292298D3C000BD7491 /* socket.h */; };
 		BF4588342298D3C100BD7491 /* userpref.h in Headers */ = {isa = PBXBuildFile; fileRef = BF45882A2298D3C000BD7491 /* userpref.h */; };
 		BF4588352298D3C100BD7491 /* userpref.c in Sources */ = {isa = PBXBuildFile; fileRef = BF45882B2298D3C000BD7491 /* userpref.c */; };
 		BF4588362298D3C100BD7491 /* debug.h in Headers */ = {isa = PBXBuildFile; fileRef = BF45882C2298D3C000BD7491 /* debug.h */; };
-		BF4588372298D3C100BD7491 /* utils.c in Sources */ = {isa = PBXBuildFile; fileRef = BF45882D2298D3C000BD7491 /* utils.c */; };
-		BF4588392298D3C100BD7491 /* socket.c in Sources */ = {isa = PBXBuildFile; fileRef = BF45882F2298D3C000BD7491 /* socket.c */; };
 		BF45883A2298D3C100BD7491 /* debug.c in Sources */ = {isa = PBXBuildFile; fileRef = BF4588302298D3C000BD7491 /* debug.c */; };
-		BF45883C2298D3C100BD7491 /* utils.h in Headers */ = {isa = PBXBuildFile; fileRef = BF4588322298D3C100BD7491 /* utils.h */; };
 		BF4588402298D3F800BD7491 /* collection.h in Headers */ = {isa = PBXBuildFile; fileRef = BF45883E2298D3F800BD7491 /* collection.h */; };
 		BF4588412298D3F800BD7491 /* collection.c in Sources */ = {isa = PBXBuildFile; fileRef = BF45883F2298D3F800BD7491 /* collection.c */; };
 		BF4588432298D40000BD7491 /* libusbmuxd.c in Sources */ = {isa = PBXBuildFile; fileRef = BF4588422298D40000BD7491 /* libusbmuxd.c */; };
@@ -436,7 +432,6 @@
 		D57968CB29CB99EF00539069 /* VibrantButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57968CA29CB99EF00539069 /* VibrantButton.swift */; };
 		D57DF638271E32F000677701 /* PatchApp.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = D57DF637271E32F000677701 /* PatchApp.storyboard */; };
 		D57DF63F271E51E400677701 /* ALTAppPatcher.m in Sources */ = {isa = PBXBuildFile; fileRef = D57DF63E271E51E400677701 /* ALTAppPatcher.m */; };
-		D57F2C9126E0070200B9FA39 /* EnableJITOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57F2C9026E0070200B9FA39 /* EnableJITOperation.swift */; };
 		D57F2C9426E01BC700B9FA39 /* UIDevice+Vibration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57F2C9326E01BC700B9FA39 /* UIDevice+Vibration.swift */; };
 		D58032EE2AB241D100878F5E /* AnisetteError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D58032ED2AB241D100878F5E /* AnisetteError.swift */; };
 		D58032F02AB2429D00878F5E /* ProcessInfo+Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = D58032EF2AB2429D00878F5E /* ProcessInfo+Device.swift */; };
@@ -584,7 +579,6 @@
 		F005ACE201005EF566723D3D /* SigningAccountSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F0E92B55732DCF76FB4C2E /* SigningAccountSnapshot.swift */; };
 		F03AA7A583AB61C9B64ACDDE /* SigningAccountViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */; };
 		F0DC2099817F166B0F4D7D55 /* SigningCertificateExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */; };
-		F02FD9E7D565EE83EA4BF6F1 /* JITSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */; };
 		F02726A39A5FBC6F3E7ABB72 /* JITController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */; };
 		F0B8E6697CF09EE3531687AF /* JITViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */; };
 		F02F876A88AC833E81DD385A /* DeviceApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02807C2D1E30A83136D5638 /* DeviceApps.swift */; };
@@ -592,66 +586,20 @@
 		F05D15E7BB323F055D820D9D /* DeviceAwareViewAppIntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */; };
 		F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F062676836EDD4BD454EAF1C /* X509Validity.swift */; };
 		F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */; };
-		F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */; };
-		F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */; };
 		F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */; };
 		F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */; };
-		F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */; };
 		F0D666F0FA2FCF99D97EB657 /* ForkDiagnosticsExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */; };
-		F042D56FF4A8D36E4B1C6F0E /* JITProtocolSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */; };
-		F0022AE67AC5B7959EB67537 /* JITPairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */; };
-		F01581EB9D0924C43AD0DB97 /* JITEndpointDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */; };
-		F03D90160646E99AE023E178 /* DeveloperDiskImageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */; };
 		F085D290924FA257D0BA8F3C /* IDevice in Frameworks */ = {isa = PBXBuildFile; productRef = F0D39A8957BDF7E6D4AF8FC7 /* IDevice */; };
-		F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */; };
 		F0B45E4ED5D8833C633368E3 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A80C530733E284BB06ECFD /* main.swift */; };
-		F053D7EF47CE71CBC9DCC9BC /* JITVerification.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0228492457CC3408E0801FC /* JITVerification.swift */; };
-		F02AB70DE190CF0F9FE5C44A /* JITRuntimeProbe.c in Sources */ = {isa = PBXBuildFile; fileRef = F05137D04503516EBC3758F7 /* JITRuntimeProbe.c */; };
-		F003C0BEE5C6B64E850EE9D0 /* JITLiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0112E9233E828B9C08759C2 /* JITLiveSession.swift */; };
-		F02344A57001540C106F3EAE /* ClearSwordVersionOffsets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08CC8B5401A14C5CAB3559E /* ClearSwordVersionOffsets.swift */; };
-		F0775A78F55633E9D9A2E861 /* KernelPostExploitLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0EFC6F33899776293268193 /* KernelPostExploitLogic.swift */; };
-		F07402AE8A5EA4A83B253D74 /* KernelExploitTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = F052035FA66974977A3FFFE7 /* KernelExploitTelemetry.swift */; };
-		F002843A87F556A2CF2C12AD /* ExploitFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02062C42EBFE689754C37C2 /* ExploitFailure.swift */; };
-		F05F5122C859D05AE053741B /* ExploitRaceAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E66361DC7CE927C54FFF17 /* ExploitRaceAnalyzer.swift */; };
-		F07EB9E44A6C5D32F20AB804 /* ExploitCrashForensics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F061B153A2D0225A91D65355 /* ExploitCrashForensics.swift */; };
-		F0B6285C3825EE742CC6B50F /* ExploitPreflight.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D20C4382995BDA5C77DAA /* ExploitPreflight.swift */; };
-		F001EBC448FFD15627AE7D5A /* KernelExploitDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */; };
 		F0B1ACACDA7EF3AD8B1E34BA /* CloudKitAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */; };
 		F055390D7CD6644561210894 /* ALTObjCExceptionGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */; };
-		F0F1EC1E0BCB3355921B8C7D /* ESignEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07CD90F0EA8573D45E23D3B /* ESignEnvironment.swift */; };
-		F0B81564725723AB1F1CCE98 /* ESignLaunchEscalator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */; };
-		F072A2675755DB47B5B26C56 /* KernelOffsetProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */; };
-		F0659EC6B9DF23590DC48A6E /* KernelOffsetDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */; };
-		F0BD41DAEC46CC0B8F7A6A22 /* KernelExploitController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0472575A1872D596B704917 /* KernelExploitController.swift */; };
-		F0228F231EBCDE24469D745D /* KernelExploitViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */; };
-		F096A4A67E99DC8EA535E06F /* ke_glue.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D82FB014E6158752210835 /* ke_glue.c */; };
-		F09C3E6A3781F05F39FA2912 /* post_exploit.c in Sources */ = {isa = PBXBuildFile; fileRef = F05119AED854D42229B2C54A /* post_exploit.c */; };
-		F048AAED68AA5FC9BA5D5778 /* poc.c in Sources */ = {isa = PBXBuildFile; fileRef = F0DE76867C7C87AF0A670631 /* poc.c */; };
-		F0D1269F25739531D115A1BD /* krw.c in Sources */ = {isa = PBXBuildFile; fileRef = F0EB4083F8C968A5A1A16AD4 /* krw.c */; };
-		F0657A3C6E88C3F55D7FE32C /* kmem.c in Sources */ = {isa = PBXBuildFile; fileRef = F04357EEC63DBCEF15A2EB4D /* kmem.c */; };
-		F086C2178D567CAD30CD2A55 /* phys_oob.c in Sources */ = {isa = PBXBuildFile; fileRef = F0A73FA25A0669E3A25C13A9 /* phys_oob.c */; };
-		F08ED17A23EEE24555C59E36 /* socket.c in Sources */ = {isa = PBXBuildFile; fileRef = F0B6E019C36702C1DC6D3914 /* socket.c */; };
-		F0E0A3DEE5454D28AF8A625B /* surface.c in Sources */ = {isa = PBXBuildFile; fileRef = F0DB90D8C0DFAF0B1958B27C /* surface.c */; };
-		F036CA03258F2133745B69D5 /* free_thread.c in Sources */ = {isa = PBXBuildFile; fileRef = F05794B8B2D8205285B0F886 /* free_thread.c */; };
-		F08C8ADCA423F2F584D0D801 /* utils.c in Sources */ = {isa = PBXBuildFile; fileRef = F06FC0BC6AB8CA3A96EDCB5A /* utils.c */; };
-		F02B010DF5EA2D8DF0115937 /* KernelCredentialLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */; };
-		F05C4310A12FAFD26FBECAE6 /* KernelExploitAutoRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */; };
-		F059C90CA20DD99968A98283 /* KernelOffsetPriors.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04BD2F48BDE6C43983C6B97 /* KernelOffsetPriors.swift */; };
-		F0EB576E7CD8EF2BD83C4AF8 /* KernelChainResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = F086268F5B7640F3F0667F64 /* KernelChainResolver.swift */; };
-		F08BDBB5D6015F48897E7248 /* KernelOffsetProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C4664E4D64B1D81DAA2B5A /* KernelOffsetProfileStore.swift */; };
-		F069B40F3C3DF027C8F79D4E /* KernelApertureProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F9594D4E50B91013336ACD /* KernelApertureProbe.swift */; };
-		F0287B69BAD9676CB147DC90 /* KernelProcRoIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */; };
-		F0C054BDCC08CE20BE7AD114 /* KernelPhysicalWritePath.swift in Sources */ = {isa = PBXBuildFile; fileRef = F097C0A78F559A60786C85E6 /* KernelPhysicalWritePath.swift */; };
-		F0A4AA1293C43124D258339F /* KernelMacLabelSurvey.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00C84356315C04BC869C7CF /* KernelMacLabelSurvey.swift */; };
 		F068F831ED7CFF7C338364E3 /* JITTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08B80F0EBA693861B9BFA42 /* JITTarget.swift */; };
-		F0758A55DC1DE9B2EA241DD9 /* JITSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A6C642B949230014FCF28A /* JITSupport.swift */; };
 		F0AB2E1EF893A7B17D29E0F1 /* JITBranchA.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A28FC60387A817550D4AA1 /* JITBranchA.swift */; };
 		F090E6908F850CA6BE1D3F6E /* JITBranchB.swift in Sources */ = {isa = PBXBuildFile; fileRef = F06724ACBCE2DD68C16EE5D0 /* JITBranchB.swift */; };
 		F092385A8042A5A61D272F95 /* JITPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E7DBB6AE139128C0011D20 /* JITPairing.swift */; };
 		F0B84C1B612ADB19C71ED1BC /* DarkSwordController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07C5C8BF48B57AA8FA2071C /* DarkSwordController.swift */; };
 		F0C382B996FC2B90C7D7D4C0 /* DarkSwordViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02C9102BAFB6E3FF702DBC8 /* DarkSwordViewController.swift */; };
 		F0F8B22D15560115834F27B9 /* ds_offsets.c in Sources */ = {isa = PBXBuildFile; fileRef = F03494A73257C4AF4AC4BAAA /* ds_offsets.c */; };
-		F0346A559509320E17356C1F /* ds_krw.c in Sources */ = {isa = PBXBuildFile; fileRef = F0774A3FF81717408660A728 /* ds_krw.c */; };
 		F036C4130F2B0EC91B998C0C /* ds_physmap.c in Sources */ = {isa = PBXBuildFile; fileRef = F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */; };
 		F0B8DB1218ECA324BE9236FA /* ds_api.c in Sources */ = {isa = PBXBuildFile; fileRef = F08088C6717F7E679F309117 /* ds_api.c */; };
 /* End PBXBuildFile section */
@@ -936,14 +884,10 @@
 		BF4587F52298D3AA00BD7491 /* property_list_service.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = property_list_service.h; path = Dependencies/libimobiledevice/src/property_list_service.h; sourceTree = SOURCE_ROOT; };
 		BF4587F62298D3AB00BD7491 /* lockdown.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = lockdown.c; path = Dependencies/libimobiledevice/src/lockdown.c; sourceTree = SOURCE_ROOT; };
 		BF4587F72298D3AB00BD7491 /* service.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = service.c; path = Dependencies/libimobiledevice/src/service.c; sourceTree = SOURCE_ROOT; };
-		BF4588292298D3C000BD7491 /* socket.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = socket.h; path = Dependencies/libimobiledevice/common/socket.h; sourceTree = SOURCE_ROOT; };
 		BF45882A2298D3C000BD7491 /* userpref.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = userpref.h; path = Dependencies/libimobiledevice/common/userpref.h; sourceTree = SOURCE_ROOT; };
 		BF45882B2298D3C000BD7491 /* userpref.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = userpref.c; path = Dependencies/libimobiledevice/common/userpref.c; sourceTree = SOURCE_ROOT; };
 		BF45882C2298D3C000BD7491 /* debug.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = debug.h; path = Dependencies/libimobiledevice/common/debug.h; sourceTree = SOURCE_ROOT; };
-		BF45882D2298D3C000BD7491 /* utils.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = utils.c; path = Dependencies/libimobiledevice/common/utils.c; sourceTree = SOURCE_ROOT; };
-		BF45882F2298D3C000BD7491 /* socket.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = socket.c; path = Dependencies/libimobiledevice/common/socket.c; sourceTree = SOURCE_ROOT; };
 		BF4588302298D3C000BD7491 /* debug.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = debug.c; path = Dependencies/libimobiledevice/common/debug.c; sourceTree = SOURCE_ROOT; };
-		BF4588322298D3C100BD7491 /* utils.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = utils.h; path = Dependencies/libimobiledevice/common/utils.h; sourceTree = SOURCE_ROOT; };
 		BF45883E2298D3F800BD7491 /* collection.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = collection.h; path = Dependencies/libusbmuxd/common/collection.h; sourceTree = SOURCE_ROOT; };
 		BF45883F2298D3F800BD7491 /* collection.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = collection.c; path = Dependencies/libusbmuxd/common/collection.c; sourceTree = SOURCE_ROOT; };
 		BF4588422298D40000BD7491 /* libusbmuxd.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = libusbmuxd.c; path = Dependencies/libusbmuxd/src/libusbmuxd.c; sourceTree = SOURCE_ROOT; };
@@ -1272,7 +1216,6 @@
 		D57DF637271E32F000677701 /* PatchApp.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = PatchApp.storyboard; sourceTree = "<group>"; };
 		D57DF63D271E51E400677701 /* ALTAppPatcher.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ALTAppPatcher.h; sourceTree = "<group>"; };
 		D57DF63E271E51E400677701 /* ALTAppPatcher.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ALTAppPatcher.m; sourceTree = "<group>"; };
-		D57F2C9026E0070200B9FA39 /* EnableJITOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnableJITOperation.swift; sourceTree = "<group>"; };
 		D57F2C9326E01BC700B9FA39 /* UIDevice+Vibration.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "UIDevice+Vibration.swift"; sourceTree = "<group>"; };
 		D58032ED2AB241D100878F5E /* AnisetteError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnisetteError.swift; sourceTree = "<group>"; };
 		D58032EF2AB2429D00878F5E /* ProcessInfo+Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProcessInfo+Device.swift"; sourceTree = "<group>"; };
@@ -1415,7 +1358,6 @@
 		F0F0E92B55732DCF76FB4C2E /* SigningAccountSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningAccountSnapshot.swift; path = AltStore/ForkKit/Support/SigningAccountSnapshot.swift; sourceTree = SOURCE_ROOT; };
 		F0DD7A7F2940615AAB355AB5 /* SigningAccountViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningAccountViewController.swift; path = AltStore/Settings/SigningAccountViewController.swift; sourceTree = SOURCE_ROOT; };
 		F0DA896D60ACD13524AA2602 /* SigningCertificateExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningCertificateExporter.swift; path = AltStore/Settings/SigningCertificateExporter.swift; sourceTree = SOURCE_ROOT; };
-		F0705F9E0BC3C79A94138DC2 /* JITSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITSupport.swift; path = AltStore/ForkKit/JIT/JITSupport.swift; sourceTree = SOURCE_ROOT; };
 		F05DFD47B1CE79FBE7DBC4FC /* JITController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITController.swift; path = AltStore/JIT/JITController.swift; sourceTree = SOURCE_ROOT; };
 		F07F7BC11DC6A5EE867D93B0 /* JITViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITViewController.swift; path = AltStore/JIT/JITViewController.swift; sourceTree = SOURCE_ROOT; };
 		F02807C2D1E30A83136D5638 /* DeviceApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceApps.swift; path = AltStore/Intents/DeviceApps.swift; sourceTree = SOURCE_ROOT; };
@@ -1423,65 +1365,19 @@
 		F0F00ECCFB403815DDF93D6D /* DeviceAwareViewAppIntentHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeviceAwareViewAppIntentHandler.swift; path = "AltStore/Intents/DeviceAwareViewAppIntentHandler.swift"; sourceTree = SOURCE_ROOT; };
 		F062676836EDD4BD454EAF1C /* X509Validity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = X509Validity.swift; path = "AltStore/ForkKit/Support/X509Validity.swift"; sourceTree = SOURCE_ROOT; };
 		F0C055B90E8067806B193E82 /* EmbeddedServerCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EmbeddedServerCoordinator.swift; path = "AltStore/EmbeddedServer/EmbeddedServerCoordinator.swift"; sourceTree = SOURCE_ROOT; };
-		F077D31B2977DC3C78E10F54 /* OnDeviceJITAttacher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OnDeviceJITAttacher.swift; path = "AltStore/EmbeddedServer/OnDeviceJITAttacher.swift"; sourceTree = SOURCE_ROOT; };
-		F0F74D3FD95B6E6AEB0E51BE /* JITAppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITAppLauncher.swift; path = "AltStore/JIT/JITAppLauncher.swift"; sourceTree = SOURCE_ROOT; };
 		F0CF7376A1DF5CB595D68164 /* ServerActivityLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerActivityLog.swift; path = "AltStore/ForkKit/Diagnostics/ServerActivityLog.swift"; sourceTree = SOURCE_ROOT; };
 		F096774E500A4D8EA5B13803 /* AltServerConsoleViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AltServerConsoleViewController.swift; path = "AltStore/Diagnostics/AltServerConsoleViewController.swift"; sourceTree = SOURCE_ROOT; };
-		F05D5EA8D00F99232B6A6F50 /* JITTargetAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITTargetAudit.swift; path = "AltStore/JIT/JITTargetAudit.swift"; sourceTree = SOURCE_ROOT; };
 		F074848BAF88143E087204AF /* ForkDiagnosticsExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ForkDiagnosticsExport.swift; path = "AltStore/Diagnostics/ForkDiagnosticsExport.swift"; sourceTree = SOURCE_ROOT; };
-		F05E8A418592770C04D0A883 /* JITProtocolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITProtocolSupport.swift; path = "AltStore/ForkKit/JIT/JITProtocolSupport.swift"; sourceTree = SOURCE_ROOT; };
-		F0A2F25154ED30194578B9A8 /* JITPairingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITPairingStore.swift; path = "AltStore/JIT/JITPairingStore.swift"; sourceTree = SOURCE_ROOT; };
-		F0BB66DEC287262765D81F0C /* JITEndpointDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITEndpointDiscovery.swift; path = "AltStore/JIT/JITEndpointDiscovery.swift"; sourceTree = SOURCE_ROOT; };
-		F0241D689A9947CEF22AC4AD /* DeveloperDiskImageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeveloperDiskImageService.swift; path = "AltStore/JIT/DeveloperDiskImageService.swift"; sourceTree = SOURCE_ROOT; };
-		F08ABFBFE2EB29810577003E /* TrollStoreJIT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrollStoreJIT.swift; path = "AltStore/JIT/TrollStoreJIT.swift"; sourceTree = SOURCE_ROOT; };
 		F0A80C530733E284BB06ECFD /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = main.swift; path = "AltStore/main.swift"; sourceTree = SOURCE_ROOT; };
-		F0228492457CC3408E0801FC /* JITVerification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITVerification.swift; path = "AltStore/ForkKit/JIT/JITVerification.swift"; sourceTree = SOURCE_ROOT; };
-		F05137D04503516EBC3758F7 /* JITRuntimeProbe.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = JITRuntimeProbe.c; path = "AltStore/JIT/JITRuntimeProbe.c"; sourceTree = SOURCE_ROOT; };
-		F0112E9233E828B9C08759C2 /* JITLiveSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITLiveSession.swift; path = "AltStore/JIT/JITLiveSession.swift"; sourceTree = SOURCE_ROOT; };
-		F08CC8B5401A14C5CAB3559E /* ClearSwordVersionOffsets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ClearSwordVersionOffsets.swift; path = "AltStore/ForkKit/KernelExploit/ClearSwordVersionOffsets.swift"; sourceTree = SOURCE_ROOT; };
-		F0EFC6F33899776293268193 /* KernelPostExploitLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelPostExploitLogic.swift; path = "AltStore/ForkKit/KernelExploit/KernelPostExploitLogic.swift"; sourceTree = SOURCE_ROOT; };
-		F052035FA66974977A3FFFE7 /* KernelExploitTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitTelemetry.swift; path = "AltStore/ForkKit/KernelExploit/KernelExploitTelemetry.swift"; sourceTree = SOURCE_ROOT; };
-		F02062C42EBFE689754C37C2 /* ExploitFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExploitFailure.swift; path = "AltStore/ForkKit/KernelExploit/ExploitFailure.swift"; sourceTree = SOURCE_ROOT; };
-		F0E66361DC7CE927C54FFF17 /* ExploitRaceAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExploitRaceAnalyzer.swift; path = "AltStore/ForkKit/KernelExploit/ExploitRaceAnalyzer.swift"; sourceTree = SOURCE_ROOT; };
-		F061B153A2D0225A91D65355 /* ExploitCrashForensics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExploitCrashForensics.swift; path = "AltStore/ForkKit/KernelExploit/ExploitCrashForensics.swift"; sourceTree = SOURCE_ROOT; };
-		F05D20C4382995BDA5C77DAA /* ExploitPreflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExploitPreflight.swift; path = "AltStore/ForkKit/KernelExploit/ExploitPreflight.swift"; sourceTree = SOURCE_ROOT; };
-		F0742B638A1A8EA6A7F8702C /* KernelExploitDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitDiagnostics.swift; path = "AltStore/Diagnostics/KernelExploitDiagnostics.swift"; sourceTree = SOURCE_ROOT; };
 		F0D01688126A9F314277D4BA /* CloudKitAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CloudKitAvailability.swift; path = "AltStore/ForkKit/Support/CloudKitAvailability.swift"; sourceTree = SOURCE_ROOT; };
 		F0654E39E60DF71DB4E80321 /* ALTObjCExceptionGuard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ALTObjCExceptionGuard.m; path = "AltStore/Fediverse/ALTObjCExceptionGuard.m"; sourceTree = SOURCE_ROOT; };
-		F07CD90F0EA8573D45E23D3B /* ESignEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ESignEnvironment.swift; path = "AltStore/KernelExploit/ESignEnvironment.swift"; sourceTree = SOURCE_ROOT; };
-		F0E2C30D5DD90D8F87EB3F14 /* ESignLaunchEscalator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ESignLaunchEscalator.swift; path = "AltStore/KernelExploit/ESignLaunchEscalator.swift"; sourceTree = SOURCE_ROOT; };
-		F0ED9D5643F19EF48243D656 /* KernelOffsetProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetProfile.swift; path = "AltStore/KernelExploit/KernelOffsetProfile.swift"; sourceTree = SOURCE_ROOT; };
-		F00D6ED2AED617B5AE18156F /* KernelOffsetDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetDiscovery.swift; path = "AltStore/ForkKit/KernelExploit/KernelOffsetDiscovery.swift"; sourceTree = SOURCE_ROOT; };
-		F0472575A1872D596B704917 /* KernelExploitController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitController.swift; path = "AltStore/Diagnostics/KernelExploitController.swift"; sourceTree = SOURCE_ROOT; };
-		F0A981687B68AF21F1AD45CD /* KernelExploitViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitViewController.swift; path = "AltStore/Diagnostics/KernelExploitViewController.swift"; sourceTree = SOURCE_ROOT; };
-		F0D82FB014E6158752210835 /* ke_glue.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ke_glue.c; path = "AltStore/KernelExploit/ke_glue.c"; sourceTree = SOURCE_ROOT; };
-		F05119AED854D42229B2C54A /* post_exploit.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = post_exploit.c; path = "AltStore/KernelExploit/post_exploit.c"; sourceTree = SOURCE_ROOT; };
-		F0DE76867C7C87AF0A670631 /* poc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = poc.c; path = "AltStore/KernelExploit/ClearSword/poc.c"; sourceTree = SOURCE_ROOT; };
-		F0EB4083F8C968A5A1A16AD4 /* krw.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = krw.c; path = "AltStore/KernelExploit/ClearSword/krw.c"; sourceTree = SOURCE_ROOT; };
-		F04357EEC63DBCEF15A2EB4D /* kmem.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = kmem.c; path = "AltStore/KernelExploit/ClearSword/kmem.c"; sourceTree = SOURCE_ROOT; };
-		F0A73FA25A0669E3A25C13A9 /* phys_oob.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = phys_oob.c; path = "AltStore/KernelExploit/ClearSword/phys_oob.c"; sourceTree = SOURCE_ROOT; };
-		F0B6E019C36702C1DC6D3914 /* socket.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = socket.c; path = "AltStore/KernelExploit/ClearSword/socket.c"; sourceTree = SOURCE_ROOT; };
-		F0DB90D8C0DFAF0B1958B27C /* surface.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = surface.c; path = "AltStore/KernelExploit/ClearSword/surface.c"; sourceTree = SOURCE_ROOT; };
-		F05794B8B2D8205285B0F886 /* free_thread.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = free_thread.c; path = "AltStore/KernelExploit/ClearSword/free_thread.c"; sourceTree = SOURCE_ROOT; };
-		F06FC0BC6AB8CA3A96EDCB5A /* utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = utils.c; path = "AltStore/KernelExploit/ClearSword/utils.c"; sourceTree = SOURCE_ROOT; };
-		F04524689D9F2DB0E6FEF728 /* KernelCredentialLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelCredentialLayout.swift; path = "AltStore/ForkKit/KernelExploit/KernelCredentialLayout.swift"; sourceTree = SOURCE_ROOT; };
-		F0A5C1028EDFE03C7E241748 /* KernelExploitAutoRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelExploitAutoRun.swift; path = "AltStore/ForkKit/KernelExploit/KernelExploitAutoRun.swift"; sourceTree = SOURCE_ROOT; };
-		F04BD2F48BDE6C43983C6B97 /* KernelOffsetPriors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetPriors.swift; path = "AltStore/ForkKit/KernelExploit/KernelOffsetPriors.swift"; sourceTree = SOURCE_ROOT; };
-		F086268F5B7640F3F0667F64 /* KernelChainResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelChainResolver.swift; path = "AltStore/ForkKit/KernelExploit/KernelChainResolver.swift"; sourceTree = SOURCE_ROOT; };
-		F0C4664E4D64B1D81DAA2B5A /* KernelOffsetProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelOffsetProfileStore.swift; path = "AltStore/ForkKit/KernelExploit/KernelOffsetProfileStore.swift"; sourceTree = SOURCE_ROOT; };
-		F0F9594D4E50B91013336ACD /* KernelApertureProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelApertureProbe.swift; path = "AltStore/ForkKit/KernelExploit/KernelApertureProbe.swift"; sourceTree = SOURCE_ROOT; };
-		F0DA7D162A00C67521D3868F /* KernelProcRoIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelProcRoIdentity.swift; path = "AltStore/ForkKit/KernelExploit/KernelProcRoIdentity.swift"; sourceTree = SOURCE_ROOT; };
-		F097C0A78F559A60786C85E6 /* KernelPhysicalWritePath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelPhysicalWritePath.swift; path = "AltStore/ForkKit/KernelExploit/KernelPhysicalWritePath.swift"; sourceTree = SOURCE_ROOT; };
-		F00C84356315C04BC869C7CF /* KernelMacLabelSurvey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KernelMacLabelSurvey.swift; path = "AltStore/ForkKit/KernelExploit/KernelMacLabelSurvey.swift"; sourceTree = SOURCE_ROOT; };
 		F08B80F0EBA693861B9BFA42 /* JITTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITTarget.swift; path = "AltStore/JIT/JITTarget.swift"; sourceTree = SOURCE_ROOT; };
-		F0A6C642B949230014FCF28A /* JITSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITSupport.swift; path = "AltStore/JIT/JITSupport.swift"; sourceTree = SOURCE_ROOT; };
 		F0A28FC60387A817550D4AA1 /* JITBranchA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITBranchA.swift; path = "AltStore/JIT/JITBranchA.swift"; sourceTree = SOURCE_ROOT; };
 		F06724ACBCE2DD68C16EE5D0 /* JITBranchB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITBranchB.swift; path = "AltStore/JIT/JITBranchB.swift"; sourceTree = SOURCE_ROOT; };
 		F0E7DBB6AE139128C0011D20 /* JITPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = JITPairing.swift; path = "AltStore/JIT/JITPairing.swift"; sourceTree = SOURCE_ROOT; };
 		F07C5C8BF48B57AA8FA2071C /* DarkSwordController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DarkSwordController.swift; path = "AltStore/DarkSword/DarkSwordController.swift"; sourceTree = SOURCE_ROOT; };
 		F02C9102BAFB6E3FF702DBC8 /* DarkSwordViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DarkSwordViewController.swift; path = "AltStore/DarkSword/DarkSwordViewController.swift"; sourceTree = SOURCE_ROOT; };
 		F03494A73257C4AF4AC4BAAA /* ds_offsets.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_offsets.c; path = "AltStore/DarkSword/engine/ds_offsets.c"; sourceTree = SOURCE_ROOT; };
-		F0774A3FF81717408660A728 /* ds_krw.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_krw.c; path = "AltStore/DarkSword/engine/ds_krw.c"; sourceTree = SOURCE_ROOT; };
 		F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_physmap.c; path = "AltStore/DarkSword/engine/ds_physmap.c"; sourceTree = SOURCE_ROOT; };
 		F08088C6717F7E679F309117 /* ds_api.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = ds_api.c; path = "AltStore/DarkSword/engine/ds_api.c"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
@@ -1657,7 +1553,6 @@
 				F038B99CC815209E15D8E40B /* MainThread.swift */,
 				F003AF9AFAEE44577C588E77 /* TrollStoreEnvironment.swift */,
 				F0DD783D8C083185A6F2A08C /* TrollStoreHelperPlan.swift */,
-				F0A6C642B949230014FCF28A /* JITSupport.swift */,
 				F0A28FC60387A817550D4AA1 /* JITBranchA.swift */,
 				F06724ACBCE2DD68C16EE5D0 /* JITBranchB.swift */,
 				F0E7DBB6AE139128C0011D20 /* JITPairing.swift */,
@@ -1666,7 +1561,6 @@
 				F07C5C8BF48B57AA8FA2071C /* DarkSwordController.swift */,
 				F02C9102BAFB6E3FF702DBC8 /* DarkSwordViewController.swift */,
 				F03494A73257C4AF4AC4BAAA /* ds_offsets.c */,
-				F0774A3FF81717408660A728 /* ds_krw.c */,
 				F0BFAD132EB1EF2E2B904712 /* ds_physmap.c */,
 				F08088C6717F7E679F309117 /* ds_api.c */,
 				F062676836EDD4BD454EAF1C /* X509Validity.swift */,
@@ -1684,6 +1578,7 @@
 			name = "Fork Additions";
 			sourceTree = "<group>";
 		};
+
 
 
 
@@ -1924,12 +1819,8 @@
 			children = (
 				BF4588302298D3C000BD7491 /* debug.c */,
 				BF45882C2298D3C000BD7491 /* debug.h */,
-				BF45882F2298D3C000BD7491 /* socket.c */,
-				BF4588292298D3C000BD7491 /* socket.h */,
 				BF45882B2298D3C000BD7491 /* userpref.c */,
 				BF45882A2298D3C000BD7491 /* userpref.h */,
-				BF45882D2298D3C000BD7491 /* utils.c */,
-				BF4588322298D3C100BD7491 /* utils.h */,
 			);
 			name = common;
 			sourceTree = "<group>";
@@ -2601,7 +2492,6 @@
 				BF3432FA246B894F0052F4A1 /* BackupAppOperation.swift */,
 				BFDBBD7F246CB84F004ED2F3 /* RemoveAppBackupOperation.swift */,
 				BFF00D312501BDA100746320 /* BackgroundRefreshAppsOperation.swift */,
-				D57F2C9026E0070200B9FA39 /* EnableJITOperation.swift */,
 				D5DAE0952804DF430034D8D4 /* UpdatePatronsOperation.swift */,
 				D5E1E7C028077DE90016FC96 /* UpdateKnownSourcesOperation.swift */,
 				D53447922F11C7B800808D88 /* FetchSourceCollectionsOperation.swift */,
@@ -2959,7 +2849,6 @@
 				BF4588402298D3F800BD7491 /* collection.h in Headers */,
 				BF45880B2298D3AB00BD7491 /* mobilesync.h in Headers */,
 				BF4588002298D3AB00BD7491 /* restore.h in Headers */,
-				BF4588332298D3C100BD7491 /* socket.h in Headers */,
 				BF4588152298D3AB00BD7491 /* mobilebackup.h in Headers */,
 				BF4588182298D3AB00BD7491 /* syslog_relay.h in Headers */,
 				BFD52C1022A1A9CB000B7ED1 /* strbuf.h in Headers */,
@@ -2980,7 +2869,6 @@
 				BF4588192298D3AB00BD7491 /* webinspector.h in Headers */,
 				BF4588342298D3C100BD7491 /* userpref.h in Headers */,
 				BF45880A2298D3AB00BD7491 /* screenshotr.h in Headers */,
-				BF45883C2298D3C100BD7491 /* utils.h in Headers */,
 				BFD52C0B22A1A9CB000B7ED1 /* hashtable.h in Headers */,
 				BF4587FE2298D3AB00BD7491 /* mobilebackup2.h in Headers */,
 				BFD52C0522A1A9CB000B7ED1 /* ptrarray.h in Headers */,
@@ -3631,7 +3519,6 @@
 				BF4588162298D3AB00BD7491 /* restore.c in Sources */,
 				BFD52C0422A1A9CB000B7ED1 /* Dictionary.cpp in Sources */,
 				BF4588412298D3F800BD7491 /* collection.c in Sources */,
-				BF4588372298D3C100BD7491 /* utils.c in Sources */,
 				BFD52C0222A1A9CB000B7ED1 /* base64.c in Sources */,
 				BFD52C2022A1A9EC000B7ED1 /* node.c in Sources */,
 				BF4588092298D3AB00BD7491 /* installation_proxy.c in Sources */,
@@ -3660,7 +3547,6 @@
 				BF4588242298D3AB00BD7491 /* property_list_service.c in Sources */,
 				BF45881E2298D3AB00BD7491 /* misagent.c in Sources */,
 				BF4587FC2298D3AB00BD7491 /* sbservices.c in Sources */,
-				BF4588392298D3C100BD7491 /* socket.c in Sources */,
 				BFD52C1522A1A9CB000B7ED1 /* Node.cpp in Sources */,
 				BF4588142298D3AB00BD7491 /* device_link_service.c in Sources */,
 				BF4588172298D3AB00BD7491 /* screenshotr.c in Sources */,
@@ -3833,70 +3719,23 @@
 			buildActionMask = 2147483647;
 			files = (
 				F068F831ED7CFF7C338364E3 /* JITTarget.swift in Sources */,
-				F0758A55DC1DE9B2EA241DD9 /* JITSupport.swift in Sources */,
 				F0AB2E1EF893A7B17D29E0F1 /* JITBranchA.swift in Sources */,
 				F090E6908F850CA6BE1D3F6E /* JITBranchB.swift in Sources */,
 				F092385A8042A5A61D272F95 /* JITPairing.swift in Sources */,
 				F0B84C1B612ADB19C71ED1BC /* DarkSwordController.swift in Sources */,
 				F0C382B996FC2B90C7D7D4C0 /* DarkSwordViewController.swift in Sources */,
 				F0F8B22D15560115834F27B9 /* ds_offsets.c in Sources */,
-				F0346A559509320E17356C1F /* ds_krw.c in Sources */,
 				F036C4130F2B0EC91B998C0C /* ds_physmap.c in Sources */,
 				F0B8DB1218ECA324BE9236FA /* ds_api.c in Sources */,
-				F0A4AA1293C43124D258339F /* KernelMacLabelSurvey.swift in Sources */,
-				F0C054BDCC08CE20BE7AD114 /* KernelPhysicalWritePath.swift in Sources */,
-				F0287B69BAD9676CB147DC90 /* KernelProcRoIdentity.swift in Sources */,
-				F069B40F3C3DF027C8F79D4E /* KernelApertureProbe.swift in Sources */,
-				F059C90CA20DD99968A98283 /* KernelOffsetPriors.swift in Sources */,
-				F0EB576E7CD8EF2BD83C4AF8 /* KernelChainResolver.swift in Sources */,
-				F08BDBB5D6015F48897E7248 /* KernelOffsetProfileStore.swift in Sources */,
-				F02B010DF5EA2D8DF0115937 /* KernelCredentialLayout.swift in Sources */,
-				F05C4310A12FAFD26FBECAE6 /* KernelExploitAutoRun.swift in Sources */,
-				F0F1EC1E0BCB3355921B8C7D /* ESignEnvironment.swift in Sources */,
-				F0B81564725723AB1F1CCE98 /* ESignLaunchEscalator.swift in Sources */,
-				F072A2675755DB47B5B26C56 /* KernelOffsetProfile.swift in Sources */,
-				F0659EC6B9DF23590DC48A6E /* KernelOffsetDiscovery.swift in Sources */,
-				F0BD41DAEC46CC0B8F7A6A22 /* KernelExploitController.swift in Sources */,
-				F0228F231EBCDE24469D745D /* KernelExploitViewController.swift in Sources */,
-				F096A4A67E99DC8EA535E06F /* ke_glue.c in Sources */,
-				F09C3E6A3781F05F39FA2912 /* post_exploit.c in Sources */,
-				F048AAED68AA5FC9BA5D5778 /* poc.c in Sources */,
-				F0D1269F25739531D115A1BD /* krw.c in Sources */,
-				F0657A3C6E88C3F55D7FE32C /* kmem.c in Sources */,
-				F086C2178D567CAD30CD2A55 /* phys_oob.c in Sources */,
-				F08ED17A23EEE24555C59E36 /* socket.c in Sources */,
-				F0E0A3DEE5454D28AF8A625B /* surface.c in Sources */,
-				F036CA03258F2133745B69D5 /* free_thread.c in Sources */,
-				F08C8ADCA423F2F584D0D801 /* utils.c in Sources */,
 				F0B1ACACDA7EF3AD8B1E34BA /* CloudKitAvailability.swift in Sources */,
 				F055390D7CD6644561210894 /* ALTObjCExceptionGuard.m in Sources */,
-				F07402AE8A5EA4A83B253D74 /* KernelExploitTelemetry.swift in Sources */,
-				F002843A87F556A2CF2C12AD /* ExploitFailure.swift in Sources */,
-				F05F5122C859D05AE053741B /* ExploitRaceAnalyzer.swift in Sources */,
-				F07EB9E44A6C5D32F20AB804 /* ExploitCrashForensics.swift in Sources */,
-				F0B6285C3825EE742CC6B50F /* ExploitPreflight.swift in Sources */,
-				F001EBC448FFD15627AE7D5A /* KernelExploitDiagnostics.swift in Sources */,
-				F02344A57001540C106F3EAE /* ClearSwordVersionOffsets.swift in Sources */,
-				F0775A78F55633E9D9A2E861 /* KernelPostExploitLogic.swift in Sources */,
-				F003C0BEE5C6B64E850EE9D0 /* JITLiveSession.swift in Sources */,
-				F053D7EF47CE71CBC9DCC9BC /* JITVerification.swift in Sources */,
-				F02AB70DE190CF0F9FE5C44A /* JITRuntimeProbe.c in Sources */,
 				F0B45E4ED5D8833C633368E3 /* main.swift in Sources */,
-				F08639BB5CC82FBE694CBBF9 /* TrollStoreJIT.swift in Sources */,
-				F042D56FF4A8D36E4B1C6F0E /* JITProtocolSupport.swift in Sources */,
-				F0022AE67AC5B7959EB67537 /* JITPairingStore.swift in Sources */,
-				F01581EB9D0924C43AD0DB97 /* JITEndpointDiscovery.swift in Sources */,
-				F03D90160646E99AE023E178 /* DeveloperDiskImageService.swift in Sources */,
 				F0D666F0FA2FCF99D97EB657 /* ForkDiagnosticsExport.swift in Sources */,
-				F09D153A77715E7CB880B3C0 /* JITTargetAudit.swift in Sources */,
 				F040B3A4608BB74FDE612C8C /* ServerActivityLog.swift in Sources */,
 				F0A709AF758445B9FB4354EA /* AltServerConsoleViewController.swift in Sources */,
-				F0B15AA136EED8D6559E2ED6 /* JITAppLauncher.swift in Sources */,
-				F0C4629A34D8189E23ED4D85 /* OnDeviceJITAttacher.swift in Sources */,
 				F09964C5CD111C6C9B24A253 /* EmbeddedServerCoordinator.swift in Sources */,
 				F0497E8E11B44BA49100B16D /* X509Validity.swift in Sources */,
 				F05D15E7BB323F055D820D9D /* DeviceAwareViewAppIntentHandler.swift in Sources */,
-				F02FD9E7D565EE83EA4BF6F1 /* JITSupport.swift in Sources */,
 				F02726A39A5FBC6F3E7ABB72 /* JITController.swift in Sources */,
 				F0B8E6697CF09EE3531687AF /* JITViewController.swift in Sources */,
 				F02F876A88AC833E81DD385A /* DeviceApps.swift in Sources */,
@@ -3965,7 +3804,6 @@
 				BFC1F38D22AEE3A4003AC21A /* DownloadAppOperation.swift in Sources */,
 				BFE6073A231ADF82002B0E8E /* SettingsViewController.swift in Sources */,
 				D548D4D72F0F014800CAE432 /* BlueskyAPI+Types.swift in Sources */,
-				D57F2C9126E0070200B9FA39 /* EnableJITOperation.swift in Sources */,
 				BF8CAE4E248AEABA004D6CCE /* UIDevice+Jailbreak.swift in Sources */,
 				D5E1E7C128077DE90016FC96 /* UpdateKnownSourcesOperation.swift in Sources */,
 				D5399FAE2BE56B030038DDEF /* JoinPatreonViewController.swift in Sources */,

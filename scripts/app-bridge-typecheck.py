@@ -160,14 +160,17 @@ def main() -> int:
             sources.append(source)
 
         # The bridge references UIKit nowhere in these files; DarkSwordController only
-        # needs Foundation. JITBranchA uses Darwin + EntitlementReader (stubbed by the
-        # regex check above, so a matching stub is provided here).
+        # needs Foundation. Stubs below cover app-target dependencies whose real files
+        # are UIKit/CoreData-heavy and cannot compile on Linux.
         shim = Path(tmp) / "shim.swift"
         shim.write_text(
             "import Foundation\n"
             "enum EntitlementReader { static var entitlements: [String: Any] { [:] } }\n"
             "final class OperationJournalRecorder { static let shared = OperationJournalRecorder(); "
             "func note(_ phase: String? = nil, _ detail: String) {} }\n"
+            "enum LocalAppInstaller { static let trollStoreEnvironment = "
+            "TrollStoreEnvironment(isInstalledByTrollStore: true, trollStoreAppInstalled: true, "
+            "fakesignToolAvailable: true, trollStoreHelperPath: nil) }\n"
         )
         sources.insert(1, str(shim))
 

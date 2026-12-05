@@ -17,7 +17,11 @@
 //
 
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 enum JITSupport {
 
@@ -85,9 +89,13 @@ enum JITSupport {
 
     /// Raw SYS_csops — reads the true kernel flags even if libc csops is interposed.
     static func csopsRaw(pid: pid_t) -> UInt32? {
+        #if canImport(Darwin)
         var flags: UInt32 = 0
         let rc = syscall(sysCsops, pid, csOpsStatus, &flags, MemoryLayout<UInt32>.size)
         return rc == 0 ? flags : nil
+        #else
+        return nil   // Linux type-check build only; the engine is device-only anyway
+        #endif
     }
 
     /// CFBundleExecutable for a bundle whose LSApplicationProxy lacks bundleExecutable.

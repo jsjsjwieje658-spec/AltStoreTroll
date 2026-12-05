@@ -18,7 +18,9 @@
 //
 
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#endif
 
 final class DarkSwordController {
     static let shared = DarkSwordController()
@@ -301,16 +303,24 @@ final class DarkSwordController {
     }
 
     static func currentBuild() -> String {
+        #if canImport(Darwin)
         var size = 64
         var value = [CChar](repeating: 0, count: size)
         sysctlbyname("kern.osversion", &value, &size, nil, 0)
         return String(cString: value)
+        #else
+        return "linux"
+        #endif
     }
 
     static func currentMachine() -> String {
+        #if canImport(Darwin)
         var size = 64
         var value = [CChar](repeating: 0, count: size)
         sysctlbyname("hw.machine", &value, &size, nil, 0)
         return String(cString: value)
+        #else
+        return "linux"
+        #endif
     }
 }
