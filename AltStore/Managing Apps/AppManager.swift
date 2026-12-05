@@ -1178,10 +1178,9 @@ extension AppManager
             if let reason {
                 let localizedTitle = String(format: NSLocalizedString("Failed to Enable JIT for %@", comment: ""), appName)
                 let error = NSError(domain: "io.altstore.JIT", code: 1, userInfo: [
-                    NSLocalizedTitleKey: localizedTitle,
                     NSLocalizedDescriptionKey: reason,
                     NSLocalizedFailureReasonErrorKey: reason,
-                ])
+                ]).withLocalizedTitle(localizedTitle)
                 DiagnosisRecorder.shared.recordActionFailure(
                     error,
                     operation: LoggedError.Operation.enableJIT.rawValue,

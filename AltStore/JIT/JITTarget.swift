@@ -44,9 +44,12 @@ struct JITTarget {
     let name: String
 
     /// FrontBoardServices (private, but the exact calls TrollStore's RootHelper uses).
+    /// Apple-only: RBS classes + the Unmanaged-perform API do not exist in
+    /// swift-corelibs-foundation, so the Linux type-check build gets an honest nil.
     /// AnyClass needs the NSObject.Type cast before `.perform(_:,with:)` resolves to
     /// the Unmanaged-returning selector API.
     static func livePID(forBundleID bundleID: String) -> pid_t? {
+        #if canImport(Darwin)
         guard let predicateClass = NSClassFromString("RBSProcessPredicate") as? NSObject.Type,
               let handleClass = NSClassFromString("RBSProcessHandle") as? NSObject.Type else {
             return nil
@@ -65,6 +68,9 @@ struct JITTarget {
         let pidNumber = handle.perform(NSSelectorFromString("rbs_pid"))?.takeUnretainedValue() as? Int
         guard let pid = pidNumber, pid > 0 else { return nil }
         return pid_t(pid)
+        #else
+        return nil
+        #endif
     }
 }
 
