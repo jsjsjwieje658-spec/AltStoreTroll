@@ -51,7 +51,7 @@ REQUIRED_REAL_APIS = [
     ("AltStore/Diagnostics/OperationJournalRecorder.swift", r"static let shared\s*=\s*OperationJournalRecorder\(\)"),
     ("AltStore/Diagnostics/OperationJournalRecorder.swift", r"func note\(_ phase: String\? = nil, _ detail: String\)"),
     ("AltStore/Diagnostics/EntitlementReader.swift", r"static var entitlements"),
-    ("AltStore/EmbeddedServer/LocalAppInstaller.swift", r"static var trollStoreEnvironment"),
+    ("AltStore/EmbeddedServer/LocalAppInstaller.swift", r"static (var|let) trollStoreEnvironment"),
 ]
 
 # The C engine surface the Swift bridge calls (mirrors DarkSword-Bridging.h).
@@ -121,7 +121,7 @@ def check_idevice_surface() -> list[str]:
         ("AltStore/JIT/JITBranchB.swift", "lockdownd_client_free"),
         ("AltStore/JIT/JITBranchB.swift", "idevice_pairing_file_from_bytes"),
         ("AltStore/JIT/JITBranchB.swift", "idevice_pairing_file_free"),
-        ("AltStore/JIT/JITBranchB.swift", "idevice_error_free"),
+        ("AltStore/JIT/JITPairing.swift", "idevice_error_free"),
         ("AltStore/JIT/JITPairing.swift", "idevice_pairing_file_from_bytes"),
         ("AltStore/JIT/JITBranchB.swift", 'com.apple.debugserver'),
     ]
