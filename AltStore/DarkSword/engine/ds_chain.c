@@ -9,8 +9,11 @@
 //     osfmk/kern/task.h: struct task { lck_mtx_t lock @0x0; os_refcnt_t ref_count
 //     @0x10; 4×bool @0x14; vtimers+loadTag @0x18; task_uniqueid @0x20; map @0x28;
 //     tasks @0x30 }) — release build, no DEVELOPMENT fields.
-//   * map.pmap (0x40, round-43 derivation from vm_map headers; 0x38 alternative) is
-//     accepted only when the pmap's (tte, ttep) root pair is self-consistent.
+//   * map.pmap (0x48 — DERIVED from the actual xnu-8792.81.2 headers: lock 16 B +
+//     header 0x38; round 43's 0x40 was an arithmetic error that landed exactly on
+//     rb_head_store.rbh_root, a plausible heap pointer that fails the invariant —
+//     the device log symptom). 0x40/0x38 remain as candidates for layout drift.
+//     Accepted only when the pmap's (tte, ttep) root pair is self-consistent.
 //   * The KERNEL pmap is found through the tasks queue: kernel_task is the FIRST task
 //     ever created (task.c:1005-1010) and queue_enter inserts at the tail with the
 //     LAST task's .next pointing back at the `tasks` sentinel in the kernel image
