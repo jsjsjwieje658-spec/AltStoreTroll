@@ -306,12 +306,58 @@ static void test_below_physbase_rejected(void) {
            (unsigned long long)(bad_pa + bias + page_offset));
 }
 
+static void test_image_window_rejected(void) {
+    // Round 58: a root candidate inside the kernel image proper is refused by the
+    // alias walk BEFORE the first root read. All four 2026-12-07 panics faulted in
+    // image segment-gap holes (+0x12C7000..0x12CC400) through a stale root; no real
+    // root ever lives inside the image (device root at kernel_base + 0x29400E40).
+    memset(g_memory, 0, sizeof(g_memory));
+    ds_physmap_set_image_window(0x10000ULL, 0x50000ULL);       // fake image window
+    const uint64_t bias = g_alias_bias;
+    const uint64_t root = 0x020000;                            // INSIDE the window
+    // Table PAs must be 16K-aligned (the walk validates (pa & DS_PAGE_MASK) == 0).
+    const uint64_t l2 = 0x030000, l3 = 0x050000, zone = 0x060000;
+    const uint64_t va = g_zone_base + zone + 0x2700ULL;
+    const uint64_t l1_index = (va >> 36) & 0x7ULL;
+    const uint64_t l2_index = (va >> 25) & 0x7FFULL;
+    const uint64_t l3_index = (va >> 14) & 0x7FFULL;
+    const uint64_t page_offset = va & 0x3fffULL;
+
+    uint64_t tte = 0x3ULL | (g_phys_base + l2);
+    memcpy(synth_ptr(root + l1_index * 8), &tte, 8);
+    tte = 0x3ULL | (g_phys_base + l3);
+    memcpy(synth_ptr(l2 + l2_index * 8), &tte, 8);
+    uint64_t pte = 0x3ULL | (g_phys_base + zone);
+    memcpy(synth_ptr(l3 + l3_index * 8), &pte, 8);
+    const uint64_t word = 0xffffffe125e4e700ULL;
+    memcpy(synth_ptr(zone + page_offset), &word, 8);
+
+    ds_physmap pm = { .root_va = root, .bias = bias,
+                      .geometry = &ds_geometry_subpage_l1, .proven = false };
+    uint64_t alias = 0, proven = 0;
+    assert(ds_physmap_alias(&pm, va, ds_kread64_test) == 0);
+    assert(!ds_physmap_proven_word(&pm, va, ds_kread64_test, &alias, &proven));
+
+    // The same walk with a root OUTSIDE the window proves — the guard was the only
+    // rejector (the setter keeps its previous window on 0/0 by design).
+    const uint64_t root2 = 0x060000;                           // outside [0x10000, 0x50000)
+    uint64_t tte2 = 0x3ULL | (g_phys_base + l2);               // L1 slot needs the l2 table
+    memcpy(synth_ptr(root2 + l1_index * 8), &tte2, 8);
+    ds_physmap pm2 = { .root_va = root2, .bias = bias,
+                       .geometry = &ds_geometry_subpage_l1, .proven = false };
+    assert(ds_physmap_proven_word(&pm2, va, ds_kread64_test, &alias, &proven));
+    assert(proven == word);
+    printf("test_image_window_rejected OK (root %#llx refused inside the image window)\n",
+           (unsigned long long)root);
+}
+
 int main(void) {
     test_geometry_selection();
     test_alias_translation();
     test_alias_proof_rejects();
     test_multi_geometry_full_l1();
     test_below_physbase_rejected();
+    test_image_window_rejected();
     test_csflags_transform();
     test_word32();
     printf("ALL DARKSWORD PURE TESTS PASSED\n");

@@ -102,9 +102,39 @@ static bool ds_dram_pa_ok(uint64_t pa) {
     return pa >= g_dram_floor && pa < g_dram_ceil;
 }
 
+// Round 58: the kernel image proper contains unmapped segment-gap holes and NO real
+// pmap object, map, or root table ever lives inside it (device ground truth: the
+// self-pmap's root sat at kernel_base + 0x29400E40 ≈ 658 MB, boot-allocated static
+// region, while all four 2026-12-07 panics faulted at image offsets +0x12C7000-
+// 0x12CC400 — segment-gap holes — through a stale root candidate). ds_run() sets
+// the image window; the alias walk refuses a root inside it BEFORE the first root
+// read, and the chain refuses map/pmap/tte candidates there.
+static uint64_t g_image_floor = 0;
+static uint64_t g_image_ceil  = 0;
+
+void ds_physmap_set_image_window(uint64_t floor, uint64_t ceil) {
+    if (floor != 0 && floor < ceil) {
+        g_image_floor = floor;
+        g_image_ceil = ceil;
+        DS_LOG("physmap: kernel image window set [%#llx, %#llx)",
+               (unsigned long long)floor, (unsigned long long)ceil);
+    }
+}
+
+bool ds_physmap_pa_in_dram(uint64_t pa) {
+    return ds_dram_pa_ok(pa);
+}
+
+static bool ds_va_in_kernel_image(uint64_t va) {
+    return g_image_ceil != 0 && va >= g_image_floor && va < g_image_ceil;
+}
+
 uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader read64) {
     if (!map || !map->geometry || !map->root_va || map->bias == 0) { return 0; }
     if (!ds_kernel_va(va)) { return 0; }
+    // Round 58: a root inside the kernel image proper is a stale candidate pointing
+    // at a segment-gap hole — refuse before the walk dereferences anything.
+    if (ds_va_in_kernel_image(map->root_va)) { return 0; }
 
     const ds_geometry *g = map->geometry;
     uint64_t table_va = map->root_va;

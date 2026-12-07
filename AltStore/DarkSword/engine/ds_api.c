@@ -106,7 +106,7 @@ int ds_run(ds_run_report *out) {
     // 31.46/31.53/31.60 GiB, all below gPhysBase) — but the 18:23 one came AFTER the
     // round-56 fix that refuses exactly those PAs, so which build actually ran had
     // become unverifiable. Every future DarkSwordLog now answers that question.
-    DS_LOG("engine: DarkSword build round-57 — aperture-exact DRAM window, double-read hops");
+    DS_LOG("engine: DarkSword build round-58 — kernel-image no-read guard, DRAM PA ttep");
 
     // Round 57: narrow the physmap DRAM window to the REAL aperture top. The aperture
     // maps [gPhysBase, gPhysBase + hw.memsize); on this 3 GiB A11 device that is
@@ -136,6 +136,12 @@ int ds_run(ds_run_report *out) {
     out->kernel_base = kernel_base;
     out->kernel_slide = kernel_base - 0xfffffff007004000ULL;
     g_last_kernel_base = kernel_base;
+
+    // Round 58: forbid the alias walk and every candidate scan from touching the
+    // kernel image proper. The image contains unmapped segment-gap holes and no real
+    // map, pmap, or root table ever lives inside it — all four 2026-12-07 panics
+    // dereferenced a stale candidate that landed at image offsets +0x12C7000..0x12CC400.
+    ds_physmap_set_image_window(kernel_base, kernel_base + 0x4000000ULL);
 
     if (!ds_krw_live_probe(kernel_base)) {
         DS_LOG_ERR("ds_run: the engine returned but the primitive does not answer");

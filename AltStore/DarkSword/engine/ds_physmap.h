@@ -72,6 +72,16 @@ typedef int (*ds_physmap_reader)(uint64_t address, uint64_t *out);
 /// Page-aligned inputs only; anything else keeps the defaults.
 void ds_physmap_set_dram_window(uint64_t floor, uint64_t ceil);
 
+/// Round 58: mark the kernel image proper [floor, ceil) as NO-READ for the alias
+/// walk — the image contains unmapped segment-gap holes and no real pmap, map, or
+/// root table ever lives inside it (device self-pmap root at kernel_base +
+/// 0x29400E40 ≈ 658 MB). ds_run() sets [kernel_base, kernel_base + 64 MiB).
+void ds_physmap_set_image_window(uint64_t floor, uint64_t ceil);
+
+/// Round 58: true when `pa` sits inside the hw.memsize-narrowed DRAM window. The
+/// chain uses it to refuse (tte, ttep) pairs whose ttep is not a plausible DRAM PA.
+bool ds_physmap_pa_in_dram(uint64_t pa);
+
 /// Translate `va` to its aperture alias. Returns 0 when the walk stops
 /// (zero/unmapped/invalid descriptor). Every intermediate descriptor is validated.
 uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader read64);
