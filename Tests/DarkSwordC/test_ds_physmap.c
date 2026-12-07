@@ -265,11 +265,53 @@ static void test_multi_geometry_full_l1(void) {
     printf("test_multi_geometry_full_l1 OK\n");
 }
 
+static void test_below_physbase_rejected(void) {
+    // Round 56, the second device panic (panic-full-2026-12-07-173756) reproduced
+    // bit-exact: far = 0xfffffff013bab398 = leaf alias of PA 0x7e1ba8000 — 16K-aligned,
+    // INSIDE the old round-55 window [512 MiB, 16 TiB), but 0.5 GiB UNDER the DRAM base
+    // gPhysBase 0x800000000 — the aperture maps [gPhysBase, gPhysTop) only, so the
+    // alias VA was unmapped and the primitive panicked. The engine must refuse the
+    // walk BEFORE the reader is ever pointed at the under-aperture table.
+    memset(g_memory, 0, sizeof(g_memory));
+    const uint64_t bias = g_alias_bias;
+    const uint64_t root = 0x010000 + 0x34c0;
+    const uint64_t l2 = 0x020000, l3 = 0x030000, zone = 0x040000;
+    const uint64_t bad_pa = 0x7e1ba8000ULL;                    // the captured panic PA
+    assert((bad_pa & 0x3fffULL) == 0 && bad_pa < g_phys_base); // 16K-aligned, under DRAM base
+
+    const uint64_t va = g_zone_base + zone + 0x2700ULL;
+    const uint64_t l1_index = (va >> 36) & 0x7ULL;
+    const uint64_t l2_index = (va >> 25) & 0x7FFULL;
+    const uint64_t l3_index = (va >> 14) & 0x7FFULL;
+    const uint64_t page_offset = va & 0x3fffULL;
+
+    uint64_t tte = 0x3ULL | (g_phys_base + l2);
+    memcpy(synth_ptr(root + l1_index * 8), &tte, 8);
+    tte = 0x3ULL | (g_phys_base + l3);
+    memcpy(synth_ptr(l2 + l2_index * 8), &tte, 8);
+    // The leaf points at the captured below-gPhysBase PA; the alias of it is the
+    // unmapped VA the device panicked on (bias + 0x7e1ba8000 + page_offset).
+    uint64_t pte = 0x3ULL | bad_pa;
+    memcpy(synth_ptr(l3 + l3_index * 8), &pte, 8);
+    const uint64_t word = 0xffffffe125e4e700ULL;
+    memcpy(synth_ptr(zone + page_offset), &word, 8);
+
+    ds_physmap pm = { .root_va = root, .bias = bias,
+                      .geometry = &ds_geometry_subpage_l1, .proven = false };
+    uint64_t alias = 0, proven = 0;
+    assert(ds_physmap_alias(&pm, va, ds_kread64_test) == 0);
+    assert(!ds_physmap_proven_word(&pm, va, ds_kread64_test, &alias, &proven));
+    printf("test_below_physbase_rejected OK (PA %#llx refused, far would be %#llx)\n",
+           (unsigned long long)bad_pa,
+           (unsigned long long)(bad_pa + bias + page_offset));
+}
+
 int main(void) {
     test_geometry_selection();
     test_alias_translation();
     test_alias_proof_rejects();
     test_multi_geometry_full_l1();
+    test_below_physbase_rejected();
     test_csflags_transform();
     test_word32();
     printf("ALL DARKSWORD PURE TESTS PASSED\n");

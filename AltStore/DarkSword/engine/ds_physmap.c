@@ -69,10 +69,18 @@ const ds_geometry *ds_physmap_select_geometry(const ds_geometry *const *candidat
 // lives in DRAM; garbage descriptors never do. So ANY PA derived from a table
 // entry must be inside the DRAM window BEFORE the primitive is pointed at it —
 // a wrong geometry now fails the walk safely instead of panicking the kernel.
-// Window: floor 512 MiB (nothing real below), ceil 16 TiB (any iOS DRAM window
-// is < 1 TiB; kernel-VA-shaped garbage through the table mask lands ≈ 280 TiB).
-#define DS_DRAM_PA_FLOOR   0x20000000ULL
-#define DS_DRAM_PA_CEIL    0x10000000000ULL
+//
+// Round 56 (panic-full-2026-12-07-173756): the round-55 floor was still too loose.
+// The aperture maps [gPhysBase, gPhysTop) ONLY — a PA BELOW gPhysBase aliases to
+// an UNMAPPED VA under the aperture start. The captured panic walked an L2 whose
+// PA was 0x7e1bab000 ≈ 31.5 GiB, 0.5 GiB UNDER the DRAM base 0x800000000 — inside
+// the old [512 MiB, 16 TiB) window, unmapped through the aperture, second panic.
+// Real tables only exist INSIDE the DRAM window: floor = gPhysBase 0x800000000
+// (universal Apple arm64 physical base; device ttep 0x811388e40 proves it), ceil =
+// 6 GiB window top (covers 3/4 GiB devices; the alias of any PA in range lands in
+// the mapped aperture by construction).
+#define DS_DRAM_PA_FLOOR   0x800000000ULL
+#define DS_DRAM_PA_CEIL    0x1800000000ULL
 
 static bool ds_dram_pa_ok(uint64_t pa) {
     return pa >= DS_DRAM_PA_FLOOR && pa < DS_DRAM_PA_CEIL;
