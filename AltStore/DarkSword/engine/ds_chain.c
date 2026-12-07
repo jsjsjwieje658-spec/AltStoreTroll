@@ -137,8 +137,13 @@ static uint64_t ds_resolve_task(const ds_branch *branch, uint64_t self_proc, uin
 //      prev/next are kernel pointers, start < end, both in the user half (< 2^56).
 //      A task struct read as a map fails this (its "end" slot holds a kernel
 //      pointer, e.g. 0xffffffdc08110f40 → top byte 0xff ≠ 0).
-//   2. The (tte, ttep) root-pair geometry of struct pmap (pmap.h:326-331) with
-//      ttep == ml_static_vtop(tte) (pmap.c:2918, verified in xnu-8792.81.2).
+//   2. The (tte, ttep) root-pair geometry of struct pmap (pmap.h:326-331: tte@0x00,
+//      ttep@0x08; ttep = ml_static_vtop(tte) at pmap.c:2918) — with the round-53
+//      correction that a subPageL1 root is a 64-BYTE SLOT of a shared page, not a
+//      page-aligned address: the live self-pmap on 16.7.16/A11 reads tte/ttep tails
+//      0x...F9C0 (page offset 0x39C0 = slot 231 × 64) with bias = 0xFFFFFFE832000000
+//      (the phystokv constant, 16K-aligned). Roots must be 64B-aligned and the bias
+//      16K-aligned.
 // Every read that goes into the decision is logged, so a device log pinpoints the
 // exact hop that fails (the old silent `continue` cost a whole device round-trip).
 
@@ -171,7 +176,15 @@ static bool ds_pmap_root_pair_ok(uint64_t pmap, uint64_t *out_bias, const char *
     if (tte <= ttep) { return false; }
     const uint64_t bias = tte - ttep;
     if (bias < DS_PAGE_SIZE) { return false; }
-    if ((tte & DS_PAGE_MASK) != 0 || (ttep & DS_PAGE_MASK) != 0) { return false; }
+    // Round 53 device proof (DarkSwordLog.txt 16.7.16/A11): a subPageL1 root table is
+    // a 64-BYTE SLOT of a shared 16K page — the live self-pmap reads tte/ttep with
+    // tails 0x...F9C0 (page offset 0x39C0 = slot 232 × 64) and bias = 0xFFFFFFE832000000
+    // (16K-aligned, the phystokv constant). A page-aligned check therefore REJECTS the
+    // true pmap; roots are 64B-aligned instead (a full-page root is page-aligned,
+    // which implies 64B), and the aperture constant itself must stay 16K-aligned
+    // (ptov_base - phys_base, both page-aligned).
+    if ((tte & 0x3FULL) != 0 || (ttep & 0x3FULL) != 0) { return false; }
+    if ((bias & DS_PAGE_MASK) != 0) { return false; }
     *out_bias = bias;
     *why = "ok";
     return true;
