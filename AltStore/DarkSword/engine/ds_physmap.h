@@ -65,6 +65,13 @@ const ds_geometry *ds_physmap_select_geometry(const ds_geometry *const *candidat
 /// not, so the walk treats a refused read as "translation stops here".
 typedef int (*ds_physmap_reader)(uint64_t address, uint64_t *out);
 
+/// Round 57: narrow the validated DRAM window to the real aperture top. The
+/// aperture maps [gPhysBase, gPhysBase + hw.memsize); ds_run() calls this with
+/// hw.memsize so PAs above the device's DRAM top are refused too (the default ceil
+/// covers 6 GiB devices and would admit unmapped aliases on smaller ones).
+/// Page-aligned inputs only; anything else keeps the defaults.
+void ds_physmap_set_dram_window(uint64_t floor, uint64_t ceil);
+
 /// Translate `va` to its aperture alias. Returns 0 when the walk stops
 /// (zero/unmapped/invalid descriptor). Every intermediate descriptor is validated.
 uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader read64);

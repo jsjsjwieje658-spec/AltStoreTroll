@@ -101,6 +101,25 @@ int ds_run(ds_run_report *out) {
     ds_offsets_read_osbuild(out->osversion, sizeof(out->osversion));
     ds_offsets_read_machine(out->machine, sizeof(out->machine));
 
+    // Round 57: state the build in the log FIRST. The three 2026-12-07 panics were
+    // bit-exact reconstructions of the round-55 DRAM-window floor hole (leaf PAs
+    // 31.46/31.53/31.60 GiB, all below gPhysBase) — but the 18:23 one came AFTER the
+    // round-56 fix that refuses exactly those PAs, so which build actually ran had
+    // become unverifiable. Every future DarkSwordLog now answers that question.
+    DS_LOG("engine: DarkSword build round-57 — aperture-exact DRAM window, double-read hops");
+
+    // Round 57: narrow the physmap DRAM window to the REAL aperture top. The aperture
+    // maps [gPhysBase, gPhysBase + hw.memsize); on this 3 GiB A11 device that is
+    // [0x800000000, 0x8C0000000) — PAs above 0x8C0000000 alias UNMAPPED and the old
+    // 6 GiB default ceil admitted them for garbage descriptors.
+    uint64_t memsize = 0;
+    size_t memsize_len = sizeof(memsize);
+    if (sysctlbyname("hw.memsize", &memsize, &memsize_len, NULL, 0) != 0 || memsize == 0) {
+        memsize = 0xC0000000ULL;   // 3 GiB A11 fallback if the sysctl is unavailable
+        DS_LOG_ERR("engine: hw.memsize unavailable — using the 3 GiB A11 default ceil");
+    }
+    ds_physmap_set_dram_window(0x800000000ULL, 0x800000000ULL + memsize);
+
     const ds_branch *branch = ds_offsets_select_branch();
     if (!branch) {
         rc = DS_RC_UNSUPPORTED;

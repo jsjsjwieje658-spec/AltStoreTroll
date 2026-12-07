@@ -79,11 +79,27 @@ const ds_geometry *ds_physmap_select_geometry(const ds_geometry *const *candidat
 // (universal Apple arm64 physical base; device ttep 0x811388e40 proves it), ceil =
 // 6 GiB window top (covers 3/4 GiB devices; the alias of any PA in range lands in
 // the mapped aperture by construction).
-#define DS_DRAM_PA_FLOOR   0x800000000ULL
-#define DS_DRAM_PA_CEIL    0x1800000000ULL
+// Defaults cover every supported device; ds_run() narrows the ceiling to the real
+// aperture top (gPhysBase + hw.memsize) at run start — on a 3 GiB device anything
+// above 0x8C0000000 aliases UNMAPPED, so the loose default ceiling is a residual
+// hole for garbage descriptors (round 57).
+#define DS_DRAM_PA_FLOOR_DEFAULT   0x800000000ULL
+#define DS_DRAM_PA_CEIL_DEFAULT    0x1800000000ULL
+
+static uint64_t g_dram_floor = DS_DRAM_PA_FLOOR_DEFAULT;
+static uint64_t g_dram_ceil  = DS_DRAM_PA_CEIL_DEFAULT;
+
+void ds_physmap_set_dram_window(uint64_t floor, uint64_t ceil) {
+    if (floor != 0 && floor < ceil && (floor & DS_PAGE_MASK) == 0 && (ceil & DS_PAGE_MASK) == 0) {
+        g_dram_floor = floor;
+        g_dram_ceil = ceil;
+        DS_LOG("physmap: DRAM window set [%#llx, %#llx)",
+               (unsigned long long)floor, (unsigned long long)ceil);
+    }
+}
 
 static bool ds_dram_pa_ok(uint64_t pa) {
-    return pa >= DS_DRAM_PA_FLOOR && pa < DS_DRAM_PA_CEIL;
+    return pa >= g_dram_floor && pa < g_dram_ceil;
 }
 
 uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader read64) {
