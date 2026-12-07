@@ -62,6 +62,22 @@ const ds_geometry *ds_physmap_select_geometry(const ds_geometry *const *candidat
 #define DS_PTE_MASK        0x0000fffffffff000ULL
 #define DS_PTE_16K_LOW_BITS 0x3000ULL   // must be zero in a well-formed 16K leaf
 
+// Round 55 (panic-full-2026-12-07-170505): the walk followed a garbage table
+// descriptor and the primitive read an UNMAPPED page inside the kernel static
+// region — panic "Unexpected fault in kernel static region", far 0xfffffff00fc2bda8,
+// DFSC 0x7 (translation fault L2). Every real page table and every aliased page
+// lives in DRAM; garbage descriptors never do. So ANY PA derived from a table
+// entry must be inside the DRAM window BEFORE the primitive is pointed at it —
+// a wrong geometry now fails the walk safely instead of panicking the kernel.
+// Window: floor 512 MiB (nothing real below), ceil 16 TiB (any iOS DRAM window
+// is < 1 TiB; kernel-VA-shaped garbage through the table mask lands ≈ 280 TiB).
+#define DS_DRAM_PA_FLOOR   0x20000000ULL
+#define DS_DRAM_PA_CEIL    0x10000000000ULL
+
+static bool ds_dram_pa_ok(uint64_t pa) {
+    return pa >= DS_DRAM_PA_FLOOR && pa < DS_DRAM_PA_CEIL;
+}
+
 uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader read64) {
     if (!map || !map->geometry || !map->root_va || map->bias == 0) { return 0; }
     if (!ds_kernel_va(va)) { return 0; }
@@ -79,7 +95,7 @@ uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader 
             if ((entry & DS_PTE_TYPE_VALID) != DS_PTE_TYPE_VALID) { return 0; }
             if ((entry & DS_PTE_16K_LOW_BITS) != 0) { return 0; }   // not a 16K leaf
             const uint64_t pa = entry & DS_PTE_MASK;
-            if (pa == 0 || (pa & DS_PAGE_MASK) != 0) { return 0; }
+            if (pa == 0 || (pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(pa)) { return 0; }
             const uint64_t alias = pa + map->bias + (va & DS_PAGE_MASK);
             if (!ds_kernel_va(alias) || alias == va) { return 0; }
             return alias;
@@ -88,12 +104,39 @@ uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader 
         // Table descriptor.
         if ((entry & DS_TTE_VALID) == 0 || (entry & DS_TTE_TYPE_TABLE) == 0) { return 0; }
         const uint64_t next_pa = entry & DS_TTE_TABLE_MASK;
-        if (next_pa == 0 || (next_pa & DS_PAGE_MASK) != 0) { return 0; }
+        if (next_pa == 0 || (next_pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(next_pa)) { return 0; }
         const uint64_t next_va = next_pa + map->bias;
         if (!ds_kernel_va(next_va) || next_va < next_pa) { return 0; }
         table_va = next_va;
     }
     return 0;
+}
+
+// Round 55: run the alias proof under EVERY geometry whose page-offset invariants
+// fit the root, in order; the first one whose FULL alias proof passes wins. For a
+// page-aligned root (the kernel pmap) both subpage_l1 and full_l1 pass the offset
+// invariants and the selector's first pick can be the wrong one — misreading a full
+// L1 as an 8-entry sub-page root walks garbage. With the DRAM-window validation a
+// wrong geometry now fails safely (bad descriptors rejected before any read through
+// the primitive), so trying all fits is both correct and panic-free.
+bool ds_physmap_proven_word_multi(const ds_geometry *const *candidates, size_t count,
+                                  uint64_t root_va, uint64_t bias, uint64_t va,
+                                  ds_physmap_reader read64,
+                                  const ds_geometry **out_geometry) {
+    if (out_geometry) { *out_geometry = NULL; }
+    for (size_t i = 0; i < count; i++) {
+        const ds_geometry *g = ds_physmap_select_geometry(candidates + i, 1, root_va);
+        if (g != candidates[i]) { continue; }   // offset invariants reject this fit
+        ds_physmap pm = { .root_va = root_va, .bias = bias, .geometry = g, .proven = false };
+        uint64_t alias = 0, word = 0;
+        if (ds_physmap_proven_word(&pm, va, read64, &alias, &word)) {
+            if (out_geometry) { *out_geometry = g; }
+            DS_LOG("physmap: geometry %s PROVED for root %#llx (alias %#llx)",
+                   g->name, (unsigned long long)root_va, (unsigned long long)alias);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool ds_physmap_proven_word(const ds_physmap *map, uint64_t va,

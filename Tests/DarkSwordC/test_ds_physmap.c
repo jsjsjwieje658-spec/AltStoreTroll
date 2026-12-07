@@ -62,12 +62,16 @@ static uint8_t *synth_ptr(uint64_t offset) {
 // A test passes when both resolve to the SAME PA — exactly the proof the engine needs.
 static uint64_t g_zone_base = 0xffffffe000000000ULL;   // matches the device zone-map range
 static uint64_t g_alias_bias = 0xfffffff000000000ULL;  // normal-layout aperture (lowglo base)
+static uint64_t g_phys_base = 0x800000000ULL;          // device DRAM base (ttep 0x811388e40 range)
 
 static int synth_read64(uint64_t address, uint64_t *out) {
     if (address >= g_alias_bias) {
         address -= g_alias_bias;
     } else if (address >= g_zone_base) {
         address -= g_zone_base;
+    }
+    if (address >= g_phys_base) {
+        address -= g_phys_base;    // round 55: descriptors hold DRAM-shaped PAs
     }
     if (address + 8 > sizeof(g_memory)) { return -1; }
     memcpy(out, synth_ptr(address), 8);
@@ -122,28 +126,29 @@ static void test_alias_translation(void) {
     const uint64_t l3_index = (va >> 14) & 0x7FFULL;
     const uint64_t page_offset = va & 0x3fffULL;
 
-    // Walk descriptors: the PA inside a descriptor is the PHYSICAL offset (small);
-    // the walk itself adds the bias to reach the next table's VA.
-    uint64_t tte = 0x3ULL | l2;                                 // valid + table type
+    // Walk descriptors: the PA inside a descriptor is a DRAM-shaped physical address
+    // (round 55: the walk validates every derived PA against the DRAM window before
+    // use, mirroring the device where real tables live at g_phys_base+); the reader
+    // strips g_phys_base back to the arena offset.
+    uint64_t tte = 0x3ULL | (g_phys_base + l2);                 // valid + table type
     memcpy(synth_ptr(root + l1_index * 8), &tte, 8);
-    tte = 0x3ULL | l3;
+    tte = 0x3ULL | (g_phys_base + l3);
     memcpy(synth_ptr(l2 + l2_index * 8), &tte, 8);
 
-    // Leaf PTE: valid, low bits 12-13 clear, page PA = zone.
-    uint64_t pte = 0x3ULL | zone;
+    // Leaf PTE: valid, low bits 12-13 clear, page PA in DRAM.
+    uint64_t pte = 0x3ULL | (g_phys_base + zone);
     memcpy(synth_ptr(l3 + l3_index * 8), &pte, 8);
 
     // The word at the zone VA, and the identical word at the alias (PA + bias).
     const uint64_t word = 0xffffffe125e4e700ULL;                // e.g. pr_proc backref
-    memcpy(synth_ptr(zone + page_offset), &word, 8);
-    memcpy(synth_ptr(zone + page_offset), &word, 8);            // alias resolves here via bias
+    memcpy(synth_ptr(zone + page_offset), &word, 8);            // direct + alias both land here
 
     ds_physmap pm = { .root_va = root, .bias = bias,
                       .geometry = &ds_geometry_subpage_l1, .proven = false };
 
     uint64_t alias = ds_physmap_alias(&pm, va, ds_kread64_test);
     assert(alias != 0);
-    assert(alias == (zone | bias) + page_offset);
+    assert(alias == (g_phys_base + zone) + bias + page_offset);
 
     uint64_t proven_alias = 0, proven_word = 0;
     assert(ds_physmap_proven_word(&pm, va, ds_kread64_test, &proven_alias, &proven_word));
@@ -163,13 +168,14 @@ static void test_alias_proof_rejects(void) {
     const uint64_t l2_index = (va >> 25) & 0x7FFULL;
     const uint64_t l3_index = (va >> 14) & 0x7FFULL;
 
-    uint64_t tte = 0x3ULL | l2;
+    uint64_t tte = 0x3ULL | (g_phys_base + l2);
     memcpy(synth_ptr(root + l1_index * 8), &tte, 8);
-    tte = 0x3ULL | l3;
+    tte = 0x3ULL | (g_phys_base + l3);
     memcpy(synth_ptr(l2 + l2_index * 8), &tte, 8);
-    // The PTE points at a DIFFERENT physical page (0x050000) whose content disagrees
-    // with the zone VA — a wrong translation. The equality proof must catch it.
-    uint64_t pte = 0x3ULL | 0x050000ULL;
+    // The PTE points at a DIFFERENT physical page whose content disagrees with the
+    // zone VA — a wrong translation (still a DRAM-shaped PA, so the round-55 window
+    // check passes and the equality proof is what catches it).
+    uint64_t pte = 0x3ULL | (g_phys_base + 0x050000ULL);
     memcpy(synth_ptr(l3 + l3_index * 8), &pte, 8);
 
     const uint64_t page_offset = va & 0x3fffULL;
@@ -223,10 +229,47 @@ static void test_word32(void) {
     printf("test_word32 OK\n");
 }
 
+static void test_multi_geometry_full_l1(void) {
+    // Round 55 kernel-pmap shape: a PAGE-ALIGNED root whose probe-VA full-L1 index
+    // is > 7. The subpage_l1 attempt reads slot (va >> 36) & 7 — ZERO here — and
+    // must fail SAFELY (no derived-address read), then full_l1 proves. Under the
+    // pre-round-55 code a garbage slot was dereferenced through the primitive,
+    // which panicked the kernel in the static region (DarkSwordLog round-54 run).
+    memset(g_memory, 0, sizeof(g_memory));
+    const uint64_t bias = g_alias_bias;
+    const uint64_t root = 0x010000;                            // page-aligned root
+    const uint64_t l2 = 0x020000, l3 = 0x030000, zone = 0x040000;
+    const uint64_t va = g_zone_base + zone + 0x2700ULL;
+    const uint64_t l1_index = (va >> 36) & 0x7FFULL;           // FULL L1 index (11 bits)
+    const uint64_t l2_index = (va >> 25) & 0x7FFULL;
+    const uint64_t l3_index = (va >> 14) & 0x7FFULL;
+    const uint64_t page_offset = va & 0x3fffULL;
+
+    assert(((va >> 36) & 0x7ULL) == 6);    // the subpage attempt reads slot 6 — zeroed
+    assert(l1_index > 7);                  // ...and the real entry lives beyond it
+
+    uint64_t tte = 0x3ULL | (g_phys_base + l2);
+    memcpy(synth_ptr(root + l1_index * 8), &tte, 8);
+    tte = 0x3ULL | (g_phys_base + l3);
+    memcpy(synth_ptr(l2 + l2_index * 8), &tte, 8);
+    uint64_t pte = 0x3ULL | (g_phys_base + zone);
+    memcpy(synth_ptr(l3 + l3_index * 8), &pte, 8);
+    const uint64_t word = 0xffffffe125e4e700ULL;
+    memcpy(synth_ptr(zone + page_offset), &word, 8);
+
+    const ds_geometry *candidates[2] = { &ds_geometry_subpage_l1, &ds_geometry_full_l1 };
+    const ds_geometry *chosen = NULL;
+    assert(ds_physmap_proven_word_multi(candidates, 2, root, bias, va,
+                                        ds_kread64_test, &chosen));
+    assert(chosen == &ds_geometry_full_l1);
+    printf("test_multi_geometry_full_l1 OK\n");
+}
+
 int main(void) {
     test_geometry_selection();
     test_alias_translation();
     test_alias_proof_rejects();
+    test_multi_geometry_full_l1();
     test_csflags_transform();
     test_word32();
     printf("ALL DARKSWORD PURE TESTS PASSED\n");

@@ -76,6 +76,17 @@ bool ds_physmap_proven_word(const ds_physmap *map, uint64_t va,
                             ds_physmap_reader read64,
                             uint64_t *out_alias, uint64_t *out_word);
 
+/// Round 55: run ds_physmap_proven_word under EVERY candidate geometry whose
+/// page-offset invariants fit `root_va`, in order; the first proof that passes wins
+/// and *out_geometry (may be NULL) records it. For a page-aligned root both
+/// geometries fit and the first pick can be wrong — a full L1 misread as a sub-page
+/// root walks garbage. Combined with the DRAM-window validation in ds_physmap.c a
+/// wrong geometry now fails safely instead of panicking in the kernel static region.
+bool ds_physmap_proven_word_multi(const ds_geometry *const *candidates, size_t count,
+                                  uint64_t root_va, uint64_t bias, uint64_t va,
+                                  ds_physmap_reader read64,
+                                  const ds_geometry **out_geometry);
+
 /// Lowglo cross-check (optional second source): read lgPhysMapBase/End at the given
 /// lowglo base and verify bias == base − first_phys. See ds_physmap.c for constants.
 bool ds_physmap_crosscheck_lowglo(uint64_t lowglo_base, uint64_t bias,
