@@ -106,7 +106,7 @@ int ds_run(ds_run_report *out) {
     // 31.46/31.53/31.60 GiB, all below gPhysBase) — but the 18:23 one came AFTER the
     // round-56 fix that refuses exactly those PAs, so which build actually ran had
     // become unverifiable. Every future DarkSwordLog now answers that question.
-    DS_LOG("engine: DarkSword build round-58 — kernel-image no-read guard, DRAM PA ttep");
+    DS_LOG("engine: DarkSword build round-59 — static kernel_pmap targeted read, bias cross-check");
 
     // Round 57: narrow the physmap DRAM window to the REAL aperture top. The aperture
     // maps [gPhysBase, gPhysBase + hw.memsize); on this 3 GiB A11 device that is
