@@ -15,7 +15,7 @@ typedef struct ds_chain_result {
     uint64_t self_pmap;
     uint64_t kernel_pmap;    // translation root owner (kernel_task's pmap)
     uint64_t kernel_pmap_root; // the root VA the kernel pmap uses (its tte)
-    uint64_t bias;           // aperture bias (VA - PA), proven via two sources
+    uint64_t bias;           // APERTURE bias (VA-PA) — the self pair's constant the walk uses
     char     geometry[32];   // which page-table geometry proved ("subPageL1-16k" / "fullL1-16k")
 } ds_chain_result;
 

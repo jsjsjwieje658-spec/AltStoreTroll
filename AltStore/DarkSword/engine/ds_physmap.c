@@ -145,29 +145,68 @@ uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader 
         const uint64_t index = (va >> g->level_shifts[level]) & g->index_masks[level];
         const uint64_t entry_addr = table_va + index * 8;
         uint64_t entry = 0;
-        if (read64(entry_addr, &entry) != 0) { return 0; }
+        if (read64(entry_addr, &entry) != 0) {
+            DS_LOG_DEBUG("physmap: walk L%u — read %#llx failed", level,
+                         (unsigned long long)entry_addr);
+            return 0;
+        }
 
         if (level == 3) {
             // Leaf PTE.
-            if ((entry & DS_PTE_TYPE_VALID) != DS_PTE_TYPE_VALID) { return 0; }
-            if ((entry & DS_PTE_16K_LOW_BITS) != 0) { return 0; }   // not a 16K leaf
+            if ((entry & DS_PTE_TYPE_VALID) != DS_PTE_TYPE_VALID) {
+                DS_LOG_DEBUG("physmap: walk L3 leaf %#llx invalid (entry %#llx)",
+                             (unsigned long long)entry_addr, (unsigned long long)entry);
+                return 0;
+            }
+            if ((entry & DS_PTE_16K_LOW_BITS) != 0) {   // not a 16K leaf
+                DS_LOG_DEBUG("physmap: walk L3 leaf %#llx low bits set (entry %#llx)",
+                             (unsigned long long)entry_addr, (unsigned long long)entry);
+                return 0;
+            }
             const uint64_t pa = entry & DS_PTE_MASK;
-            if (pa == 0 || (pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(pa)) { return 0; }
+            if (pa == 0 || (pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(pa)) {
+                DS_LOG_DEBUG("physmap: walk L3 leaf %#llx PA %#llx outside DRAM window",
+                             (unsigned long long)entry_addr, (unsigned long long)pa);
+                return 0;
+            }
             const uint64_t alias = pa + map->bias + (va & DS_PAGE_MASK);
-            if (!ds_kernel_va(alias) || alias == va) { return 0; }
+            if (!ds_kernel_va(alias) || alias == va) {
+                DS_LOG_DEBUG("physmap: walk L3 leaf PA %#llx alias %#llx unusable",
+                             (unsigned long long)pa, (unsigned long long)alias);
+                return 0;
+            }
             return alias;
         }
 
         // Table descriptor.
-        if ((entry & DS_TTE_VALID) == 0 || (entry & DS_TTE_TYPE_TABLE) == 0) { return 0; }
+        if ((entry & DS_TTE_VALID) == 0 || (entry & DS_TTE_TYPE_TABLE) == 0) {
+            DS_LOG_DEBUG("physmap: walk L%u table %#llx not a table descriptor (entry %#llx)",
+                         level, (unsigned long long)entry_addr, (unsigned long long)entry);
+            return 0;
+        }
         const uint64_t next_pa = entry & DS_TTE_TABLE_MASK;
-        if (next_pa == 0 || (next_pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(next_pa)) { return 0; }
+        if (next_pa == 0 || (next_pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(next_pa)) {
+            DS_LOG_DEBUG("physmap: walk L%u next PA %#llx outside DRAM window (entry %#llx)",
+                         level, (unsigned long long)next_pa, (unsigned long long)entry);
+            return 0;
+        }
         const uint64_t next_va = next_pa + map->bias;
-        if (!ds_kernel_va(next_va) || next_va < next_pa) { return 0; }
+        if (!ds_kernel_va(next_va) || next_va < next_pa) {
+            DS_LOG_DEBUG("physmap: walk L%u next VA %#llx unusable", level,
+                         (unsigned long long)next_va);
+            return 0;
+        }
         // Round 60: only the ROOT may live in the image — dependent table VAs must
         // stay outside it (the four 2026-12-07 panics were image reads through stale
         // table walks; the kernel root's L2/L3 tables are boot-allocated DRAM).
-        if (ds_va_in_kernel_image(next_va)) { return 0; }
+        // Round 62 note: with the APERTURE walk bias the next VA is pa + self_bias —
+        // an aperture address, disjoint from the image by construction — so this
+        // guard only ever fires on a genuinely stale candidate.
+        if (ds_va_in_kernel_image(next_va)) {
+            DS_LOG_DEBUG("physmap: walk L%u next VA %#llx inside the image", level,
+                         (unsigned long long)next_va);
+            return 0;
+        }
         table_va = next_va;
     }
     return 0;

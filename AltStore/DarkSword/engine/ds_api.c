@@ -106,7 +106,7 @@ int ds_run(ds_run_report *out) {
     // 31.46/31.53/31.60 GiB, all below gPhysBase) — but the 18:23 one came AFTER the
     // round-56 fix that refuses exactly those PAs, so which build actually ran had
     // become unverifiable. Every future DarkSwordLog now answers that question.
-    DS_LOG("engine: DarkSword build round-61 — kernel pmap keeps its own bias; alias proof validates");
+    DS_LOG("engine: DarkSword build round-62 — aperture-bias walk, proven geometry, walk telemetry");
 
     // Round 57: narrow the physmap DRAM window to the REAL aperture top. The aperture
     // maps [gPhysBase, gPhysBase + hw.memsize); on this 3 GiB A11 device that is
@@ -169,12 +169,27 @@ int ds_run(ds_run_report *out) {
 
     {
         const ds_geometry *candidates[2] = { &ds_geometry_subpage_l1, &ds_geometry_full_l1 };
-        const ds_geometry *geometry = ds_physmap_select_geometry(candidates, 2, pm.root_va);
+        // Round 62: use the geometry whose FULL alias proof passed in the chain — the
+        // zero-read selector alone picks subPageL1 for the page-aligned kernel root,
+        // which walks the wrong entries. And the verified root IS image-resident
+        // (the static kernel_pmap): allow_image_root must ride along or every
+        // post-stage proof refuses at the round-58 image guard.
+        const ds_geometry *geometry = NULL;
+        if (chain.geometry[0] != '\0') {
+            for (size_t gi = 0; gi < 2; gi++) {
+                if (strcmp(chain.geometry, candidates[gi]->name) == 0) {
+                    geometry = candidates[gi];
+                    break;
+                }
+            }
+        }
+        if (!geometry) { geometry = ds_physmap_select_geometry(candidates, 2, pm.root_va); }
         if (!geometry) {
             rc = DS_RC_PHYSMAP;
             goto finish;
         }
         pm.geometry = geometry;
+        pm.allow_image_root = true;
         pm.proven = true;
         snprintf(out->chain_branch + strlen(out->chain_branch),
                  sizeof(out->chain_branch) - strlen(out->chain_branch), "/%s", geometry->name);
