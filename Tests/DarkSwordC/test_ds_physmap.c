@@ -260,7 +260,7 @@ static void test_multi_geometry_full_l1(void) {
     const ds_geometry *candidates[2] = { &ds_geometry_subpage_l1, &ds_geometry_full_l1 };
     const ds_geometry *chosen = NULL;
     assert(ds_physmap_proven_word_multi(candidates, 2, root, bias, va,
-                                        ds_kread64_test, &chosen));
+                                        ds_kread64_test, false, &chosen));
     assert(chosen == &ds_geometry_full_l1);
     printf("test_multi_geometry_full_l1 OK\n");
 }

@@ -53,6 +53,12 @@ typedef struct ds_physmap {
     uint64_t bias;           // VA - PA for the aperture (verified: page-aligned, ≥ page)
     const ds_geometry *geometry;
     bool     proven;
+    // Round 60: the KERNEL pmap's root is a STATIC object inside the kernel image
+    // (device round-59 log: kernel_pmap.tte = kernel_base + 0x1D28000, ttep
+    // 0x80548C000, bias 0xFFFFFFE820000000 — a live 16K root page the kernel walks
+    // for every kernel VA). Only the verified kernel_pmap path may set this;
+    // user roots must never.
+    bool     allow_image_root;
 } ds_physmap;
 
 /// Decide the geometry WITHOUT kernel reads (both invariants from pmap.c:2823 /
@@ -99,9 +105,11 @@ bool ds_physmap_proven_word(const ds_physmap *map, uint64_t va,
 /// geometries fit and the first pick can be wrong — a full L1 misread as a sub-page
 /// root walks garbage. Combined with the DRAM-window validation in ds_physmap.c a
 /// wrong geometry now fails safely instead of panicking in the kernel static region.
+/// Round 60: `allow_image_root` permits the verified static kernel_pmap root to live
+/// inside the marked image window; user roots must always pass false.
 bool ds_physmap_proven_word_multi(const ds_geometry *const *candidates, size_t count,
                                   uint64_t root_va, uint64_t bias, uint64_t va,
-                                  ds_physmap_reader read64,
+                                  ds_physmap_reader read64, bool allow_image_root,
                                   const ds_geometry **out_geometry);
 
 /// Lowglo cross-check (optional second source): read lgPhysMapBase/End at the given

@@ -133,8 +133,11 @@ uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader 
     if (!map || !map->geometry || !map->root_va || map->bias == 0) { return 0; }
     if (!ds_kernel_va(va)) { return 0; }
     // Round 58: a root inside the kernel image proper is a stale candidate pointing
-    // at a segment-gap hole — refuse before the walk dereferences anything.
-    if (ds_va_in_kernel_image(map->root_va)) { return 0; }
+    // at a segment-gap hole — refuse before the walk dereferences anything. Round 60
+    // exception: the STATIC kernel_pmap root (allow_image_root, set only on the
+    // verified kernel-map path) IS an image object — device: tte = kernel_base +
+    // 0x1D28000 — but its page is live kernel data (the kernel's own TTBR1 root).
+    if (!map->allow_image_root && ds_va_in_kernel_image(map->root_va)) { return 0; }
 
     const ds_geometry *g = map->geometry;
     uint64_t table_va = map->root_va;
@@ -161,6 +164,10 @@ uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader 
         if (next_pa == 0 || (next_pa & DS_PAGE_MASK) != 0 || !ds_dram_pa_ok(next_pa)) { return 0; }
         const uint64_t next_va = next_pa + map->bias;
         if (!ds_kernel_va(next_va) || next_va < next_pa) { return 0; }
+        // Round 60: only the ROOT may live in the image — dependent table VAs must
+        // stay outside it (the four 2026-12-07 panics were image reads through stale
+        // table walks; the kernel root's L2/L3 tables are boot-allocated DRAM).
+        if (ds_va_in_kernel_image(next_va)) { return 0; }
         table_va = next_va;
     }
     return 0;
@@ -175,13 +182,14 @@ uint64_t ds_physmap_alias(const ds_physmap *map, uint64_t va, ds_physmap_reader 
 // the primitive), so trying all fits is both correct and panic-free.
 bool ds_physmap_proven_word_multi(const ds_geometry *const *candidates, size_t count,
                                   uint64_t root_va, uint64_t bias, uint64_t va,
-                                  ds_physmap_reader read64,
+                                  ds_physmap_reader read64, bool allow_image_root,
                                   const ds_geometry **out_geometry) {
     if (out_geometry) { *out_geometry = NULL; }
     for (size_t i = 0; i < count; i++) {
         const ds_geometry *g = ds_physmap_select_geometry(candidates + i, 1, root_va);
         if (g != candidates[i]) { continue; }   // offset invariants reject this fit
-        ds_physmap pm = { .root_va = root_va, .bias = bias, .geometry = g, .proven = false };
+        ds_physmap pm = { .root_va = root_va, .bias = bias, .geometry = g,
+                          .proven = false, .allow_image_root = allow_image_root };
         uint64_t alias = 0, word = 0;
         if (ds_physmap_proven_word(&pm, va, read64, &alias, &word)) {
             if (out_geometry) { *out_geometry = g; }
